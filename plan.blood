@@ -9,9 +9,15 @@ pub struct Plan {
     priv work: Workspace
 }
 
-priv enum Engine { Binary(Packed), General(RealAxis) }
+priv enum Engine {
+    Binary(Packed)
+    Smooth(SmoothPlan)
+    Prime(RealRader)
+    General(RealAxis)
+}
 
 priv struct Workspace {
+    real: Vec<f64>
     quads: Vec<Quad>
     line: Vec<Complex>
     scratch: Scratch
@@ -19,6 +25,7 @@ priv struct Workspace {
 
 priv fn Workspace.new(quads: u64, width: u64) -> Workspace {
     Workspace {
+        real: Vec.new()
         quads: Vec.filled(quads, quad_zero())
         line: Vec.filled(width, zero())
         scratch: empty_scratch()
@@ -29,12 +36,22 @@ priv fn Workspace.new(quads: u64, width: u64) -> Workspace {
 pub fn Plan.new(n: u64) -> Plan fails { Error } {
     if n == 0 || n > (1u64 << 30) { fail .UnsupportedLength }
     if n >= 2 && (n & (n - 1)) == 0 {
-        let count = if n <= 32 { 0u64 } else { n / 8 }
+        let count = if n <= 64 { 0u64 } else { n / 8 }
         return Plan { n, engine: .Binary(make_packed(n / 2, true)), work: Workspace.new(count, 0) }
+    }
+    if n % 2 == 0 && can_pack(n / 2) {
+        return Plan { n, engine: .Smooth(make_smooth(n / 2)), work: Workspace.new(n / 8, 0) }
+    }
+    let generator = prime_generator(n)
+    if generator != 0 {
+        let width = rader_width(n - 1)
+        let work = Workspace.new(width / 8, 0)
+        work.real = Vec.filled(width, 0.0f64)
+        return Plan { n, engine: .Prime(make_real_rader(n, generator)), work: move work }
     }
     let general = make_real_axis(n)
     let width = axis_width(general.axis)
-    let work = Workspace { quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
+    let work = Workspace { real: Vec.new(), quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
     Plan { n, engine: .General(move general), work: move work }
 }
 
@@ -62,6 +79,11 @@ pub fn Plan.inverse(mut p: Plan, bins: [Complex], mut output: [f64]) fails { Err
 priv fn Engine.forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Complex]) {
     match e {
         .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
+        .Smooth(p) => {
+            smooth_transform(p, input, mut w.quads)
+            separate(w.quads, p.turns, mut bins)
+        }
+        .Prime(p) => prime_forward(p, mut w.real, mut w.quads, input, mut bins)
         .General(p) => general_forward(p, mut w.line, mut w.scratch, input, mut bins)
     }
 }
@@ -69,6 +91,12 @@ priv fn Engine.forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Com
 priv fn Engine.inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f64]) {
     match e {
         .Binary(p) => packed_inverse(p, mut w.quads, bins, mut output)
+        .Smooth(p) => {
+            merge(bins, p.turns, mut output)
+            smooth_transform(p, output, mut w.quads)
+            unpack(w.quads, mut output)
+        }
+        .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
     }
 }
@@ -94,6 +122,7 @@ pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f64]) ne
 /// Per-worker mutable state is separate from the immutable plan tables.
 priv fn row_workspace(row: Plan) -> Workspace {
     let work = Workspace.new(row.work.quads.len(), row.work.line.len())
+    work.real = Vec.filled(row.work.real.len(), 0.0f64)
     work.scratch = same_scratch(row.work.scratch)
     move work
 }

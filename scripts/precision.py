@@ -22,6 +22,9 @@ def specialize(source: str) -> str:
             line = line.replace("namespace rfft", "namespace rfft.single", 1)
         line = line.replace("f64", "f32").replace("@align(64)", "@align(32)")
         line = line.replace("64-byte boundary", "32-byte boundary").replace("32-byte vector", "16-byte vector")
+        # Two f32 packets fit the 64-byte implicit copy budget.
+        if line.startswith("priv struct ThreeFactors"):
+            result.append("@derive(Copy)")
         if "Quad { re: pick(c0," in line:
             line = re.sub(r"\b([cs][0-3])\b", r"\1.to_f32()", line)
         line = line.replace("Complex { re: c, im: s }", "Complex { re: c.to_f32(), im: s.to_f32() }")
@@ -33,7 +36,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    for name in ["lib", "mixed", "plan", "grid"]:
+    for name in ["lib", "mixed", "prime", "plan", "grid"]:
         src = ROOT / (name + ".blood")
         dest = ROOT / ("single_" + src.name)
         rendered = HEADER.format(src.name) + specialize(src.read_text())

@@ -7,7 +7,7 @@ priv fn roundtrip(mut p: Plan, x: [f32], mut z: [Complex], mut y: [f32]) fails {
 }
 
 test "single precision preserves changing inputs across all strategies" {
-    let sizes: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 15, 16, 17, 22, 32, 41, 63, 64, 128, 175, 210, 256, 257, 441, 480, 509, 512, 1024, 4096, 8191]
+    let sizes: Vec<u64> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 15, 16, 17, 22, 32, 41, 63, 64, 128, 175, 210, 256, 257, 441, 448, 480, 509, 512, 997, 1000, 1024, 1536, 1920, 4096, 8191, 44100, 48000, 65537]
     for n in sizes {
         let p = Plan.new(n)?
         let x = Vec.filled(n, 0.0f32)

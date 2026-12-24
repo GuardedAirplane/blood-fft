@@ -38,17 +38,24 @@ priv fn Complex.conj(a: Complex) -> Complex { Complex { re: a.re, im: -a.im } }
 @inline(always)
 priv fn Complex.minus_i(a: Complex) -> Complex { Complex { re: a.im, im: -a.re } }
 
+priv fn quad_splat(z: Complex) -> Quad {
+    Quad { re: std.simd.f32x4.splat(z.re), im: std.simd.f32x4.splat(z.im) }
+}
+
 priv struct Stage {
     radix: u64
     span: u64
     /// Pre-rotations, grouped by position within a butterfly.
     vectors: Vec<Quad>
     turns: Vec<Complex>
+    /// The same rotations repeated in every lane, for four groups at a time.
+    tails: Vec<Quad>
     /// Small odd butterflies use conjugate pairs of roots.
     roots: Vec<Complex>
 }
 
 priv struct Mixed {
+    /// Destination group of each opening butterfly.
     order: Vec<u64>
     stages: Vec<Stage>
 }
@@ -98,16 +105,20 @@ priv fn Mixed.new(n: u64) -> Mixed {
         for k in tail..span {
             for d in 1..r { turns.push(root_of_unity(k * d, width)) }
         }
+        let tails: Vec<Quad> = Vec.with_capacity(turns.len())
+        for w in turns { tails.push(quad_splat(w)) }
         let roots: Vec<Complex> = Vec.new()
         if r >= 5 {
             for k in 1..=r / 2 {
                 for d in 1..=r / 2 { roots.push(root_of_unity(k * d, r)) }
             }
         }
-        stages.push(Stage { radix: r, span, vectors: move vectors, turns: move turns, roots: move roots })
+        stages.push(Stage { radix: r, span, vectors: move vectors, turns: move turns, tails: move tails, roots: move roots })
         span = width
     }
-    Mixed { order: move order, stages: move stages }
+    let places = Vec.filled(order.len(), 0u64)
+    for j in 0..order.len() { places[order[j]] = j }
+    Mixed { order: move places, stages: move stages }
 }
 
 /// The first butterfly of each group has no rotations.
@@ -177,35 +188,46 @@ priv fn Stage.butterfly(s: Stage, mut x: [Complex], k: u64)
     }
 }
 
+/// Read the input in sequence and write each opening butterfly to its place.
+/// Four adjacent radix-four butterflies fill the lanes, then a transpose
+/// makes each one contiguous.
 priv fn permute(order: [u64], input: [Complex], mut out: [Complex])
     requires out.len() == input.len() {
     let q = order.len()
     if input.len() == 4 * q {
-        for j in 0..q {
-            let k = order[j]
-            assert k < q
-            let a = input[k]
-            let b = input[k + q]
-            let c = input[k + 2 * q]
-            let d = input[k + 3 * q]
+        let tail = q - q % 4
+        for block in 0..q / 4 {
+            let k = 4 * block
+            let (a, b, c, d) = four(
+                Quad.gather(input, k), Quad.gather(input, k + q), Quad.gather(input, k + 2 * q), Quad.gather(input, k + 3 * q),
+            )
+            let (y0, y1, y2, y3) = rows(a, b, c, d)
+            Quad.scatter(y0, mut out, 4 * order[k])
+            Quad.scatter(y1, mut out, 4 * order[k + 1])
+            Quad.scatter(y2, mut out, 4 * order[k + 2])
+            Quad.scatter(y3, mut out, 4 * order[k + 3])
+        }
+        for k in tail..q {
+            let j = 4 * order[k]
+            let (a, b, c, d) = (input[k], input[k + q], input[k + 2 * q], input[k + 3 * q])
             let even = a.plus(c)
             let odd = b.plus(d)
+            let diff = a.minus(c)
             let turn = b.minus(d).minus_i()
-            out[4 * j] = even.plus(odd)
-            out[4 * j + 1] = a.minus(c).plus(turn)
-            out[4 * j + 2] = even.minus(odd)
-            out[4 * j + 3] = a.minus(c).minus(turn)
+            out[j] = even.plus(odd)
+            out[j + 1] = diff.plus(turn)
+            out[j + 2] = even.minus(odd)
+            out[j + 3] = diff.minus(turn)
         }
     } else if input.len() == 2 * q {
-        for j in 0..q {
-            let k = order[j]
-            assert k < q
-            out[2 * j] = input[k].plus(input[k + q])
-            out[2 * j + 1] = input[k].minus(input[k + q])
+        for k in 0..q {
+            let j = 2 * order[k]
+            out[j] = input[k].plus(input[k + q])
+            out[j + 1] = input[k].minus(input[k + q])
         }
     } else {
         assert input.len() == q
-        for j in 0..q { out[j] = input[order[j]] }
+        for k in 0..q { out[order[k]] = input[k] }
     }
 }
 
@@ -213,12 +235,22 @@ priv fn Mixed.run(p: Mixed, input: [Complex], mut out: [Complex]) requires input
     permute(p.order, input, mut out)
     for stage in p.stages {
         let width = stage.span * stage.radix
-        let start = 0u64
-        while start < out.len() {
-            if stage.span >= 4 {
-                vector_stage(mut out[start..start + width], stage.radix, stage.span, stage.vectors, stage.roots)
+        let tail = stage.span - stage.span % 4
+        if tail > 0 {
+            let start = 0u64
+            while start < out.len() {
+                vector_stage(mut out[start..start + width], stage.radix, stage.span, stage.vectors)
+                start += width
             }
-            let tail = stage.span - stage.span % 4
+        }
+        if tail == stage.span { continue }
+        // Fill the lanes from four groups. Fewer than four can remain.
+        let start = 0u64
+        while start + 4 * width <= out.len() {
+            vector_tails(mut out[start..start + 4 * width], stage.radix, stage.span, stage.tails)
+            start += 4 * width
+        }
+        while start < out.len() {
             for k in tail..stage.span { stage.butterfly(mut out[start..start + width], k) }
             start += width
         }
@@ -246,6 +278,9 @@ priv fn include_axis(mut req: Requirements, axis: Axis) {
     if axis.fft is .Smooth(_) || !axis.order.is_empty() {
         req.scalar = std.num.max(req.scalar, axis.m)
     }
+    if axis.fft is .Sevens(_) {
+        req.packets = std.num.max(req.packets, 2 * (axis.m / 7))
+    }
     if axis.fft is .Binary(_) {
         req.packets = std.num.max(req.packets, axis.m / 4)
     }
@@ -267,7 +302,7 @@ priv fn same_scratch(s: Scratch) -> Scratch {
 
 priv fn empty_scratch() -> Scratch { Scratch { scalar: Vec.new(), packets: Vec.new() } }
 
-priv enum Network { Binary(Packed), Smooth(Mixed) }
+priv enum Network { Binary(Packed), Smooth(Mixed), Sevens(Sevens) }
 
 priv struct Axis {
     n: u64
@@ -282,6 +317,7 @@ priv fn axis_width(a: Axis) -> u64 { std.num.max(a.n, a.m) }
 
 priv fn Network.run(fft: Network, mut line: [Complex], mut work: Scratch) {
     match fft {
+        .Sevens(p) => seven_transform(p, mut line, mut work.packets[..2 * (line.len() / 7)])
         .Binary(p) => packed_complex(p, mut line, mut work.packets[..line.len() / 4])
         .Smooth(p) => {
             p.run(line, mut work.scalar[..line.len()])
@@ -297,6 +333,8 @@ priv fn make_axis(n: u64) -> Axis {
     let m = if rader { n - 1 } else { convolution_size(n) }
     let fft: Network = if m >= 32 && (m & (m - 1)) == 0 {
         .Binary(make_packed(m, false))
+    } else if m >= 28 && m % 7 == 0 {
+        .Sevens(make_sevens(m))
     } else {
         .Smooth(Mixed.new(m))
     }
@@ -384,6 +422,8 @@ priv struct RealAxis {
     axis: Axis
     /// Even lengths pack two reals per complex point.
     phases: Vec<Complex>
+    /// The phases of bins 4j + 1 to 4j + 4 below the middle.
+    lanes: Vec<Quad>
 }
 
 priv fn make_real_axis(n: u64) -> RealAxis {
@@ -394,7 +434,12 @@ priv fn make_real_axis(n: u64) -> RealAxis {
         phases.reserve(count)
         for k in 0..count { phases.push(root_of_unity(k, n).minus_i()) }
     }
-    RealAxis { axis: make_axis(count), phases: move phases }
+    let lanes: Vec<Quad> = Vec.new()
+    if even {
+        lanes.reserve(count / 8)
+        for j in 0..count / 8 { lanes.push(Quad.gather(phases, 4 * j + 1)) }
+    }
+    RealAxis { axis: make_axis(count), phases: move phases, lanes: move lanes }
 }
 
 @inline(always)
@@ -420,13 +465,25 @@ priv fn pack_even(x: [f32], mut line: [Complex])
     for k in 0..m { line[k] = Complex { re: x[2 * k], im: x[2 * k + 1] } }
 }
 
-priv fn unpack_even(line: [Complex], phases: [Complex], mut z: [Complex])
-    requires phases.len() > 0 && phases.len() <= line.len() && z.len() == phases.len() + 1 {
+/// Separate bins from both ends towards the middle, four pairs at a time.
+priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [Complex])
+    requires phases.len() > 0 && phases.len() <= line.len() && z.len() == phases.len() + 1
+    requires lanes.len() == phases.len() / 8 {
     let m = phases.len()
     let dc = line[0]
     z[0] = Complex { re: dc.re + dc.im, im: 0.0 }
     z[m] = Complex { re: dc.re - dc.im, im: 0.0 }
-    for k in 1..m { z[k] = recover(line[k], line[m - k], phases[k]) }
+    let half = std.simd.f32x4.splat(0.5)
+    for j in 0..lanes.len() {
+        let k = 4 * j + 1
+        let a = Quad.scaled(Quad.gather(line, k), half)
+        let b = Quad.scaled(Quad.reversed(Quad.gather(line, m - k - 3)), half)
+        let (low, high) = mix(a, b, lanes[j])
+        Quad.scatter(low, mut z, k)
+        Quad.scatter(Quad.reversed(high), mut z, m - k - 3)
+    }
+    let done = 4 * lanes.len()
+    for k in done + 1..m - done { z[k] = recover(line[k], line[m - k], phases[k]) }
 }
 
 priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f32], mut z: [Complex]) {
@@ -436,9 +493,22 @@ priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, 
         unpack_odd(line, mut z)
         return
     }
+    if p.axis.fft is .Sevens(fft) {
+        seven_forward(fft, x, mut line, mut scratch.packets)
+        unpack_even(line, p.phases, p.lanes, mut z)
+        return
+    }
     pack_even(x, mut line)
+    if p.axis.m == p.axis.n {
+        if p.axis.fft is .Smooth(fft) {
+            // Read the bins straight from the transform's own output.
+            fft.run(line, mut scratch.scalar[..line.len()])
+            unpack_even(scratch.scalar[..line.len()], p.phases, p.lanes, mut z)
+            return
+        }
+    }
     run_axis(p.axis, mut line, mut scratch, false)
-    unpack_even(line, p.phases, mut z)
+    unpack_even(line, p.phases, p.lanes, mut z)
 }
 
 priv fn pack_odd_inverse(z: [Complex], mut line: [Complex], m: u64)
@@ -455,10 +525,26 @@ priv fn unpack_odd_inverse(line: [Complex], mut x: [f32])
     for k in 0..x.len() { x[k] = line[k].re }
 }
 
-priv fn pack_even_inverse(z: [Complex], phases: [Complex], mut line: [Complex])
-    requires phases.len() > 0 && phases.len() <= line.len() && z.len() == phases.len() + 1 {
+/// Undo `unpack_even`. The result is conjugated and scaled, so that a forward
+/// transform followed by another conjugate gives the normalized inverse.
+priv fn pack_even_inverse(z: [Complex], phases: [Complex], lanes: [Quad], mut line: [Complex])
+    requires phases.len() > 0 && phases.len() <= line.len() && z.len() == phases.len() + 1
+    requires lanes.len() == phases.len() / 8 {
     let m = phases.len()
-    for k in 0..m { line[k] = recover(z[k], z[m - k], phases[k].conj()) }
+    let scale = 1.0 / m.to_f32()
+    let by = std.simd.f32x4.splat(0.5 * scale)
+    line[0] = recover(z[0], z[m], phases[0].conj()).conj().scaled(scale)
+    for j in 0..lanes.len() {
+        let k = 4 * j + 1
+        let a = Quad.scaled(Quad.gather(z, k), by)
+        let b = Quad.scaled(Quad.reversed(Quad.gather(z, m - k - 3)), by)
+        let w = lanes[j]
+        let (low, high) = mix(a, b, Quad { re: w.re, im: -w.im })
+        Quad.scatter(Quad { re: low.re, im: -low.im }, mut line, k)
+        Quad.scatter(Quad.reversed(Quad { re: high.re, im: -high.im }), mut line, m - k - 3)
+    }
+    let done = 4 * lanes.len()
+    for k in done + 1..m - done { line[k] = recover(z[k], z[m - k], phases[k].conj()).conj().scaled(scale) }
 }
 
 priv fn unpack_even_inverse(line: [Complex], mut x: [f32])
@@ -466,18 +552,43 @@ priv fn unpack_even_inverse(line: [Complex], mut x: [f32])
     let m = x.len() / 2
     for k in 0..m {
         x[2 * k] = line[k].re
-        x[2 * k + 1] = line[k].im
+        x[2 * k + 1] = -line[k].im
     }
 }
 
 priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f32]) {
     if p.phases.is_empty() {
+        // Reflect the input spectrum in reverse order for the inverse.
+        // The output is real, so only the final scale remains.
+        if p.axis.fft is .Sevens(fft) {
+            let n = p.axis.n
+            line[0] = z[0]
+            for k in 1..z.len() {
+                line[k] = z[k].conj()
+                line[n - k] = z[k]
+            }
+            seven_transform(fft, mut line, mut scratch.packets)
+            let by = 1.0 / n.to_f32()
+            for k in 0..x.len() { x[k] = line[k].re * by }
+            return
+        }
         pack_odd_inverse(z, mut line, p.axis.n)
         run_axis(p.axis, mut line, mut scratch, true)
         unpack_odd_inverse(line, mut x)
         return
     }
-    pack_even_inverse(z, p.phases, mut line)
-    run_axis(p.axis, mut line, mut scratch, true)
+    pack_even_inverse(z, p.phases, p.lanes, mut line)
+    if p.axis.fft is .Sevens(fft) {
+        seven_inverse(fft, line, mut scratch.packets, mut x)
+        return
+    }
+    if p.axis.m == p.axis.n {
+        if p.axis.fft is .Smooth(fft) {
+            fft.run(line, mut scratch.scalar[..line.len()])
+            unpack_even_inverse(scratch.scalar[..line.len()], mut x)
+            return
+        }
+    }
+    run_axis(p.axis, mut line, mut scratch, false)
     unpack_even_inverse(line, mut x)
 }

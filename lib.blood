@@ -69,7 +69,7 @@ priv fn Quad.times(a: Quad, b: Quad) -> Quad {
 }
 
 @inline(always)
-priv fn Quad.scaled(a: Quad, by: simd<f64, 4>) -> Quad { Quad { re: a.re * by, im: a.im * by } }
+fn Quad.scaled(a: Quad, by: simd<f64, 4>) -> Quad { Quad { re: a.re * by, im: a.im * by } }
 
 /// a - i b. A quarter turn swaps the lanes and changes one sign.
 @inline(always)
@@ -80,7 +80,7 @@ priv fn Quad.minus_i(a: Quad, b: Quad) -> Quad { Quad { re: a.re + b.im, im: a.i
 priv fn Quad.plus_i(a: Quad, b: Quad) -> Quad { Quad { re: a.re - b.im, im: a.im + b.re } }
 
 @inline(always)
-priv fn Quad.reversed(z: Quad) -> Quad {
+fn Quad.reversed(z: Quad) -> Quad {
     Quad {
         re: pick(z.re.lane(3), z.re.lane(2), z.re.lane(1), z.re.lane(0))
         im: pick(z.im.lane(3), z.im.lane(2), z.im.lane(1), z.im.lane(0))
@@ -120,13 +120,13 @@ priv fn Quad.store_exchanged(z: Quad, mut x: [f64], at: u64) requires at + 7 < x
 
 /// Read four bins.
 @inline(always)
-priv fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {
+fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {
     Quad { re: pick(z[k].re, z[k + 1].re, z[k + 2].re, z[k + 3].re), im: pick(z[k].im, z[k + 1].im, z[k + 2].im, z[k + 3].im) }
 }
 
 /// Write four bins.
 @inline(always)
-priv fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
+fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
     z[k] = Complex { re: q.re.lane(0), im: q.im.lane(0) }
     z[k + 1] = Complex { re: q.re.lane(1), im: q.im.lane(1) }
     z[k + 2] = Complex { re: q.re.lane(2), im: q.im.lane(2) }
@@ -202,7 +202,7 @@ priv fn make_packed(m: u64, real: bool) -> Packed {
         }
     }
     // The order of the opening groups is the base-four reversal of their indices.
-    let entries = if m <= 16 { 0u64 } else { m / first_radix(m) / 4 }
+    let entries = if m <= 16 || (real && m == 32) { 0u64 } else { m / first_radix(m) / 4 }
     let order = Vec.filled(entries, 0u64)
     for k in 1..entries {
         order[k] = order[k / 4] / 4 + (k % 4) * (entries / 4)
@@ -255,23 +255,32 @@ priv fn open_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex
         return
     }
     let e = to.len() / 2
-    let half = std.simd.f64x4.splat(0.5f64.sqrt())
     for i in 0..order.len() {
         let start = order[i]
         assert start < order.len()
         let j = 4 * start
-        let (a0, a1, a2, a3) = four(
-            read_group(samples, bins, j), read_group(samples, bins, j + 2 * e), read_group(samples, bins, j + 4 * e), read_group(samples, bins, j + 6 * e),
-        )
-        let (b0, b1, b2, b3) = four(
-            read_group(samples, bins, j + e), read_group(samples, bins, j + 3 * e), read_group(samples, bins, j + 5 * e), read_group(samples, bins, j + 7 * e),
-        )
-        // The odd half turns by an eighth, a quarter and three eighths.
-        let c1 = Quad { re: b1.re + b1.im, im: b1.im - b1.re }.scaled(half)
-        let c3 = Quad { re: b3.re - b3.im, im: b3.re + b3.im }.scaled(half)
-        store_rows(a0.plus(b0), a1.plus(c1), a2.minus_i(b2), a3.minus(c3), mut to, 2 * i, quarter)
-        store_rows(a0.minus(b0), a1.minus(c1), a2.plus_i(b2), a3.plus(c3), mut to, 2 * i + 1, quarter)
+        let (a0, a1, a2, a3, b0, b1, b2, b3) = eight(
+            read_group(samples, bins, j), read_group(samples, bins, j + e),
+            read_group(samples, bins, j + 2 * e), read_group(samples, bins, j + 3 * e),
+            read_group(samples, bins, j + 4 * e), read_group(samples, bins, j + 5 * e),
+            read_group(samples, bins, j + 6 * e), read_group(samples, bins, j + 7 * e))
+        store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter)
+        store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter)
     }
+}
+
+/// Eight-point transform in each lane. The odd half turns by an eighth,
+/// a quarter and three eighths.
+@inline(always)
+priv fn eight(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad)
+    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
+    let half = std.simd.f64x4.splat(0.5f64.sqrt())
+    let (a0, a1, a2, a3) = four(a, c, e, g)
+    let (b0, b1, b2, b3) = four(b, d, f, h)
+    let c1 = Quad { re: b1.re + b1.im, im: b1.im - b1.re }.scaled(half)
+    let c3 = Quad { re: b3.re - b3.im, im: b3.re + b3.im }.scaled(half)
+    (a0.plus(b0), a1.plus(c1), a2.minus_i(b2), a3.minus(c3),
+     a0.minus(b0), a1.minus(c1), a2.plus_i(b2), a3.plus(c3))
 }
 
 /// Combine four neighbouring transforms, one factor block to each of theirs.
@@ -310,13 +319,6 @@ priv fn combine(mut x: [Quad], twiddles: [Factors]) {
 /// pass joins them.
 @inline(never)
 priv fn transform(x: [f64], order: [u64], twiddles: [Factors], mut work: [Quad]) {
-    // One radix-eight opening group needs only a single join.
-    if work.len() == 8 {
-        assert order.len() == 1 && twiddles.len() == 2
-        open(x, order, mut work)
-        join(mut work, twiddles)
-        return
-    }
     open(x, order, mut work)
     finish_packed(mut work, twiddles)
 }
@@ -337,10 +339,23 @@ priv fn finish_packed(mut work: [Quad], twiddles: [Factors]) {
         passes(mut work, twiddles, first)
         return
     }
+    finish_quarters(mut work, twiddles, first)
+    join(mut work, twiddles[twiddles.len() - quarter..])
+}
+
+priv fn finish_quarters(mut work: [Quad], twiddles: [Factors], first: u64) {
+    let quarter = work.len() / 4
+    // Stop subdividing when each local transform fits in a small cache.
+    let end = twiddles.len() - quarter
     for part in 0..4u64 {
-        passes(mut work[part * quarter..(part + 1) * quarter], twiddles, first)
+        let start = part * quarter
+        if quarter >= 2048 {
+            finish_quarters(mut work[start..start + quarter], twiddles[..end], first)
+            join(mut work[start..start + quarter], twiddles[end - quarter / 4..end])
+        } else {
+            passes(mut work[start..start + quarter], twiddles, first)
+        }
     }
-    combine(mut work, twiddles[twiddles.len() - quarter..])
 }
 
 /// Run the passes that turn transforms of `span` blocks into one.
@@ -363,11 +378,57 @@ priv fn mix(a: Quad, mirror: Quad, phase: Quad) -> (Quad, Quad) {
     (mean.plus(d), Quad { re: mean.re - d.re, im: d.im - mean.im })
 }
 
+/// Eight packets of four complex samples hold the 32-point packed transform.
+@inline(always)
+priv fn transform_thirty_two(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad,
+                             w: [Factors]) -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad)
+    requires w.len() == 2 {
+    let (p, q, r, s, t, u, v, z) = eight(a, b, c, d, e, f, g, h)
+    let (a0, a1, a2, a3) = rows(p, q, r, s)
+    let (b0, b1, b2, b3) = rows(t, u, v, z)
+    let (x0, x2, x4, x6) = four(a0, a1.times(w[0].b), a2.times(w[0].c), a3.times(w[0].d))
+    let (x1, x3, x5, x7) = four(b0, b1.times(w[1].b), b2.times(w[1].c), b3.times(w[1].d))
+    (x0, x1, x2, x3, x4, x5, x6, x7)
+}
+
+priv fn forward_sixty_four(x: [f64], mut z: [Complex], turns: [Quad], w: [Factors])
+    requires x.len() == 64 && z.len() == 33 && turns.len() == 4 && w.len() == 2 {
+    let (a, b, c, d, e, f, g, h) = transform_thirty_two(
+        Quad.load(x, 0), Quad.load(x, 8), Quad.load(x, 16), Quad.load(x, 24),
+        Quad.load(x, 32), Quad.load(x, 40), Quad.load(x, 48), Quad.load(x, 56), w)
+    forward_group(a, h.mirrored(a), turns[0], mut z, 0)
+    forward_group(b, g.mirrored(h), turns[1], mut z, 4)
+    forward_group(c, f.mirrored(g), turns[2], mut z, 8)
+    forward_group(d, e.mirrored(f), turns[3], mut z, 12)
+    store_center(mut z, 16, low_bin(e))
+}
+
+priv fn inverse_sixty_four(z: [Complex], mut x: [f64], turns: [Quad], w: [Factors])
+    requires x.len() == 64 && z.len() == 33 && turns.len() == 4 && w.len() == 2 {
+    let (a, h) = inverse_group(z, 0, turns[0], 0.015625)
+    let (b, g) = inverse_group(z, 4, turns[1], 0.015625)
+    let (c, f) = inverse_group(z, 8, turns[2], 0.015625)
+    let (d, e) = inverse_group(z, 12, turns[3], 0.015625)
+    let mid = reflected(z[16], 0.03125)
+    let (p, q, r, s, t, u, v, y) = transform_thirty_two(
+        swap(a), swap(b), swap(c), swap(d), swap(e.mirrored(mid)),
+        swap(f.mirrored(e)), swap(g.mirrored(f)), swap(h.mirrored(g)), w)
+    p.store_exchanged(mut x, 0)
+    q.store_exchanged(mut x, 8)
+    r.store_exchanged(mut x, 16)
+    s.store_exchanged(mut x, 24)
+    t.store_exchanged(mut x, 32)
+    u.store_exchanged(mut x, 40)
+    v.store_exchanged(mut x, 48)
+    y.store_exchanged(mut x, 56)
+}
+
 /// Transform N real values into N/2 + 1 bins from DC through Nyquist.
 priv fn packed_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Complex]) {
     if p.size < 8 { return forward_small(input, mut bins) }
     if p.size == 8 { return forward_sixteen(input, mut bins) }
     if p.size == 16 { return forward_registers(input, mut bins, p.turns, p.twiddles) }
+    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
     transform(input, p.order, p.twiddles, mut work)
     separate(work, p.turns, mut bins)
 }
@@ -377,10 +438,36 @@ priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output:
     if p.size < 8 { return inverse_small(bins, mut output) }
     if p.size == 8 { return inverse_sixteen(bins, mut output) }
     if p.size == 16 { return inverse_registers(bins, mut output, p.turns, p.twiddles) }
+    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }
     // Reuse the validated destination as scratch for the inverse input.
     merge(bins, p.turns, mut output)
+    if work.len() >= 16384 {
+        open(output, p.order, mut work)
+        finish_quarters(mut work, p.twiddles, first_radix(p.size) / 4)
+        join_output(work, p.twiddles[p.twiddles.len() - work.len() / 4..], mut output)
+        return
+    }
     transform(output, p.order, p.twiddles, mut work)
     unpack(work, mut output)
+}
+
+/// Write the final inverse butterfly directly to the sample buffer. This
+/// avoids writing a full transform back to scratch and reading it again.
+priv fn join_output(x: [Quad], w: [Factors], mut output: [f64])
+    requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
+    let high = x.len() - w.len()
+    let mid = high - w.len()
+    let low = mid - w.len()
+    for k in 0..w.len() {
+        let b = x[k + low].times(w[k].b)
+        let c = x[k + mid].times(w[k].c)
+        let d = x[k + high].times(w[k].d)
+        let (p, q, r, s) = four(x[k], b, c, d)
+        p.store_exchanged(mut output, 8 * k)
+        q.store_exchanged(mut output, 8 * (k + low))
+        r.store_exchanged(mut output, 8 * (k + mid))
+        s.store_exchanged(mut output, 8 * (k + high))
+    }
 }
 
 @inline(always)
@@ -392,7 +479,7 @@ priv fn unpack(x: [Quad], mut output: [f64]) requires output.len() == 8 * x.len(
 /// Bin 0 pairs with itself and yields both DC and Nyquist.
 @inline(always)
 priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
-    requires turns.len() > 0 && x.len() == 2 * turns.len() && bins.len() == 4 * x.len() + 1 {
+    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
     let m = 4 * x.len()
     let next = x[0]
     for j in 0..turns.len() {
@@ -400,7 +487,11 @@ priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
         forward_group(x[j], above.mirrored(next), turns[j], mut bins, 4 * j)
         next = above
     }
-    store_center(mut bins, m / 2, low_bin(next))
+    // An odd packet count puts the center in lane two of the final
+    // overlapping pair. Compute that self-mirror directly in either case.
+    let mid = if x.len() % 2 == 0 { low_bin(next) }
+              else { Complex { re: next.re.lane(2), im: -next.im.lane(2) } }
+    store_center(mut bins, m / 2, mid)
 }
 
 @inline(always)
@@ -432,8 +523,9 @@ priv fn store_tail(r: Quad, mut to: [f64]) requires to.len() >= 6 {
 /// Undo `separate`, with the scale included and the parts exchanged.
 @inline(always)
 priv fn merge(bins: [Complex], turns: [Quad], mut to: [f64])
-    requires turns.len() > 0 && to.len() == 16 * turns.len() && bins.len() == 8 * turns.len() + 1 {
-    let m = 8 * turns.len()
+    requires to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
+    requires bins.len() == to.len() / 2 + 1 {
+    let m = to.len() / 2
     let scale = 0.5 / m.to_f64()
     for j in 0..turns.len() {
         let k = 4 * j
@@ -449,6 +541,57 @@ priv fn merge(bins: [Complex], turns: [Quad], mut to: [f64])
     let by = 1.0 / m.to_f64()
     let middle = center(bins)
     store_middle(mut to, m, Complex { re: -middle.im * by, im: middle.re * by })
+}
+
+/// A convolution needs neither an exposed spectrum nor a second copy of
+/// its bins. Store the two ends of the kernel in the order used by mix.
+priv struct RealFilter {
+    low: Vec<Quad>
+    high: Vec<Quad>
+    middle: Complex
+}
+
+priv fn make_filter(bins: [Complex], width: u64) -> RealFilter
+    requires width >= 128 && width % 16 == 0 && bins.len() == width / 2 + 1 {
+    let groups = width / 16
+    let low: Vec<Quad> = Vec.with_capacity(groups)
+    let high: Vec<Quad> = Vec.with_capacity(groups)
+    // The forward split contributes 1/2 and the inverse merge 1/width.
+    // The center frequency bypasses the split in both directions.
+    let scale = std.simd.f64x4.splat(0.5 / width.to_f64())
+    for j in 0..groups {
+        low.push(Quad.gather(bins, 4 * j).scaled(scale))
+        high.push(Quad.gather(bins, bins.len() - 4 - 4 * j).reversed().scaled(scale))
+    }
+    let mid = center(bins)
+    let factor = 2.0 / width.to_f64()
+    let middle = Complex { re: mid.re * factor, im: mid.im * factor }
+    RealFilter { low: move low, high: move high, middle }
+}
+
+/// Filter a packed real spectrum and immediately prepare the inverse.
+/// Return the input sum before the filter changes the DC bin.
+priv fn apply_filter(x: [Quad], turns: [Quad], filter: RealFilter, mut to: [f64]) -> f64
+    requires turns.len() > 0 && x.len() == 2 * turns.len()
+    requires filter.low.len() == turns.len() && filter.high.len() == turns.len()
+    requires to.len() == 16 * turns.len() {
+    let m = 8 * turns.len()
+    let next = x[0]
+    let sum = next.re.lane(0) + next.im.lane(0)
+    for j in 0..turns.len() {
+        let above = x[x.len() - 1 - j]
+        let w = turns[j]
+        let (l, r) = mix(x[j], above.mirrored(next), Quad { re: w.im, im: -w.re })
+        let (left, right) = mix(l.times(filter.low[j]), r.times(filter.high[j]), Quad { re: w.im, im: w.re })
+        left.store_exchanged(mut to, 8 * j)
+        if j == 0 { store_tail(right, mut to) }
+        else { right.reversed().store_exchanged(mut to, 2 * (m - 4 * j - 3)) }
+        next = above
+    }
+    let a = low_bin(next)
+    let b = filter.middle
+    store_middle(mut to, m, Complex { re: -(a.re * b.im + a.im * b.re), im: a.re * b.re - a.im * b.im })
+    sum
 }
 
 /// Four real samples have just one interior complex frequency.
@@ -688,80 +831,578 @@ priv fn rotation_groups(radix: u64, span: u64) -> Vec<Quad> {
     move out
 }
 
+/// a + scale * b, with one rounding where the target has a fused operation.
 @inline(always)
-priv fn Quad.by(a: Quad, scale: f64) -> Quad { a.scaled(std.simd.f64x4.splat(scale)) }
+priv fn Quad.plus_scaled(a: Quad, b: Quad, scale: f64) -> Quad {
+    let by = std.simd.f64x4.splat(scale)
+    if std.os.target() is .Wasm { return a.plus(b.scaled(by)) }
+    Quad { re: std.simd.f64x4.fma(b.re, by, a.re), im: std.simd.f64x4.fma(b.im, by, a.im) }
+}
 
-/// Four simultaneous odd-radix butterflies. Each conjugate output pair shares
-/// the cosine terms and has opposite sine terms.
+/// scale * a - b
 @inline(always)
-priv fn odd_groups(mut x: [Complex], k: u64, span: u64, a: Quad, b: Quad, c: Quad,
-                   d: Quad, e: Quad, f: Quad, g: Quad, r: u64, roots: [Complex])
-    requires (r == 5 || r == 7) && k + 3 < span && x.len() == r * span {
-    let seven = r == 7
-    let s1 = b.plus(if seven { g } else { e })
-    let d1 = b.minus(if seven { g } else { e })
-    let s2 = c.plus(if seven { f } else { d })
-    let d2 = c.minus(if seven { f } else { d })
-    let s3 = d.plus(e)
-    let d3 = d.minus(e)
-    let dc = a.plus(s1).plus(s2)
-    if seven { dc = dc.plus(s3) }
-    dc.scatter(mut x, k)
-    let half = r / 2
-    for j in 0..half {
-        let w1 = roots[j * half]
-        let w2 = roots[j * half + 1]
-        let center = a.plus(s1.by(w1.re)).plus(s2.by(w2.re))
-        let side = d1.by(w1.im).plus(d2.by(w2.im))
-        if seven {
-            let w3 = roots[j * half + 2]
-            center = center.plus(s3.by(w3.re))
-            side = side.plus(d3.by(w3.im))
-        }
-        center.plus_i(side).scatter(mut x, k + (j + 1) * span)
-        center.minus_i(side).scatter(mut x, k + (r - 1 - j) * span)
+priv fn Quad.scaled_minus(a: Quad, scale: f64, b: Quad) -> Quad {
+    Quad { re: -b.re, im: -b.im }.plus_scaled(a, scale)
+}
+
+/// The paired outputs a - i scale * b and a + i scale * b.
+@inline(always)
+priv fn conjugates(a: Quad, b: Quad, scale: f64) -> (Quad, Quad) {
+    let turned = Quad { re: b.im, im: -b.re }
+    (a.plus_scaled(turned, scale), a.plus_scaled(turned, -scale))
+}
+
+/// Three-point transform in each lane.
+@inline(always)
+priv fn three(a: Quad, b: Quad, c: Quad) -> (Quad, Quad, Quad) {
+    let sum = b.plus(c)
+    let (y1, y2) = conjugates(a.plus_scaled(sum, -0.5), b.minus(c), 0.75f64.sqrt())
+    (a.plus(sum), y1, y2)
+}
+
+/// Five-point transform in each lane. The two cosines are -1/4 ± √5/4, and
+/// the smaller sine divided by the larger is the reciprocal golden ratio.
+@inline(always)
+priv fn five(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad) -> (Quad, Quad, Quad, Quad, Quad) {
+    let root = 5.0f64.sqrt()
+    let ratio = (root - 1.0) * 0.5
+    let sine = ((5.0 + root) * 0.125).sqrt()
+    let s1 = b.plus(e)
+    let s2 = c.plus(d)
+    let d1 = b.minus(e)
+    let d2 = c.minus(d)
+    let sum = s1.plus(s2)
+    let mean = a.plus_scaled(sum, -0.25)
+    let spread = s1.minus(s2)
+    let (y1, y4) = conjugates(mean.plus_scaled(spread, 0.25 * root), d1.plus_scaled(d2, ratio), sine)
+    let (y2, y3) = conjugates(mean.plus_scaled(spread, -0.25 * root), d1.scaled_minus(ratio, d2), sine)
+    (a.plus(sum), y1, y2, y3, y4)
+}
+
+/// Seven-point transform in each lane. Every conjugate pair of outputs uses
+/// the three cosines and sines of 2π/7 in a different order. Taking out the
+/// leading sine leaves one fused operation for each remaining term.
+@inline(always)
+priv fn seven(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad)
+    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
+    let (c1, c2, c3) = (0.6234898018587335f64, -0.2225209339563144f64, -0.9009688679024191f64)
+    let (s1, s2, s3) = (0.7818314824680298f64, 0.9749279121818236f64, 0.4338837391175581f64)
+    let p1 = b.plus(g)
+    let p2 = c.plus(f)
+    let p3 = d.plus(e)
+    let m1 = b.minus(g)
+    let m2 = c.minus(f)
+    let m3 = d.minus(e)
+    let (y1, y6) = conjugates(
+        a.plus_scaled(p1, c1).plus_scaled(p2, c2).plus_scaled(p3, c3),
+        m1.plus_scaled(m2, s2 / s1).plus_scaled(m3, s3 / s1), s1,
+    )
+    let (y2, y5) = conjugates(
+        a.plus_scaled(p1, c2).plus_scaled(p2, c3).plus_scaled(p3, c1),
+        m1.plus_scaled(m2, -s3 / s2).plus_scaled(m3, -s1 / s2), s2,
+    )
+    let (y3, y4) = conjugates(
+        a.plus_scaled(p1, c3).plus_scaled(p2, c1).plus_scaled(p3, c2),
+        m1.plus_scaled(m2, -s1 / s3).plus_scaled(m3, s2 / s3), s3,
+    )
+    (a.plus(p1).plus(p2).plus(p3), y1, y2, y3, y4, y5, y6)
+}
+
+/// Read four points, one from each of four neighbouring groups.
+@inline(always)
+priv fn Quad.gather_across(z: [Complex], k: u64, width: u64) -> Quad requires k + 3 * width < z.len() {
+    let (a, b, c, d) = (z[k], z[k + width], z[k + 2 * width], z[k + 3 * width])
+    Quad { re: pick(a.re, b.re, c.re, d.re), im: pick(a.im, b.im, c.im, d.im) }
+}
+
+@inline(always)
+priv fn Quad.scatter_across(q: Quad, mut z: [Complex], k: u64, width: u64) requires k + 3 * width < z.len() {
+    z[k] = Complex { re: q.re.lane(0), im: q.im.lane(0) }
+    z[k + width] = Complex { re: q.re.lane(1), im: q.im.lane(1) }
+    z[k + 2 * width] = Complex { re: q.re.lane(2), im: q.im.lane(2) }
+    z[k + 3 * width] = Complex { re: q.re.lane(3), im: q.im.lane(3) }
+}
+
+/// One rotated butterfly in each lane. Lanes are `lane` points apart, either
+/// neighbours within a group or the same position in neighbouring groups.
+@inline(always)
+priv fn butterflies(mut x: [Complex], r: u64, k: u64, span: u64, lane: u64, w: [Quad])
+    requires (r >= 2 && r <= 5) || r == 7
+    requires w.len() == r - 1
+    requires k + (r - 1) * span + 3 * lane < x.len() {
+    let a = read(x, k, lane)
+    let b = read(x, k + span, lane).times(w[0])
+    if r == 2 {
+        write(a.plus(b), mut x, k, lane)
+        write(a.minus(b), mut x, k + span, lane)
+        return
+    }
+    let c = read(x, k + 2 * span, lane).times(w[1])
+    if r == 3 {
+        let (y0, y1, y2) = three(a, b, c)
+        write(y0, mut x, k, lane)
+        write(y1, mut x, k + span, lane)
+        write(y2, mut x, k + 2 * span, lane)
+        return
+    }
+    let d = read(x, k + 3 * span, lane).times(w[2])
+    if r == 4 {
+        let (y0, y1, y2, y3) = four(a, b, c, d)
+        write(y0, mut x, k, lane)
+        write(y1, mut x, k + span, lane)
+        write(y2, mut x, k + 2 * span, lane)
+        write(y3, mut x, k + 3 * span, lane)
+        return
+    }
+    let e = read(x, k + 4 * span, lane).times(w[3])
+    if r == 5 {
+        let (y0, y1, y2, y3, y4) = five(a, b, c, d, e)
+        write(y0, mut x, k, lane)
+        write(y1, mut x, k + span, lane)
+        write(y2, mut x, k + 2 * span, lane)
+        write(y3, mut x, k + 3 * span, lane)
+        write(y4, mut x, k + 4 * span, lane)
+        return
+    }
+    let f = read(x, k + 5 * span, lane).times(w[4])
+    let g = read(x, k + 6 * span, lane).times(w[5])
+    let (y0, y1, y2, y3, y4, y5, y6) = seven(a, b, c, d, e, f, g)
+    write(y0, mut x, k, lane)
+    write(y1, mut x, k + span, lane)
+    write(y2, mut x, k + 2 * span, lane)
+    write(y3, mut x, k + 3 * span, lane)
+    write(y4, mut x, k + 4 * span, lane)
+    write(y5, mut x, k + 5 * span, lane)
+    write(y6, mut x, k + 6 * span, lane)
+}
+
+@inline(always)
+priv fn read(x: [Complex], k: u64, lane: u64) -> Quad requires k + 3 * lane < x.len() {
+    if lane == 1 { Quad.gather(x, k) } else { Quad.gather_across(x, k, lane) }
+}
+
+@inline(always)
+priv fn write(q: Quad, mut x: [Complex], k: u64, lane: u64) requires k + 3 * lane < x.len() {
+    if lane == 1 { q.scatter(mut x, k) } else { q.scatter_across(mut x, k, lane) }
+}
+
+/// Neighbouring butterflies of one group.
+@inline(always)
+priv fn vector_group(mut x: [Complex], r: u64, span: u64, rotations: [Quad])
+    requires (r >= 2 && r <= 5) || r == 7
+    requires x.len() == r * span
+    requires rotations.len() == (r - 1) * (span / 4) {
+    for j in 0..span / 4 {
+        let at = (r - 1) * j
+        butterflies(mut x, r, 4 * j, span, 1, rotations[at..at + r - 1])
     }
 }
 
-priv fn vector_stage(mut x: [Complex], r: u64, span: u64, rotations: [Quad], roots: [Complex])
-    requires span >= 4 && r >= 2 && r <= 7 && x.len() == r * span && rotations.len() == (r - 1) * (span / 4) {
-    for j in 0..span / 4 {
-        let k = 4 * j
+/// The last span % 4 butterflies of four neighbouring groups.
+@inline(always)
+priv fn vector_tail(mut x: [Complex], r: u64, span: u64, rotations: [Quad])
+    requires (r >= 2 && r <= 5) || r == 7
+    requires x.len() == 4 * r * span
+    requires rotations.len() == (r - 1) * (span % 4) {
+    for j in 0..span % 4 {
         let at = (r - 1) * j
-        let a = Quad.gather(x, k)
-        let b = Quad.gather(x, k + span).times(rotations[at])
-        if r == 2 {
-            a.plus(b).scatter(mut x, k)
-            a.minus(b).scatter(mut x, k + span)
-            continue
+        butterflies(mut x, r, span - span % 4 + j, span, r * span, rotations[at..at + r - 1])
+    }
+}
+
+/// A literal radix gives each pass its own loop without any radix tests.
+priv fn vector_stage(mut x: [Complex], r: u64, span: u64, rotations: [Quad]) {
+    match r {
+        2 => vector_group(mut x, 2, span, rotations)
+        3 => vector_group(mut x, 3, span, rotations)
+        4 => vector_group(mut x, 4, span, rotations)
+        5 => vector_group(mut x, 5, span, rotations)
+        _ => vector_group(mut x, 7, span, rotations)
+    }
+}
+
+priv fn vector_tails(mut x: [Complex], r: u64, span: u64, rotations: [Quad]) {
+    match r {
+        2 => vector_tail(mut x, 2, span, rotations)
+        3 => vector_tail(mut x, 3, span, rotations)
+        4 => vector_tail(mut x, 4, span, rotations)
+        5 => vector_tail(mut x, 5, span, rotations)
+        _ => vector_tail(mut x, 7, span, rotations)
+    }
+}
+
+/// Mixed transforms that can keep four independent complex points in every
+/// packet, from the opening digit reversal through real-spectrum recovery.
+priv struct SmoothPlan {
+    order: Vec<u64>
+    turns: Vec<Quad>
+    stages: Vec<PacketStage>
+    final: Vec<Factors>
+}
+
+/// One twiddle record per packet. The variant fixes the number of inputs
+/// so each inner loop needs a single shape contract.
+priv struct ThreeFactors { b: Quad, c: Quad }
+priv struct FiveFactors { b: Quad, c: Quad, d: Quad, e: Quad }
+priv struct SevenFactors { b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad }
+
+priv enum PacketStage {
+    Two(Vec<Quad>)
+    Three(Vec<ThreeFactors>)
+    Four(Vec<Factors>)
+    Five(Vec<FiveFactors>)
+    Seven(Vec<SevenFactors>)
+}
+
+/// A seven-point opening stores each seven values in two packets. The
+/// eighth lane travels independently and is discarded when writing the line.
+priv fn first_lane(j: u64, padded: bool) -> u64 {
+    if padded { 4 * j - j / 2 } else { 4 * j }
+}
+
+priv fn packet_stage(r: u64, span: u64, padded: bool) -> PacketStage {
+    let n = if padded { span / 7 * 2 } else { span / 4 }
+    if r == 2 {
+        let w: Vec<Quad> = Vec.with_capacity(n)
+        for j in 0..n { w.push(Quad.powers(first_lane(j, padded), 1, 2 * span)) }
+        return .Two(move w)
+    }
+    if r == 3 {
+        let w: Vec<ThreeFactors> = Vec.with_capacity(n)
+        for j in 0..n {
+            let k = first_lane(j, padded)
+            let b = Quad.powers(k, 1, 3 * span)
+            w.push(ThreeFactors { b, c: Quad.powers(2 * k, 2, 3 * span) })
         }
-        let c = Quad.gather(x, k + 2 * span).times(rotations[at + 1])
-        if r == 3 {
-            let pair = b.plus(c)
-            let center = a.minus(pair.by(0.5))
-            let side = b.minus(c).by(0.75f64.sqrt())
-            a.plus(pair).scatter(mut x, k)
-            center.minus_i(side).scatter(mut x, k + span)
-            center.plus_i(side).scatter(mut x, k + 2 * span)
-            continue
+        return .Three(move w)
+    }
+    if r == 4 { return .Four(four_factors(span, padded)) }
+    if r == 5 {
+        let w: Vec<FiveFactors> = Vec.with_capacity(n)
+        for j in 0..n {
+            let k = first_lane(j, padded)
+            let b = Quad.powers(k, 1, 5 * span)
+            let c = Quad.powers(2 * k, 2, 5 * span)
+            let d = Quad.powers(3 * k, 3, 5 * span)
+            let e = Quad.powers(4 * k, 4, 5 * span)
+            w.push(FiveFactors { b, c, d, e })
         }
-        let d = Quad.gather(x, k + 3 * span).times(rotations[at + 2])
-        if r == 4 {
-            let (p, q, u, v) = four(a, b, c, d)
-            p.scatter(mut x, k)
-            q.scatter(mut x, k + span)
-            u.scatter(mut x, k + 2 * span)
-            v.scatter(mut x, k + 3 * span)
-            continue
+        return .Five(move w)
+    }
+    assert r == 7
+    let w: Vec<SevenFactors> = Vec.with_capacity(n)
+    for j in 0..n {
+        let k = first_lane(j, padded)
+        let b = Quad.powers(k, 1, 7 * span)
+        let c = Quad.powers(2 * k, 2, 7 * span)
+        let d = Quad.powers(3 * k, 3, 7 * span)
+        let e = Quad.powers(4 * k, 4, 7 * span)
+        let f = Quad.powers(5 * k, 5, 7 * span)
+        let g = Quad.powers(6 * k, 6, 7 * span)
+        w.push(SevenFactors { b, c, d, e, f, g })
+    }
+    .Seven(move w)
+}
+
+priv fn four_factors(span: u64, padded: bool) -> Vec<Factors> {
+    let n = if padded { span / 7 * 2 } else { span / 4 }
+    let w: Vec<Factors> = Vec.with_capacity(n)
+    for j in 0..n {
+        let b = Quad.powers(first_lane(j, padded), 1, 4 * span)
+        let c = b.times(b)
+        w.push(Factors { b, c, d: b.times(c) })
+    }
+    move w
+}
+
+/// At least four independent radix-four butterflies fit in one batch.
+priv fn can_pack(m: u64) -> bool {
+    if m < 16 || m % 4 != 0 { return false }
+    let rest = m >> m.trailing_zeros()
+    while rest % 3 == 0 { rest /= 3 }
+    while rest % 5 == 0 { rest /= 5 }
+    while rest % 7 == 0 { rest /= 7 }
+    rest == 1
+}
+
+priv fn make_smooth(m: u64) -> SmoothPlan {
+    // Reserve a radix four for the final join whenever possible.
+    // Otherwise the opening scatters its transposed groups directly.
+    let quarters = m % 16 == 0
+    let stop = if quarters { m / 4 } else { m }
+    let first = if quarters { first_radix(m) } else { 4u64 }
+    let groups = stop / first
+    let order = Vec.filled(groups, 0u64)
+    let stages: Vec<PacketStage> = Vec.new()
+    let span = first
+    while span < stop {
+        let r = radix(stop / span)
+        assert r == 2 || r == 3 || r == 4 || r == 5 || r == 7
+        let entries = span / first
+        let stride = groups / (entries * r)
+        for d in 1..r {
+            for j in 0..entries { order[d * entries + j] = order[j] + d * stride }
         }
-        let e = Quad.gather(x, k + 4 * span).times(rotations[at + 3])
-        if r == 5 {
-            odd_groups(mut x, k, span, a, b, c, d, e, quad_zero(), quad_zero(), 5, roots)
-        } else {
-            assert r == 7
-            let f = Quad.gather(x, k + 5 * span).times(rotations[at + 4])
-            let g = Quad.gather(x, k + 6 * span).times(rotations[at + 5])
-            odd_groups(mut x, k, span, a, b, c, d, e, f, g, 7, roots)
+        stages.push(packet_stage(r, span, false))
+        span *= r
+    }
+    let pairs = (m + 4) / 8
+    let turns: Vec<Quad> = Vec.with_capacity(pairs)
+    for j in 0..pairs { turns.push(Quad.powers(4 * j, 1, 2 * m)) }
+    if quarters {
+        return SmoothPlan { order: move order, turns: move turns, stages: move stages, final: four_factors(stop, false) }
+    }
+    let places = Vec.filled(groups, 0u64)
+    for j in 0..groups { places[order[j]] = j }
+    SmoothPlan { order: move places, turns: move turns, stages: move stages, final: Vec.new() }
+}
+
+@inline(always)
+priv fn packet_three(mut x: [Quad], w: [ThreeFactors])
+    requires x.len() == 3 * w.len() {
+    let n = w.len()
+    let at2 = x.len() - n
+    let at1 = at2 - n
+    for k in 0..n {
+        let a = x[k]
+        let b = x[k + at1].times(w[k].b)
+        let c = x[k + at2].times(w[k].c)
+        let (y0, y1, y2) = three(a, b, c)
+        x[k] = y0
+        x[k + at1] = y1
+        x[k + at2] = y2
+    }
+}
+
+@inline(always)
+priv fn packet_five(mut x: [Quad], w: [FiveFactors])
+    requires x.len() == 5 * w.len() {
+    let n = w.len()
+    let at4 = x.len() - n
+    let at3 = at4 - n
+    let at2 = at3 - n
+    let at1 = at2 - n
+    for k in 0..n {
+        let a = x[k]
+        let b = x[k + at1].times(w[k].b)
+        let c = x[k + at2].times(w[k].c)
+        let d = x[k + at3].times(w[k].d)
+        let e = x[k + at4].times(w[k].e)
+        let (y0, y1, y2, y3, y4) = five(a, b, c, d, e)
+        x[k] = y0
+        x[k + at1] = y1
+        x[k + at2] = y2
+        x[k + at3] = y3
+        x[k + at4] = y4
+    }
+}
+
+@inline(always)
+priv fn packet_two(mut x: [Quad], w: [Quad]) requires x.len() == 2 * w.len() {
+    let right = x.len() - w.len()
+    for k in 0..w.len() {
+        let a = x[k]
+        let b = x[k + right].times(w[k])
+        x[k] = a.plus(b)
+        x[k + right] = a.minus(b)
+    }
+}
+
+@inline(always)
+priv fn packet_seven(mut x: [Quad], w: [SevenFactors])
+    requires x.len() == 7 * w.len() {
+    let n = w.len()
+    let at6 = x.len() - n
+    let at5 = at6 - n
+    let at4 = at5 - n
+    let at3 = at4 - n
+    let at2 = at3 - n
+    let at1 = at2 - n
+    for k in 0..n {
+        let a = x[k]
+        let b = x[k + at1].times(w[k].b)
+        let c = x[k + at2].times(w[k].c)
+        let d = x[k + at3].times(w[k].d)
+        let e = x[k + at4].times(w[k].e)
+        let f = x[k + at5].times(w[k].f)
+        let g = x[k + at6].times(w[k].g)
+        let (y0, y1, y2, y3, y4, y5, y6) = seven(a, b, c, d, e, f, g)
+        x[k] = y0
+        x[k + at1] = y1
+        x[k + at2] = y2
+        x[k + at3] = y3
+        x[k + at4] = y4
+        x[k + at5] = y5
+        x[k + at6] = y6
+    }
+}
+
+priv fn spread_four(order: [u64], input: [f64], mut work: [Quad])
+    requires order.len() >= 4 && work.len() == order.len() && input.len() == 8 * order.len() {
+    let n = order.len()
+    for block in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * block, n - 4)
+        let (a, b, c, d) = four(Quad.load(input, 2 * k), Quad.load(input, 2 * (k + n)),
+                                Quad.load(input, 2 * (k + 2 * n)), Quad.load(input, 2 * (k + 3 * n)))
+        let (p, q, r, s) = rows(a, b, c, d)
+        work[order[k]] = p
+        work[order[k + 1]] = q
+        work[order[k + 2]] = r
+        work[order[k + 3]] = s
+    }
+}
+
+priv fn smooth_transform(p: SmoothPlan, input: [f64], mut work: [Quad]) {
+    if p.final.is_empty() {
+        spread_four(p.order, input, mut work)
+        packet_passes(p.stages, mut work)
+        return
+    }
+    open(input, p.order, mut work)
+    packet_passes(p.stages, mut work)
+    join(mut work, p.final)
+}
+
+priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
+    for stage in stages {
+        match stage {
+            .Two(w) => {
+                let width = 2 * w.len()
+                let start = 0u64
+                while start < work.len() {
+                    packet_two(mut work[start..start + width], w)
+                    start += width
+                }
+            }
+            .Seven(w) => {
+                let width = 7 * w.len()
+                let start = 0u64
+                while start < work.len() {
+                    packet_seven(mut work[start..start + width], w)
+                    start += width
+                }
+            }
+            .Three(w) => {
+                let width = 3 * w.len()
+                let start = 0u64
+                while start < work.len() {
+                    packet_three(mut work[start..start + width], w)
+                    start += width
+                }
+            }
+            .Four(w) => combine(mut work, w)
+            .Five(w) => {
+                let width = 5 * w.len()
+                let start = 0u64
+                while start < work.len() {
+                    packet_five(mut work[start..start + width], w)
+                    start += width
+                }
+            }
         }
+    }
+}
+
+priv struct Sevens {
+    order: Vec<u64>
+    stages: Vec<PacketStage>
+}
+
+priv fn odd_first(rest: u64) -> u64 {
+    if rest % 7 == 0 { return 7 }
+    if rest % 5 == 0 { return 5 }
+    if rest % 3 == 0 { return 3 }
+    radix(rest)
+}
+
+/// Lead with the largest odd radix. Each subsequent pass reads two
+/// packets per seven logical indices, with the last lane unused.
+priv fn make_sevens(n: u64) -> Sevens {
+    let groups = n / 7
+    let order = Vec.filled(groups, 0u64)
+    let stages: Vec<PacketStage> = Vec.new()
+    let span = 7u64
+    while span < n {
+        let r = odd_first(n / span)
+        let entries = span / 7
+        let stride = groups / (entries * r)
+        for d in 1..r {
+            for j in 0..entries { order[d * entries + j] = order[j] + d * stride }
+        }
+        stages.push(packet_stage(r, span, true))
+        span *= r
+    }
+    let places = Vec.filled(groups, 0u64)
+    for j in 0..groups { places[order[j]] = 2 * j }
+    Sevens { order: move places, stages: move stages }
+}
+
+/// Select the real or complex source once, outside the packet loop.
+@inline(always)
+priv fn open_seven(p: Sevens, samples: [f64], x: [Complex], mut work: [Quad])
+    requires p.order.len() >= 4 && work.len() == 2 * p.order.len() {
+    let n = p.order.len()
+    for j in 0..(n + 3) / 4 {
+        // A partial final batch repeats the last few independent butterflies.
+        let k = std.num.min(4 * j, n - 4)
+        let (a, b, c, d, e, f, g) = seven(
+            read_group(samples, x, k), read_group(samples, x, k + n), read_group(samples, x, k + 2 * n),
+            read_group(samples, x, k + 3 * n), read_group(samples, x, k + 4 * n),
+            read_group(samples, x, k + 5 * n), read_group(samples, x, k + 6 * n))
+        let (a0, a1, a2, a3) = rows(a, b, c, d)
+        let (b0, b1, b2, b3) = rows(e, f, g, quad_zero())
+        let at0 = p.order[k]
+        let at1 = p.order[k + 1]
+        let at2 = p.order[k + 2]
+        let at3 = p.order[k + 3]
+        work[at0] = a0
+        work[at0 + 1] = b0
+        work[at1] = a1
+        work[at1 + 1] = b1
+        work[at2] = a2
+        work[at2 + 1] = b2
+        work[at3] = a3
+        work[at3 + 1] = b3
+    }
+    packet_passes(p.stages, mut work)
+}
+
+@inline(always)
+priv fn seven_points(a: Quad, b: Quad) -> Quad {
+    Quad {
+        re: pick(a.re.lane(3), b.re.lane(0), b.re.lane(1), b.re.lane(2))
+        im: pick(a.im.lane(3), b.im.lane(0), b.im.lane(1), b.im.lane(2))
+    }
+}
+
+/// Two overlapping stores skip the unused eighth lane.
+priv fn seven_result(work: [Quad], mut x: [Complex])
+    requires work.len() % 2 == 0 && x.len() == 7 * (work.len() / 2) {
+    for j in 0..work.len() / 2 {
+        let a = work[2 * j]
+        let b = seven_points(a, work[2 * j + 1])
+        a.scatter(mut x, 7 * j)
+        b.scatter(mut x, 7 * j + 3)
+    }
+}
+
+priv fn seven_transform(p: Sevens, mut x: [Complex], mut work: [Quad]) {
+    open_seven(p, [], x, mut work)
+    seven_result(work, mut x)
+}
+
+priv fn seven_forward(p: Sevens, samples: [f64], mut x: [Complex], mut work: [Quad]) {
+    open_seven(p, samples, [], mut work)
+    seven_result(work, mut x)
+}
+
+priv fn seven_inverse(p: Sevens, x: [Complex], mut work: [Quad], mut output: [f64])
+    requires work.len() % 2 == 0 && output.len() == 14 * (work.len() / 2) {
+    open_seven(p, [], x, mut work)
+    for j in 0..work.len() / 2 {
+        let a = work[2 * j]
+        let b = seven_points(a, work[2 * j + 1])
+        Quad { re: -a.im, im: a.re }.store_exchanged(mut output, 14 * j)
+        Quad { re: -b.im, im: b.re }.store_exchanged(mut output, 14 * j + 6)
     }
 }

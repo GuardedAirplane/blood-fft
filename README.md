@@ -79,9 +79,14 @@ Worker count is a positive upper bound on private workspaces, capped at the numb
 
 ## Implementation
 
-[Binary SIMD transforms](lib.blood) combine digit permutation with the opening pass and split large transforms into cache-local quarters. [General plans](mixed.blood) use radices 2, 3, 4, 5 and 7. Even rows pack pairs of real samples into a half-length complex transform. An unsupported residual factor selects Bluestein's padded convolution. At complex lengths 257 and 65,537, Rader's shorter cyclic convolution fits the binary kernel exactly. [Grid plans](grid.blood) share immutable tables while workers own disjoint storage.
+[The one-dimensional planner](plan.blood) chooses an algorithm at construction. All four paths return the same natural-order bins and normalized inverse.
 
-[The plan API](plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
+- [Power-of-two transforms](lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters.
+- The mixed-radix SIMD path keeps groups of four complex values together from the opening pass through the real split. It handles the remaining multiples of eight with at least 32 real points and no prime factor above seven.
+- [Real Rader transforms](prime.blood) use one real convolution for prime lengths of 37 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. When the period is a power of two, the convolution fits exactly. Other periods need padding.
+- [General transforms](mixed.blood) handle the other lengths and complex axes. Even rows pack real samples in pairs. Unsupported factors use Bluestein's padded convolution or a cyclic convolution at complex lengths 257 and 65,537. [Grid plans](grid.blood) share immutable tables while workers own disjoint storage.
+
+[The plan API](plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. For example, Blood 0.0.22 proves all 47 index operations inside the loops of the radix 2, 3, 5 and 7 packet butterflies in each precision. Run `blood profile --prove lib.blood --limit 2000` to inspect the individual sites. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
 
 The f64 sources are authoritative. Blood's SIMD APIs are precision-specific. [The generator](scripts/precision.py) emits the f32 counterparts with double-precision phase evaluation and a single rounding step for each rotation. Both versions are checked in. After editing the f64 implementation run `python3 scripts/precision.py`.
 

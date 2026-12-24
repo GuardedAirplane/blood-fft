@@ -37,6 +37,9 @@ test "uneven disjoint workers reproduce serial grids with singleton, prime and m
         compare_grid([2, 3, 11, 5], 4)?
         compare_grid([8, 32, 64], 3)?
         compare_grid([2, 225], 3)?
+        compare_grid([3, 257], 2)?
+        compare_grid([5, 224], 3)?
+        compare_grid([49, 98], 3)?
     }
 }
 

@@ -1,0 +1,482 @@
+/// Complex transforms for the non-binary real path and the outer axes of a grid.
+/// All planning and trigonometry happens before the first sample is processed.
+namespace rfft
+
+priv fn zero() -> Complex { Complex { re: 0.0, im: 0.0 } }
+
+/// Reduce integer phases before converting to double, even for single precision.
+priv fn root_of_unity(k: u64, n: u64) -> Complex {
+    let angle = -2.0 * std.f64.PI * (k % n).to_f64() / n.to_f64()
+    let (s, c) = angle.sin_cos()
+    Complex { re: c, im: s }
+}
+
+@inline(always)
+priv fn Complex.plus(a: Complex, b: Complex) -> Complex {
+    Complex { re: a.re + b.re, im: a.im + b.im }
+}
+
+@inline(always)
+priv fn Complex.minus(a: Complex, b: Complex) -> Complex {
+    Complex { re: a.re - b.re, im: a.im - b.im }
+}
+
+@inline(always)
+priv fn Complex.times(a: Complex, b: Complex) -> Complex {
+    Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+
+@inline(always)
+priv fn Complex.scaled(a: Complex, scale: f64) -> Complex {
+    Complex { re: a.re * scale, im: a.im * scale }
+}
+
+@inline(always)
+priv fn Complex.conj(a: Complex) -> Complex { Complex { re: a.re, im: -a.im } }
+
+@inline(always)
+priv fn Complex.minus_i(a: Complex) -> Complex { Complex { re: a.im, im: -a.re } }
+
+priv struct Stage {
+    radix: u64
+    span: u64
+    /// Pre-rotations, grouped by position within a butterfly.
+    vectors: Vec<Quad>
+    turns: Vec<Complex>
+    /// Small odd butterflies use conjugate pairs of roots.
+    roots: Vec<Complex>
+}
+
+priv struct Mixed {
+    order: Vec<u64>
+    stages: Vec<Stage>
+}
+
+priv fn radix(n: u64) -> u64 {
+    if n % 4 == 0 { return 4 }
+    if n % 2 == 0 { return 2 }
+    if n % 3 == 0 { return 3 }
+    if n % 5 == 0 { return 5 }
+    if n % 7 == 0 { return 7 }
+    0
+}
+
+priv fn convolution_size(n: u64) -> u64 {
+    let rest = n
+    while rest > 1 {
+        let r = radix(rest)
+        if r == 0 {
+            let m = 1u64
+            while m < 2 * n - 1 { m *= 2 }
+            return m
+        }
+        rest /= r
+    }
+    n
+}
+
+priv fn Mixed.new(n: u64) -> Mixed {
+    let stages: Vec<Stage> = Vec.new()
+    // Fuse a radix-four or radix-two butterfly into the digit permutation.
+    let first = if n % 4 == 0 { 4u64 } else if n % 2 == 0 { 2u64 } else { 1u64 }
+    let order = Vec.filled(n / first, 0u64)
+    let span = first
+    while span < n {
+        let r = radix(n / span)
+        assert r >= 2 && r <= 7
+        let width = span * r
+        let stride = n / width
+        // Append one reversed digit to the permutation already constructed.
+        let entries = span / first
+        for d in 1..r {
+            for k in 0..entries { order[d * entries + k] = order[k] + d * stride }
+        }
+        let vectors = rotation_groups(r, span)
+        let tail = span - span % 4
+        let turns: Vec<Complex> = Vec.with_capacity((span - tail) * (r - 1))
+        for k in tail..span {
+            for d in 1..r { turns.push(root_of_unity(k * d, width)) }
+        }
+        let roots: Vec<Complex> = Vec.new()
+        if r >= 5 {
+            for k in 1..=r / 2 {
+                for d in 1..=r / 2 { roots.push(root_of_unity(k * d, r)) }
+            }
+        }
+        stages.push(Stage { radix: r, span, vectors: move vectors, turns: move turns, roots: move roots })
+        span = width
+    }
+    Mixed { order: move order, stages: move stages }
+}
+
+/// The first butterfly of each group has no rotations.
+@inline(always)
+priv fn Stage.factor(s: Stage, v: Complex, k: u64, d: u64) -> Complex {
+    if k == 0 { return v }
+    v.times(s.turns[(k % 4) * (s.radix - 1) + d - 1])
+}
+
+@inline(always)
+priv fn Stage.butterfly(s: Stage, mut x: [Complex], k: u64)
+    requires s.span > 0 && k < s.span && s.radix >= 2 && s.radix <= 7 && x.len() == s.span * s.radix {
+    let step = s.span
+    let a = x[k]
+    let b = s.factor(x[k + step], k, 1)
+    if s.radix == 2 {
+        x[k] = a.plus(b)
+        x[k + step] = a.minus(b)
+        return
+    }
+    let c = s.factor(x[k + 2 * step], k, 2)
+    if s.radix == 3 {
+        let pair = b.plus(c)
+        let center = a.minus(pair.scaled(0.5))
+        let side = b.minus(c).minus_i().scaled(0.75f64.sqrt())
+        x[k] = a.plus(pair)
+        x[k + step] = center.plus(side)
+        x[k + 2 * step] = center.minus(side)
+        return
+    }
+    if s.radix == 4 {
+        let d = s.factor(x[k + 3 * step], k, 3)
+        let even = a.plus(c)
+        let odd = b.plus(d)
+        let diff = a.minus(c)
+        let turn = b.minus(d).minus_i()
+        x[k] = even.plus(odd)
+        x[k + step] = diff.plus(turn)
+        x[k + 2 * step] = even.minus(odd)
+        x[k + 3 * step] = diff.minus(turn)
+        return
+    }
+    // The two outputs of a conjugate pair share all real cosine products.
+    let half = s.radix / 2
+    let sums = [zero(), zero(), zero()]
+    let diffs = [zero(), zero(), zero()]
+    let dc = a
+    for j in 0..half {
+        let d = j + 1
+        let left = s.factor(x[k + d * step], k, d)
+        let right = s.factor(x[k + (s.radix - d) * step], k, s.radix - d)
+        sums[j] = left.plus(right)
+        diffs[j] = left.minus(right).minus_i()
+        dc = dc.plus(sums[j])
+    }
+    x[k] = dc
+    for j in 0..half {
+        let center = a
+        let side = zero()
+        for t in 0..half {
+            let w = s.roots[j * half + t]
+            center = center.plus(sums[t].scaled(w.re))
+            side = side.minus(diffs[t].scaled(w.im))
+        }
+        x[k + (j + 1) * step] = center.plus(side)
+        x[k + (s.radix - 1 - j) * step] = center.minus(side)
+    }
+}
+
+priv fn permute(order: [u64], input: [Complex], mut out: [Complex])
+    requires out.len() == input.len() {
+    let q = order.len()
+    if input.len() == 4 * q {
+        for j in 0..q {
+            let k = order[j]
+            assert k < q
+            let a = input[k]
+            let b = input[k + q]
+            let c = input[k + 2 * q]
+            let d = input[k + 3 * q]
+            let even = a.plus(c)
+            let odd = b.plus(d)
+            let turn = b.minus(d).minus_i()
+            out[4 * j] = even.plus(odd)
+            out[4 * j + 1] = a.minus(c).plus(turn)
+            out[4 * j + 2] = even.minus(odd)
+            out[4 * j + 3] = a.minus(c).minus(turn)
+        }
+    } else if input.len() == 2 * q {
+        for j in 0..q {
+            let k = order[j]
+            assert k < q
+            out[2 * j] = input[k].plus(input[k + q])
+            out[2 * j + 1] = input[k].minus(input[k + q])
+        }
+    } else {
+        assert input.len() == q
+        for j in 0..q { out[j] = input[order[j]] }
+    }
+}
+
+priv fn Mixed.run(p: Mixed, input: [Complex], mut out: [Complex]) requires input.len() == out.len() {
+    permute(p.order, input, mut out)
+    for stage in p.stages {
+        let width = stage.span * stage.radix
+        let start = 0u64
+        while start < out.len() {
+            if stage.span >= 4 {
+                vector_stage(mut out[start..start + width], stage.radix, stage.span, stage.vectors, stage.roots)
+            }
+            let tail = stage.span - stage.span % 4
+            for k in tail..stage.span { stage.butterfly(mut out[start..start + width], k) }
+            start += width
+        }
+    }
+}
+
+/// Non-binary stages use scalar scratch. Large binary stages keep aligned
+/// packets. Different axes of a grid share storage sized to the largest need.
+priv struct Scratch {
+    scalar: Vec<Complex>
+    packets: Vec<Quad>
+}
+
+@derive(Copy)
+priv struct Requirements {
+    width: u64
+    scalar: u64
+    packets: u64
+}
+
+priv fn new_requirements() -> Requirements { Requirements { width: 0, scalar: 0, packets: 0 } }
+
+priv fn include_axis(mut req: Requirements, axis: Axis) {
+    req.width = std.num.max(req.width, axis_width(axis))
+    if axis.fft is .Smooth(_) || !axis.order.is_empty() {
+        req.scalar = std.num.max(req.scalar, axis.m)
+    }
+    if axis.fft is .Binary(_) {
+        req.packets = std.num.max(req.packets, axis.m / 4)
+    }
+}
+
+priv fn allocate_scratch(req: Requirements) -> Scratch {
+    Scratch { scalar: Vec.filled(req.scalar, zero()), packets: Vec.filled(req.packets, quad_zero()) }
+}
+
+priv fn scratch_for(axis: Axis) -> Scratch {
+    let req = new_requirements()
+    include_axis(mut req, axis)
+    allocate_scratch(req)
+}
+
+priv fn same_scratch(s: Scratch) -> Scratch {
+    Scratch { scalar: Vec.filled(s.scalar.len(), zero()), packets: Vec.filled(s.packets.len(), quad_zero()) }
+}
+
+priv fn empty_scratch() -> Scratch { Scratch { scalar: Vec.new(), packets: Vec.new() } }
+
+priv enum Network { Binary(Packed), Smooth(Mixed) }
+
+priv struct Axis {
+    n: u64
+    m: u64
+    fft: Network
+    chirp: Vec<Complex>
+    kernel: Vec<Complex>
+    order: Vec<u64>
+}
+
+priv fn axis_width(a: Axis) -> u64 { std.num.max(a.n, a.m) }
+
+priv fn Network.run(fft: Network, mut line: [Complex], mut work: Scratch) {
+    match fft {
+        .Binary(p) => packed_complex(p, mut line, mut work.packets[..line.len() / 4])
+        .Smooth(p) => {
+            p.run(line, mut work.scalar[..line.len()])
+            for j in 0..line.len() { line[j] = work.scalar[j] }
+        }
+    }
+}
+
+priv fn make_axis(n: u64) -> Axis {
+    // Rader's cyclic convolution fits exactly in one binary transform at
+    // these primes. Three generates every nonzero index for both lengths.
+    let rader = n == 257 || n == 65537
+    let m = if rader { n - 1 } else { convolution_size(n) }
+    let fft: Network = if m >= 32 && (m & (m - 1)) == 0 {
+        .Binary(make_packed(m, false))
+    } else {
+        .Smooth(Mixed.new(m))
+    }
+    let axis = Axis { n, m, fft: move fft, chirp: Vec.new(), kernel: Vec.new(), order: Vec.new() }
+    if m == n { return move axis }
+    axis.kernel = Vec.filled(m, zero())
+    if rader {
+        axis.order.reserve(m)
+        let k = 1u64
+        for j in 0..m {
+            axis.order.push(k)
+            axis.kernel[j] = root_of_unity(k, n)
+            k = (3 * k) % n
+        }
+        assert k == 1
+    } else {
+        // Bluestein. Embed the even chirp on both sides of a padded convolution.
+        axis.chirp.reserve(n)
+        for k in 0..n {
+            let w = root_of_unity(k * k, 2 * n)
+            axis.chirp.push(w)
+            axis.kernel[k] = w.conj()
+            if k != 0 { axis.kernel[m - k] = w.conj() }
+        }
+    }
+    let scratch = scratch_for(axis)
+    axis.fft.run(mut axis.kernel, mut scratch)
+    let scale = 1.0 / m.to_f64()
+    for z in mut axis.kernel { z = z.scaled(scale) }
+    move axis
+}
+
+/// The backward FFT is a conjugated forward FFT. Its normalization is
+/// already in the precomputed kernel. The caller fuses the last conjugate.
+priv fn convolve(fft: Network, kernel: [Complex], mut line: [Complex], mut work: Scratch)
+    requires line.len() == kernel.len() {
+    fft.run(mut line, mut work)
+    for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() }
+    fft.run(mut line, mut work)
+}
+
+priv fn rader_convolution(a: Axis, mut line: [Complex], mut scratch: Scratch)
+    requires a.order.len() + 1 == line.len() && a.m == a.order.len() && a.m <= scratch.scalar.len() {
+    let base = line[0]
+    let dc = base
+    for j in 0..a.m {
+        let v = line[a.order[j]]
+        dc = dc.plus(v)
+        let reverse = if j == 0 { 0u64 } else { a.m - j }
+        scratch.scalar[reverse] = v
+    }
+    // The order buffer is free while the two packet transforms run.
+    for j in 0..a.m { line[j] = scratch.scalar[j] }
+    convolve(a.fft, a.kernel, mut line[..a.m], mut scratch)
+    for j in 0..a.m { scratch.scalar[j] = base.plus(line[j].conj()) }
+    line[0] = dc
+    for j in 0..a.m { line[a.order[j]] = scratch.scalar[j] }
+}
+
+priv fn bluestein(fft: Network, chirp: [Complex], kernel: [Complex], mut line: [Complex], mut scratch: Scratch)
+    requires line.len() == kernel.len() && chirp.len() <= line.len() {
+    for j in 0..chirp.len() { line[j] = line[j].times(chirp[j]) }
+    for j in chirp.len()..line.len() { line[j] = zero() }
+    convolve(fft, kernel, mut line, mut scratch)
+    for j in 0..chirp.len() { line[j] = line[j].conj().times(chirp[j]) }
+}
+
+priv fn run_axis(a: Axis, mut line: [Complex], mut scratch: Scratch, inverse: bool)
+    requires line.len() == axis_width(a) && a.n <= line.len() {
+    let n = a.n
+    assert n <= line.len() && n > 0
+    if inverse {
+        for k in 0..n { line[k] = line[k].conj() }
+    }
+    if a.m == n { a.fft.run(mut line, mut scratch) }
+    else if a.m < n { rader_convolution(a, mut line, mut scratch) }
+    else { bluestein(a.fft, a.chirp, a.kernel, mut line, mut scratch) }
+    if inverse {
+        let scale = 1.0 / n.to_f64()
+        for k in 0..n { line[k] = line[k].conj().scaled(scale) }
+    }
+}
+
+priv struct RealAxis {
+    axis: Axis
+    /// Even lengths pack two reals per complex point.
+    phases: Vec<Complex>
+}
+
+priv fn make_real_axis(n: u64) -> RealAxis {
+    let even = n % 2 == 0
+    let count = if even { n / 2 } else { n }
+    let phases: Vec<Complex> = Vec.new()
+    if even {
+        phases.reserve(count)
+        for k in 0..count { phases.push(root_of_unity(k, n).minus_i()) }
+    }
+    RealAxis { axis: make_axis(count), phases: move phases }
+}
+
+@inline(always)
+priv fn recover(a: Complex, b: Complex, phase: Complex) -> Complex {
+    let mirror = b.conj()
+    a.plus(mirror).plus(a.minus(mirror).times(phase)).scaled(0.5)
+}
+
+priv fn pack_odd(x: [f64], mut line: [Complex])
+    requires x.len() <= line.len() {
+    for k in 0..x.len() { line[k] = Complex { re: x[k], im: 0.0 } }
+}
+
+priv fn unpack_odd(line: [Complex], mut z: [Complex])
+    requires z.len() > 0 && z.len() <= line.len() {
+    for k in 0..z.len() { z[k] = line[k] }
+    z[0].im = 0.0
+}
+
+priv fn pack_even(x: [f64], mut line: [Complex])
+    requires x.len() % 2 == 0 && x.len() / 2 <= line.len() {
+    let m = x.len() / 2
+    for k in 0..m { line[k] = Complex { re: x[2 * k], im: x[2 * k + 1] } }
+}
+
+priv fn unpack_even(line: [Complex], phases: [Complex], mut z: [Complex])
+    requires phases.len() > 0 && phases.len() <= line.len() && z.len() == phases.len() + 1 {
+    let m = phases.len()
+    let dc = line[0]
+    z[0] = Complex { re: dc.re + dc.im, im: 0.0 }
+    z[m] = Complex { re: dc.re - dc.im, im: 0.0 }
+    for k in 1..m { z[k] = recover(line[k], line[m - k], phases[k]) }
+}
+
+priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f64], mut z: [Complex]) {
+    if p.phases.is_empty() {
+        pack_odd(x, mut line)
+        run_axis(p.axis, mut line, mut scratch, false)
+        unpack_odd(line, mut z)
+        return
+    }
+    pack_even(x, mut line)
+    run_axis(p.axis, mut line, mut scratch, false)
+    unpack_even(line, p.phases, mut z)
+}
+
+priv fn pack_odd_inverse(z: [Complex], mut line: [Complex], m: u64)
+    requires m > 0 && m <= line.len() && z.len() == m / 2 + 1 {
+    line[0] = z[0]
+    for k in 1..z.len() {
+        line[k] = z[k]
+        line[m - k] = z[k].conj()
+    }
+}
+
+priv fn unpack_odd_inverse(line: [Complex], mut x: [f64])
+    requires x.len() <= line.len() {
+    for k in 0..x.len() { x[k] = line[k].re }
+}
+
+priv fn pack_even_inverse(z: [Complex], phases: [Complex], mut line: [Complex])
+    requires phases.len() > 0 && phases.len() <= line.len() && z.len() == phases.len() + 1 {
+    let m = phases.len()
+    for k in 0..m { line[k] = recover(z[k], z[m - k], phases[k].conj()) }
+}
+
+priv fn unpack_even_inverse(line: [Complex], mut x: [f64])
+    requires x.len() % 2 == 0 && x.len() / 2 <= line.len() {
+    let m = x.len() / 2
+    for k in 0..m {
+        x[2 * k] = line[k].re
+        x[2 * k + 1] = line[k].im
+    }
+}
+
+priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f64]) {
+    if p.phases.is_empty() {
+        pack_odd_inverse(z, mut line, p.axis.n)
+        run_axis(p.axis, mut line, mut scratch, true)
+        unpack_odd_inverse(line, mut x)
+        return
+    }
+    pack_even_inverse(z, p.phases, mut line)
+    run_axis(p.axis, mut line, mut scratch, true)
+    unpack_even_inverse(line, mut x)
+}

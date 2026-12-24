@@ -1,0 +1,68 @@
+/// Compare serial and parallel plans against a direct joint DFT, workers
+/// beyond the line count, input preservation, and reuse after non-finite data.
+namespace rfft
+
+priv fn verify_shape(shape: [u64], workers: u64) needs { std.tasks.Tasks } fails { Error } {
+    let a = shape[0]
+    let b = shape[1]
+    let c = shape[2]
+    let m = c / 2 + 1
+    let serial = NdPlan.new(shape)?
+    let multi = ParallelPlan.new(shape, workers)?
+    let n = serial.len()
+    let x = Vec.filled(n, 0.0f64)
+    let y = Vec.filled(n, 0.0f64)
+    let u = Vec.filled(serial.bins(), Complex { re: 0.0, im: 0.0 })
+    let v = Vec.filled(serial.bins(), Complex { re: 0.0, im: 0.0 })
+    // Poison every reusable buffer. The next transform must not see it.
+    for j in 0..n { x[j] = std.f64.NAN }
+    serial.forward(x, mut u)?
+    multi.forward(x, mut v)?
+    for j in 0..n { x[j] = ((j * j * 5 + 3 * j + 2) % 23).to_f64() / 8.0 - 1.0 }
+    serial.forward(x, mut u)?
+    multi.forward(x, mut v)?
+    for i in 0..a { for j in 0..b { for k in 0..m {
+        let re = 0.0f64
+        let im = 0.0f64
+        for p in 0..a { for q in 0..b { for r in 0..c {
+            let turn = ((i * p) % a).to_f64() / a.to_f64() + ((j * q) % b).to_f64() / b.to_f64() + ((k * r) % c).to_f64() / c.to_f64()
+            let s = x[(p * b + q) * c + r]
+            re += s * (2.0 * std.f64.PI * turn).cos()
+            im -= s * (2.0 * std.f64.PI * turn).sin()
+        } } }
+        let at = (i * b + j) * m + k
+        assert (u[at].re - re).abs() < 1e-10 && (u[at].im - im).abs() < 1e-10
+        assert u[at].re == v[at].re && u[at].im == v[at].im
+    } } }
+    let before = u.clone()
+    serial.inverse(u, mut y)?
+    for j in 0..n { assert (x[j] - y[j]).abs() < 1e-11 }
+    multi.inverse(u, mut y)?
+    for j in 0..n { assert (x[j] - y[j]).abs() < 1e-11 }
+    for j in 0..u.len() { assert u[j].re == before[j].re && u[j].im == before[j].im }
+}
+
+test "every small rank-three shape matches a joint DFT with any worker count" {
+    provide { std.tasks.PoolTasks } {
+        for a in 1..6u64 { for b in 1..6u64 { for c in 1..8u64 {
+            for workers in [1u64, 2, 3, 5, 64] { verify_shape([a, b, c], workers)? }
+        } } }
+        verify_shape([11, 2, 3], 4)?
+        verify_shape([2, 13, 32], 5)?
+        verify_shape([32, 2, 3], 7)?
+    }
+}
+
+test "parallel wrong lengths leave the destination alone" {
+    provide { std.tasks.PoolTasks } {
+        let p = ParallelPlan.new([3, 4], 2)?
+        let z = Vec.filled(p.bins(), Complex { re: 1.0, im: 0.0 })
+        let y = Vec.filled(p.len() - 1, 7.0f64)
+        let rejected = try { p.inverse(z, mut y)?; false } catch {
+            Error.WrongBufferLength => true
+            _ => ?
+        }
+        assert rejected
+        for v in y { assert v == 7.0 }
+    }
+}

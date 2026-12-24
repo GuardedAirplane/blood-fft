@@ -1,0 +1,23 @@
+
+@export("trial_forwardBITS")
+pub fn forwardBITS(shape: [u64], input: [REAL], mut output: [REAL]) -> u32 {
+    let p = MODULE.NdPlan.new(shape) ?? { return 0 }
+    let bins = Vec.filled(p.bins(), MODULE.Complex { re: 0.0, im: 0.0 })
+    p.forward(input, mut bins) ?? { return 0 }
+    for j in 0..p.bins() {
+        output[2 * j] = bins[j].re
+        output[2 * j + 1] = bins[j].im
+    }
+    1
+}
+
+@export("trial_inverseBITS")
+pub fn inverseBITS(shape: [u64], input: [REAL], mut output: [REAL]) -> u32 {
+    let p = MODULE.NdPlan.new(shape) ?? { return 0 }
+    let bins = Vec.filled(p.bins(), MODULE.Complex { re: 0.0, im: 0.0 })
+    for j in 0..p.bins() {
+        bins[j] = MODULE.Complex { re: input[2 * j], im: input[2 * j + 1] }
+    }
+    p.inverse(bins, mut output) ?? { return 0 }
+    1
+}

@@ -5,8 +5,8 @@ priv fn empty_bins(p: Plan) -> Vec<Complex> {
 }
 
 // A direct, independent DFT checks the sign, ordering and scale of every bin.
-test "matches a direct DFT for small powers of two" {
-    let n = 2u64
+test "matches a direct DFT for every length through 128" {
+    let n = 1u64
     while n <= 128 {
         let p = Plan.new(n)?
         let x = Vec.filled(n, 0.0f64)
@@ -27,7 +27,7 @@ test "matches a direct DFT for small powers of two" {
         let back = Vec.filled(n, 0.0f64)
         p.inverse(z, mut back)?
         for j in 0..n { assert (x[j] - back[j]).abs() < 1e-11 }
-        n *= 2
+        n += 1
     }
 }
 
@@ -38,7 +38,7 @@ priv fn process(mut p: Plan, input: [f64], mut bins: [Complex], mut output: [f64
 }
 
 test "reuses storage across changing blocks" {
-    let n = 2u64
+    let n = 1u64
     while n <= 32768 {
         let p = Plan.new(n)?
         let x = Vec.filled(n, 0.0f64)
@@ -70,7 +70,7 @@ test "inverse handles DC and Nyquist independently of forward" {
 }
 
 test "rejects unsupported sizes" {
-    let sizes: Vec<u64> = [0, 1, 3, 6, 30, 1u64 << 31]
+    let sizes: Vec<u64> = [0, (1u64 << 30) + 1, 1u64 << 31]
     for n in sizes {
         let rejected = try { let _ = Plan.new(n)?; false } catch {
             Error.UnsupportedLength => true
@@ -133,4 +133,23 @@ test "the packed path rejects malformed slices without a partial write" {
     p.forward(x, mut z)?
     p.inverse(z, mut x)?
     for value in x { assert (value - 17.0).abs() < 1e-11 }
+}
+
+test "task workers agree with serial transforms" {
+    provide { std.tasks.PoolTasks } {
+        let sizes: Vec<u64> = [63, 16384, 65536, 131072]
+        for n in sizes {
+            let plan = Plan.new(n)?
+            let x = Vec.filled(n, 0.0f64)
+            for j in 0..n { x[j] = (j % 251).to_f64() / 256.0 }
+            let z = empty_bins(plan)
+            let expected = empty_bins(plan)
+            let out = Vec.filled(n, 0.0f64)
+            plan.forward(x, mut expected)?
+            plan.forward_parallel(x, mut z)?
+            for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
+            plan.inverse_parallel(z, mut out)?
+            for j in 0..n { assert (x[j] - out[j]).abs() < 1e-11 }
+        }
+    }
 }

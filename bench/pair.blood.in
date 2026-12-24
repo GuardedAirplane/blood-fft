@@ -1,0 +1,20 @@
+
+@export("trial_BITS")
+pub fn measureBITS(size: u32, count: u32, mut result: [f64]) -> f64 {
+    let n = size.to_u64()
+    let plan = MODULE.Plan.new(n) ?? { return -1.0 }
+    let x = Vec.filled(n, 0.0REAL)
+    for j in 0..n { x[j] = ((j * j + 53 * j + 13) % 251).to_REAL() / 128.0 - 1.0 }
+    let z = Vec.filled(plan.bins(), MODULE.Complex { re: 0.0, im: 0.0 })
+    let sum = 0.0REAL
+    let start = std.perf.now_ns()
+    for k in 0..count.to_u64() {
+        plan.forward(x, mut z) ?? { return -1.0 }
+        sum += z[k % z.len()].re
+        plan.inverse(z, mut x) ?? { return -1.0 }
+        x[k % n] += 0.03125
+    }
+    let elapsed = std.perf.now_ns() - start
+    result[0] = (sum + x[n / 2])WIDEN
+    elapsed.to_f64()
+}

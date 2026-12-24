@@ -1,0 +1,29 @@
+name: rfft
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: docker
+    timeout-minutes: 15
+    container:
+      image: node:24-bookworm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install validation tools
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends clang lld libclang-rt-dev python3-numpy
+      - name: Verify Blood 0.0.22 and run native and WebAssembly checks
+        run: |
+          set -eu
+          tools=$(mktemp -d)
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$tools/blood.tar.gz"
+          echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $tools/blood.tar.gz" | sha256sum --check
+          tar -xzf "$tools/blood.tar.gz" -C "$tools"
+          PATH="$tools:$PATH" ./check-work.sh --wasm node

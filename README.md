@@ -1,10 +1,23 @@
-# Real FFT for Blood 0.0.22
+# rfft
 
-This library transforms real, double-precision values. Each plan owns its temporary storage. The caller supplies the input and output slices. The package uses the standard library, has no external dependencies and requests no capabilities.
+Real fast Fourier transforms in Blood 0.0.22. Both single and double precision support arbitrary positive lengths, row-major arrays of any rank and parallel batches. A plan owns its tables and workspace. You own the input and output buffers. The inverse includes normalization.
+
+**0.1.0 is in private development.** There is no public release tag. The library has no external dependencies, FFI or required host capabilities. Parallel calls take a caller-provided Blood Tasks service.
+
+## Try it
+
+From a Blood 0.0.22 project with read access to the repository, add the development branch and commit the resulting lockfile in your application.
+
+```sh
+blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-rfft.git --branch main --name rfft
+blood check
+```
+
+Add this test to a consumer package.
 
 ```blood
 test "round trip" {
-    let plan = rfft.Plan.new(4096)?
+    let plan = rfft.Plan.new(997)?
     let input = Vec.filled(plan.len(), 0.0f64)
     input[1] = 1.0
     let spectrum = Vec.filled(plan.bins(), rfft.Complex { re: 0.0, im: 0.0 })
@@ -15,22 +28,74 @@ test "round trip" {
 }
 ```
 
-## Public contract
+Use `rfft.single` for f32. This example transforms an image with 11 rows and 15 columns.
 
-- `Plan.new(n)` accepts powers of two from 2 through 2³⁰, subject to available memory. Allocate a separate plan for each concurrent stream. `plan.len()` is the number of real samples. `plan.bins()` is half that number plus one.
-- The forward transform uses a negative exponent. It returns the nonredundant half of the complex spectrum in natural order from DC through Nyquist. The other half follows by conjugate reflection.
-- The inverse scales by 1/N during processing. Remove extra caller normalization when switching from RealFFT. Both functions preserve their inputs.
-- Unsupported lengths, mismatched buffers and imaginary DC or Nyquist components return `Error.UnsupportedLength`, `Error.WrongBufferLength` or `Error.NonRealEndpoint` as applicable. The public validation checks run before writing results. Nonfinite values and floating-point overflow are outside the tested contract.
-- Plans up to 262,144 points were checked against a numerical reference on two native CPUs. Larger plans may require substantial memory.
+```blood
+test "single precision grid" {
+    let plan = rfft.single.NdPlan.new([11, 15])?
+    let x = Vec.filled(plan.len(), 1.0f32)
+    let z = Vec.filled(plan.bins(), rfft.single.Complex { re: 0.0, im: 0.0 })
+    assert plan.bins() == 11 * 8
+    plan.forward(x, mut z)?
+    assert (z[0].re - 165.0).abs() < 0.001
+}
+```
 
-## How it works
+## Choosing a plan
 
-The smallest sizes use real transforms directly. A 16-point input splits into even and odd eight-point transforms. A 32-point input fits into four groups of packed complex values. Larger inputs use a radix-4 or radix-8 opening pass, a precomputed digit permutation, then radix-4 combinations on four frequencies in parallel. From 4,096 real points up, each quarter is processed separately before the final combination. Complex multiplication uses standard SIMD fused operations on native targets. The inverse combines bin reconstruction with normalization and uses the destination as temporary storage.
+Each namespace provides the same constructors, `len()`, `bins()`, `forward(input, mut bins)` and `inverse(bins, mut output)`. Reuse plans across calls. Independent streams need separate plans.
 
-The plane of real values and the plane of imaginary values in each group start on 32-byte boundaries. The group itself has 64-byte alignment. Public slices do not need special alignment.
+| Constructor | Input layout | Execution |
+|---|---|---|
+| `Plan.new(n)` | One row of n real values | Serial by default. Optional `forward_parallel` and `inverse_parallel` |
+| `NdPlan.new(shape)` | Flat row-major array, last dimension contiguous | Serial, separable along each axis |
+| `ParallelPlan.new(shape, workers)` | Same as NdPlan | Rows and then independent lines along outer axes |
+| `ParallelPlan.batch(n, count, workers)` | count independent contiguous rows of n values | Parallel across rows, with no transform between rows |
 
-## Verification
+Parallel calls need `std.tasks.Tasks`. To run the following test, include `test_caps: [.Scheduler]` in your consumer manifest. An application can provide the pool once around its processing loop.
 
-Run `blood check`, `blood lint`, `blood test --release`, `blood test --asan` and `blood test --ubsan`. For the proof report run `blood profile --prove lib.blood --limit 500`. Public length checks, internal contracts and permutation range assertions remain enabled. The compiler proved all 126 reported index operations. Three outer subslices retain range checks. A budget in the tests requires zero heap allocations and buffer copies in repeated forward and inverse calls.
+```blood
+test "independent blocks" {
+    provide { std.tasks.PoolTasks } {
+        let p = rfft.ParallelPlan.batch(480, 12, 4)?
+        let input = Vec.filled(p.len(), 1.0f64)
+        let bins = Vec.filled(p.bins(), rfft.Complex { re: 0.0, im: 0.0 })
+        p.forward(input, mut bins)?
+        assert p.bins() == 12 * 241
+        assert (bins[241].re - 480.0).abs() < 1e-10
+    }
+}
+```
 
-The source has no handwritten assembly or unchecked indexing. Numerical accuracy is tested separately from bounds safety. Earlier WebAssembly measurements do not apply to this revision. The package remains unpublished. The code is available under the MIT license.
+Worker count is a positive upper bound on private workspaces, capped at the number of real rows. The runtime decides how many execute simultaneously. Use the serial plans for small grids. The parallel variants have extra scheduling, storage and data movement costs. A single large binary row can use the explicit parallel methods on `Plan`, which process four independent quarters at lengths of 65,536 or above. Other lengths and single-threaded runtimes fall back to serial processing.
+
+## Numerical contract
+
+- The forward convention is exp(−2πijk/N). Each row of length n produces floor(n/2) + 1 complex bins in natural order. For a grid, only the final dimension shortens. A real [3, 4, 5] grid has a [3, 4, 3] spectrum. Supply the original real shape to the plan in both directions.
+- Each inverse axis includes 1/n. Remove caller-side scaling when migrating from an unnormalized inverse. Inputs are preserved. The package does not expose a general complex-to-complex API.
+- A one-dimensional or batch inverse rejects nonzero imaginary DC and, for even lengths, Nyquist components. The last bin of an odd length can be complex. N-D boundary planes can contain complex values. N-D inverses use the real projection of row endpoints **after** the outer inverses, including when outer axes are singletons. This follows the real-output convention of `irfftn`.
+- `Error.UnsupportedLength` covers zero lengths, an empty shape, totals above 2³⁰ real elements and zero workers. `Error.WrongBufferLength` and `Error.NonRealEndpoint` report invalid calls before writing to the destination. Error types live in the selected precision namespace.
+- The element cap is an arithmetic limit. Actual limits depend on address space and free memory. Tables, padded convolutions, staging and worker buffers can require several times the input size. The API assumes finite data in a representable range. It does not check for numerical overflow.
+
+## Implementation
+
+[Binary SIMD transforms](lib.blood) combine digit permutation with the opening pass and split large transforms into cache-local quarters. [General plans](mixed.blood) use radices 2, 3, 4, 5 and 7. Even rows pack pairs of real samples into a half-length complex transform. An unsupported residual factor selects Bluestein's padded convolution. At complex lengths 257 and 65,537, Rader's shorter cyclic convolution fits the binary kernel exactly. [Grid plans](grid.blood) share immutable tables while workers own disjoint storage.
+
+[The plan API](plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
+
+The f64 sources are authoritative. Blood's SIMD APIs are precision-specific. [The generator](scripts/precision.py) emits the f32 counterparts with double-precision phase evaluation and a single rounding step for each rotation. Both versions are checked in. After editing the f64 implementation run `python3 scripts/precision.py`.
+
+## Development
+
+Use Blood 0.0.22, Python 3 with NumPy and a native linker. The optional WebAssembly tests use Node or Bun. The Rust benchmark toolchain is only needed for comparisons.
+
+```sh
+./check-work.sh
+./check-work.sh --wasm node bun
+blood test --tsan
+blood profile --prove mixed.blood --limit 2000
+```
+
+The checks run the precision generator in verification mode, type checking, lint, release and sanitizer tests and a downstream numerical reference suite. Tests include a direct DFT, independent inverse spectra, singleton axes, allocation budgets, invalid buffers, repeated use and serial versus parallel equivalence. [Benchmark methodology and commands](BENCHMARKS.md) cover the performance comparisons and current limitations.
+
+[MIT license](LICENSE)

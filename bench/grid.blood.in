@@ -1,0 +1,34 @@
+
+@export("trial_grid")
+pub fn grid(shape: [u64], workers: u32, iterations: u32, mut checksum: [f64]) -> f64 {
+    provide { std.tasks.PoolTasks } {
+        let plan = rfft.NdPlan.new(shape) ?? { return -1.0 }
+        let x = Vec.filled(plan.len(), 0.0f64)
+        for j in 0..x.len() { x[j] = ((j * j + 53 * j + 13) % 251).to_f64() / 128.0 - 1.0 }
+        let z = Vec.filled(plan.bins(), rfft.Complex { re: 0.0, im: 0.0 })
+        let sum = 0.0f64
+        if workers == 0 {
+            plan.forward(x, mut z) ?? { return -1.0 }
+            let start = std.perf.now_ns()
+            for j in 0..iterations.to_u64() {
+                x[j % x.len()] += 0.03125
+                plan.forward(x, mut z) ?? { return -1.0 }
+                sum += z[j % z.len()].re
+            }
+            let elapsed = std.perf.now_ns() - start
+            checksum[0] = sum
+            return elapsed.to_f64()
+        }
+        let parallel = rfft.ParallelPlan.new(shape, workers.to_u64()) ?? { return -1.0 }
+        parallel.forward(x, mut z) ?? { return -1.0 }
+        let start = std.perf.now_ns()
+        for j in 0..iterations.to_u64() {
+            x[j % x.len()] += 0.03125
+            parallel.forward(x, mut z) ?? { return -1.0 }
+            sum += z[j % z.len()].re
+        }
+        let elapsed = std.perf.now_ns() - start
+        checksum[0] = sum
+        return elapsed.to_f64()
+    }
+}

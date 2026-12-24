@@ -24,8 +24,8 @@ def consumer(folder, template_path, source_root=ROOT, precisions=(32, 64)):
     probe = folder / "probe"
     probe.mkdir()
     (probe / "package.blood").write_text(
-        'Package { name: "probe", entry: "probe.root", deps: [Dep { name: "rfft" }], '
-        'caps: [], ffi: Ffi { symbols: ["trial_*"] } }\n'
+        'Package { name: "probe", entry: "probe.root", deps: [Dep { name: "rfft", caps: [.Scheduler] }], '
+        'caps: [.Scheduler], ffi: Ffi { symbols: ["trial_*"] } }\n'
     )
     template = template_path.read_text()
     code = "namespace probe\n\npub fn root() -> u64 { 1 }\n"

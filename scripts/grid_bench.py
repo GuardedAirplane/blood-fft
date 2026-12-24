@@ -12,8 +12,6 @@ from consumer import ROOT, build, consumer
 
 def measure(source, folder):
     consumer(folder, ROOT / 'bench/grid.blood.in', source, [64])
-    manifest = folder / 'probe/package.blood'
-    manifest.write_text(manifest.read_text().replace('caps: []', 'caps: [.Scheduler]'))
     lib = c.CDLL(str(build(folder)))
     lib.blood_thread_enter()
     run = lib.trial_grid

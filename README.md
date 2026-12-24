@@ -2,14 +2,14 @@
 
 Real fast Fourier transforms in Blood 0.0.22. Both single and double precision support arbitrary positive lengths, row-major arrays of any rank and parallel batches. A plan owns its tables and workspace. You own the input and output buffers. The inverse includes normalization.
 
-**0.1.0 is in private development.** There is no public release tag. The library has no external dependencies, FFI or required host capabilities. Parallel calls take a caller-provided Blood Tasks service.
+**0.1.0 is in private development.** There is no public release tag. The library has no external dependencies or FFI. Serial calls need no task pool. Parallel calls take a caller-provided Blood Tasks service.
 
 ## Try it
 
-From a Blood 0.0.22 project with read access to the repository, add the development branch and commit the resulting lockfile in your application.
+From a Blood 0.0.22 project with read access to the repository, add the development branch and commit the resulting lockfile in your application. Blood checks the capability requirements of the entire fetched package, including the parallel API. Include `.Scheduler` in the consuming package’s `caps` and grant it to the dependency with the command below, even if you only call the serial API.
 
 ```sh
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-rfft.git --branch main --name rfft
+blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-rfft.git --branch main --name rfft --caps Scheduler
 blood check
 ```
 
@@ -52,7 +52,7 @@ Each namespace provides the same constructors, `len()`, `bins()`, `forward(input
 | `ParallelPlan.new(shape, workers)` | Same as NdPlan | Rows and then independent lines along outer axes |
 | `ParallelPlan.batch(n, count, workers)` | count independent contiguous rows of n values | Parallel across rows, with no transform between rows |
 
-Parallel calls need `std.tasks.Tasks`. To run the following test, include `test_caps: [.Scheduler]` in your consumer manifest. An application can provide the pool once around its processing loop.
+Parallel calls need `std.tasks.Tasks`. An application can provide the pool once around its processing loop.
 
 ```blood
 test "independent blocks" {
@@ -87,7 +87,7 @@ The f64 sources are authoritative. Blood's SIMD APIs are precision-specific. [Th
 
 ## Development
 
-Use Blood 0.0.22, Python 3 with NumPy and a native linker. The optional WebAssembly tests use Node or Bun. The Rust benchmark toolchain is only needed for comparisons.
+Use Blood 0.0.22, Git, Python 3 with NumPy and Clang 16 or newer with LLD. The optional WebAssembly tests use Node or Bun. The Rust benchmark toolchain is only needed for comparisons.
 
 ```sh
 ./check-work.sh
@@ -96,6 +96,6 @@ blood test --tsan
 blood profile --prove mixed.blood --limit 2000
 ```
 
-The checks run the precision generator in verification mode, type checking, lint, release and sanitizer tests and a downstream numerical reference suite. Tests include a direct DFT, independent inverse spectra, singleton axes, allocation budgets, invalid buffers, repeated use and serial versus parallel equivalence. [Benchmark methodology and commands](BENCHMARKS.md) cover the performance comparisons and current limitations.
+The checks run the precision generator in verification mode, type checking, lint, release and sanitizer tests and a downstream numerical reference suite. The examples run in an isolated consumer that fetches a temporary Git snapshot with the documented grants. Tests include a direct DFT, independent inverse spectra, singleton axes, allocation budgets, invalid buffers, repeated use and serial versus parallel equivalence. [Benchmark methodology and commands](BENCHMARKS.md) cover the performance comparisons and current limitations.
 
 [MIT license](LICENSE)

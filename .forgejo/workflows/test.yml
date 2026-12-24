@@ -9,7 +9,7 @@ jobs:
     runs-on: docker
     timeout-minutes: 15
     container:
-      image: node:24-bookworm
+      image: node:24-trixie
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,6 +19,7 @@ jobs:
           set -eu
           apt-get update
           apt-get install -y --no-install-recommends clang lld libclang-rt-dev python3-numpy
+          clang --version
       - name: Verify Blood 0.0.22 and run native and WebAssembly checks
         run: |
           set -eu

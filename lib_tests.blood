@@ -137,7 +137,7 @@ test "the packed path rejects malformed slices without a partial write" {
 
 test "task workers agree with serial transforms" {
     provide { std.tasks.PoolTasks } {
-        let sizes: Vec<u64> = [63, 16384, 65536, 131072]
+        let sizes: Vec<u64> = [63, 16384, 65536, 131072, 262144, 524288]
         for n in sizes {
             let plan = Plan.new(n)?
             let x = Vec.filled(n, 0.0f64)

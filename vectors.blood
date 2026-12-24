@@ -1,0 +1,34 @@
+/// A double-precision packet occupies two four-lane vectors. Keep the
+/// halves independent for arithmetic with real coefficients.
+namespace rfft
+
+@inline(always)
+fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {
+    (Quad.plus(a, b), Quad.minus(a, b))
+}
+
+/// a + scale * b, with one rounding where the target has a fused operation.
+@inline(always)
+fn Quad.plus_scaled(a: Quad, b: Quad, scale: f64) -> Quad {
+    let by = std.simd.f64x4.splat(scale)
+    if std.os.target() is .Wasm { return Quad.plus(a, Quad.scaled(b, by)) }
+    Quad { re: std.simd.f64x4.fma(b.re, by, a.re), im: std.simd.f64x4.fma(b.im, by, a.im) }
+}
+
+/// The paired outputs a - i scale * b and a + i scale * b.
+@inline(always)
+fn conjugates(a: Quad, b: Quad, scale: f64) -> (Quad, Quad) {
+    if std.os.target() is .Wasm {
+        let turned = Quad { re: b.im, im: -b.re }
+        return (Quad.plus_scaled(a, turned, scale), Quad.plus_scaled(a, turned, -scale))
+    }
+    let pos = std.simd.f64x4.splat(scale)
+    let neg = std.simd.f64x4.splat(-scale)
+    (Quad { re: std.simd.f64x4.fma(b.im, pos, a.re), im: std.simd.f64x4.fma(b.re, neg, a.im) },
+     Quad { re: std.simd.f64x4.fma(b.im, neg, a.re), im: std.simd.f64x4.fma(b.re, pos, a.im) })
+}
+
+@inline(always)
+fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
+    Quad.plus(Quad.plus(Quad.plus(a, b), c), d)
+}

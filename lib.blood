@@ -51,10 +51,10 @@ priv fn Quad.powers(first: u64, step: u64, n: u64) -> Quad {
 }
 
 @inline(always)
-priv fn Quad.plus(a: Quad, b: Quad) -> Quad { Quad { re: a.re + b.re, im: a.im + b.im } }
+fn Quad.plus(a: Quad, b: Quad) -> Quad { Quad { re: a.re + b.re, im: a.im + b.im } }
 
 @inline(always)
-priv fn Quad.minus(a: Quad, b: Quad) -> Quad { Quad { re: a.re - b.re, im: a.im - b.im } }
+fn Quad.minus(a: Quad, b: Quad) -> Quad { Quad { re: a.re - b.re, im: a.im - b.im } }
 
 @inline(always)
 priv fn Quad.times(a: Quad, b: Quad) -> Quad {
@@ -224,7 +224,7 @@ priv fn first_radix(m: u64) -> u64 { if m.trailing_zeros() % 2 == 0 { 4 } else {
 @inline(always)
 priv fn open(x: [f64], order: [u64], mut to: [Quad])
     requires x.len() == 8 * to.len() {
-    open_groups(order, mut to, x, [])
+    visit_groups(order, mut to, x, [], false)
 }
 
 /// The unused slice is always empty. Inlining selects the matching load
@@ -235,15 +235,39 @@ priv fn read_group(samples: [f64], bins: [Complex], i: u64) -> Quad {
     Quad.load(samples, 2 * i)
 }
 
-/// Both interleaved samples and complex convolution buffers have the same
-/// radix decomposition. The inlined loader addresses four complex points.
+/// Iterate large digit reversals in tiles. Each tile touches four
+/// neighboring destinations across sixteen rows, which also groups
+/// neighboring input reads. Only traversal changes, never the permutation.
 @inline(always)
-priv fn open_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex]) {
+priv fn opening_index(step: u64, count: u64) -> u64
+    requires step < count && count % 64 == 0 {
+    let row = (step / 4) % 16
+    let col = 4 * (step / 64) + step % 4
+    row * (count / 16) + col
+}
+
+/// The Intel Linux measurements favor tiles and a fused forward join.
+/// The M4 Pro favors sequential stores and a separate split. Use the
+/// compile-time target to keep the other backends on the portable path
+/// without requiring access to the host CPU from a downstream package.
+@inline(always)
+priv fn tiled_target() -> bool { std.os.linux() }
+
+/// The large real path always has a whole number of opening tiles.
+priv fn tiled_open(x: [f64], order: [u64], mut to: [Quad])
+    requires x.len() == 8 * to.len() && order.len() % 64 == 0 {
+    visit_groups(order, mut to, x, [], true)
+}
+
+@inline(always)
+priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex], tiled: bool)
+    requires !tiled || order.len() % 64 == 0 {
     let quarter = to.len() / 4
     if quarter == order.len() {
         // Four inputs, each a quarter of the way further on.
         let q = to.len()
-        for i in 0..order.len() {
+        for step in 0..order.len() {
+            let i = if tiled { opening_index(step, order.len()) } else { step }
             let start = order[i]
             assert start < order.len()
             let j = 4 * start
@@ -255,7 +279,8 @@ priv fn open_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex
         return
     }
     let e = to.len() / 2
-    for i in 0..order.len() {
+    for step in 0..order.len() {
+        let i = if tiled { opening_index(step, order.len()) } else { step }
         let start = order[i]
         assert start < order.len()
         let j = 4 * start
@@ -326,7 +351,7 @@ priv fn transform(x: [f64], order: [u64], twiddles: [Factors], mut work: [Quad])
 /// Complex power-of-two FFT used by convolutions and outer grid axes.
 priv fn packed_complex(p: Packed, mut line: [Complex], mut work: [Quad])
     requires work.len() >= 8 && line.len() == 4 * work.len() {
-    open_groups(p.order, mut work, [], line)
+    visit_groups(p.order, mut work, [], line, false)
     finish_packed(mut work, p.twiddles)
     for j in 0..work.len() { work[j].scatter(mut line, 4 * j) }
 }
@@ -429,6 +454,12 @@ priv fn packed_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Com
     if p.size == 8 { return forward_sixteen(input, mut bins) }
     if p.size == 16 { return forward_registers(input, mut bins, p.turns, p.twiddles) }
     if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
+    if work.len() >= 16384 && tiled_target() {
+        tiled_open(input, p.order, mut work)
+        finish_quarters(mut work, p.twiddles, first_radix(p.size) / 4)
+        join_spectrum(work, p.twiddles[p.twiddles.len() - work.len() / 4..], p.turns, mut bins)
+        return
+    }
     transform(input, p.order, p.twiddles, mut work)
     separate(work, p.turns, mut bins)
 }
@@ -442,13 +473,56 @@ priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output:
     // Reuse the validated destination as scratch for the inverse input.
     merge(bins, p.turns, mut output)
     if work.len() >= 16384 {
-        open(output, p.order, mut work)
+        if tiled_target() { tiled_open(output, p.order, mut work) }
+        else { open(output, p.order, mut work) }
         finish_quarters(mut work, p.twiddles, first_radix(p.size) / 4)
         join_output(work, p.twiddles[p.twiddles.len() - work.len() / 4..], mut output)
         return
     }
     transform(output, p.order, p.twiddles, mut work)
     unpack(work, mut output)
+}
+
+/// One packet from each quarter of the final butterfly.
+@inline(always)
+priv fn joined(x: [Quad], w: [Factors], k: u64) -> (Quad, Quad, Quad, Quad)
+    requires x.len() == 4 * w.len() && k < w.len() {
+    let high = x.len() - w.len()
+    let mid = high - w.len()
+    let low = mid - w.len()
+    let b = x[k + low].times(w[k].b)
+    let c = x[k + mid].times(w[k].c)
+    let d = x[k + high].times(w[k].d)
+    four(x[k], b, c, d)
+}
+
+/// Join and split directly into the spectrum. The mirror of packet k
+/// starts at lane zero of the following packet on the opposite side.
+/// Walk inward from both ends with one packet of lookahead on each side.
+priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
+    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
+    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
+    let n = w.len()
+    let (a, b, c, d) = joined(x, w, 0)
+    let middle = low_bin(c)
+    let wrap = a
+    let third_end = d
+    for k in 0..n / 2 {
+        let j = n - 1 - k
+        let (p, q, r, s) = joined(x, w, j)
+        let (na, nb, nc, nd) = joined(x, w, k + 1)
+        forward_group(a, s.mirrored(wrap), turns[k], mut bins, 4 * k)
+        forward_group(b, r.mirrored(third_end), turns[n + k], mut bins, 4 * (n + k))
+        forward_group(p, d.mirrored(nd), turns[j], mut bins, 4 * j)
+        forward_group(q, c.mirrored(nc), turns[n + j], mut bins, 4 * (n + j))
+        wrap = s
+        third_end = r
+        a = na
+        b = nb
+        c = nc
+        d = nd
+    }
+    store_center(mut bins, 8 * n, middle)
 }
 
 /// Write the final inverse butterfly directly to the sample buffer. This
@@ -459,10 +533,7 @@ priv fn join_output(x: [Quad], w: [Factors], mut output: [f64])
     let mid = high - w.len()
     let low = mid - w.len()
     for k in 0..w.len() {
-        let b = x[k + low].times(w[k].b)
-        let c = x[k + mid].times(w[k].c)
-        let d = x[k + high].times(w[k].d)
-        let (p, q, r, s) = four(x[k], b, c, d)
+        let (p, q, r, s) = joined(x, w, k)
         p.store_exchanged(mut output, 8 * k)
         q.store_exchanged(mut output, 8 * (k + low))
         r.store_exchanged(mut output, 8 * (k + mid))
@@ -831,32 +902,17 @@ priv fn rotation_groups(radix: u64, span: u64) -> Vec<Quad> {
     move out
 }
 
-/// a + scale * b, with one rounding where the target has a fused operation.
-@inline(always)
-priv fn Quad.plus_scaled(a: Quad, b: Quad, scale: f64) -> Quad {
-    let by = std.simd.f64x4.splat(scale)
-    if std.os.target() is .Wasm { return a.plus(b.scaled(by)) }
-    Quad { re: std.simd.f64x4.fma(b.re, by, a.re), im: std.simd.f64x4.fma(b.im, by, a.im) }
-}
-
 /// scale * a - b
 @inline(always)
 priv fn Quad.scaled_minus(a: Quad, scale: f64, b: Quad) -> Quad {
     Quad { re: -b.re, im: -b.im }.plus_scaled(a, scale)
 }
 
-/// The paired outputs a - i scale * b and a + i scale * b.
-@inline(always)
-priv fn conjugates(a: Quad, b: Quad, scale: f64) -> (Quad, Quad) {
-    let turned = Quad { re: b.im, im: -b.re }
-    (a.plus_scaled(turned, scale), a.plus_scaled(turned, -scale))
-}
-
 /// Three-point transform in each lane.
 @inline(always)
 priv fn three(a: Quad, b: Quad, c: Quad) -> (Quad, Quad, Quad) {
-    let sum = b.plus(c)
-    let (y1, y2) = conjugates(a.plus_scaled(sum, -0.5), b.minus(c), 0.75f64.sqrt())
+    let (sum, diff) = sum_diff(b, c)
+    let (y1, y2) = conjugates(a.plus_scaled(sum, -0.5), diff, 0.75f64.sqrt())
     (a.plus(sum), y1, y2)
 }
 
@@ -867,10 +923,8 @@ priv fn five(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad) -> (Quad, Quad, Quad, 
     let root = 5.0f64.sqrt()
     let ratio = (root - 1.0) * 0.5
     let sine = ((5.0 + root) * 0.125).sqrt()
-    let s1 = b.plus(e)
-    let s2 = c.plus(d)
-    let d1 = b.minus(e)
-    let d2 = c.minus(d)
+    let (s1, d1) = sum_diff(b, e)
+    let (s2, d2) = sum_diff(c, d)
     let sum = s1.plus(s2)
     let mean = a.plus_scaled(sum, -0.25)
     let spread = s1.minus(s2)
@@ -887,12 +941,9 @@ priv fn seven(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad)
     -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
     let (c1, c2, c3) = (0.6234898018587335f64, -0.2225209339563144f64, -0.9009688679024191f64)
     let (s1, s2, s3) = (0.7818314824680298f64, 0.9749279121818236f64, 0.4338837391175581f64)
-    let p1 = b.plus(g)
-    let p2 = c.plus(f)
-    let p3 = d.plus(e)
-    let m1 = b.minus(g)
-    let m2 = c.minus(f)
-    let m3 = d.minus(e)
+    let (p1, m1) = sum_diff(b, g)
+    let (p2, m2) = sum_diff(c, f)
+    let (p3, m3) = sum_diff(d, e)
     let (y1, y6) = conjugates(
         a.plus_scaled(p1, c1).plus_scaled(p2, c2).plus_scaled(p3, c3),
         m1.plus_scaled(m2, s2 / s1).plus_scaled(m3, s3 / s1), s1,
@@ -905,7 +956,7 @@ priv fn seven(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad)
         a.plus_scaled(p1, c3).plus_scaled(p2, c1).plus_scaled(p3, c2),
         m1.plus_scaled(m2, -s1 / s3).plus_scaled(m3, s2 / s3), s3,
     )
-    (a.plus(p1).plus(p2).plus(p3), y1, y2, y3, y4, y5, y6)
+    (sum_four(a, p1, p2, p3), y1, y2, y3, y4, y5, y6)
 }
 
 /// Read four points, one from each of four neighbouring groups.

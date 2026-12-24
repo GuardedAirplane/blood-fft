@@ -1,0 +1,49 @@
+/// In single precision both halves of a packet fit in one eight-lane
+/// vector. Arithmetic with real coefficients can operate on all eight
+/// lanes at once. The complex product still uses separate halves.
+namespace rfft.single
+
+@inline(always)
+priv fn together(r: simd<f32, 4>, i: simd<f32, 4>) -> simd<f32, 8> {
+    std.simd.f32x8.from_array([r.lane(0), r.lane(1), r.lane(2), r.lane(3),
+                              i.lane(0), i.lane(1), i.lane(2), i.lane(3)])
+}
+
+@inline(always)
+priv fn halves(v: simd<f32, 8>) -> Quad {
+    Quad { re: pick(v.lane(0), v.lane(1), v.lane(2), v.lane(3)),
+           im: pick(v.lane(4), v.lane(5), v.lane(6), v.lane(7)) }
+}
+
+@inline(always)
+priv fn both(a: Quad) -> simd<f32, 8> { together(a.re, a.im) }
+
+@inline(always)
+fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {
+    (halves(both(a) + both(b)), halves(both(a) - both(b)))
+}
+
+@inline(always)
+fn Quad.plus_scaled(a: Quad, b: Quad, scale: f32) -> Quad {
+    let by = std.simd.f32x8.splat(scale)
+    if std.os.target() is .Wasm { return halves(both(a) + both(b) * by) }
+    halves(std.simd.f32x8.fma(both(b), by, both(a)))
+}
+
+/// Multiplication by -i swaps the halves and negates the upper half.
+/// Fold that sign into the coefficient for each conjugate output.
+@inline(always)
+fn conjugates(a: Quad, b: Quad, scale: f32) -> (Quad, Quad) {
+    let turn = together(b.im, b.re)
+    let k = std.simd.f32x4.splat(scale)
+    let by = together(k, -k)
+    if std.os.target() is .Wasm {
+        return (halves(both(a) + turn * by), halves(both(a) - turn * by))
+    }
+    (halves(std.simd.f32x8.fma(turn, by, both(a))), halves(std.simd.f32x8.fma(turn, -by, both(a))))
+}
+
+@inline(always)
+fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
+    halves(both(a) + both(b) + both(c) + both(d))
+}

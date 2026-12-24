@@ -81,14 +81,16 @@ Worker count is a positive upper bound on private workspaces, capped at the numb
 
 [The one-dimensional planner](plan.blood) chooses an algorithm at construction. All four paths return the same natural-order bins and normalized inverse.
 
-- [Power-of-two transforms](lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters.
+- [Power-of-two transforms](lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters. On Linux, serial real transforms from 131,072 points visit the opening permutation in tiles and combine the last forward stage with the real split. The other targets retain sequential stores and a separate split.
 - The mixed-radix SIMD path keeps groups of four complex values together from the opening pass through the real split. It handles the remaining multiples of eight with at least 32 real points and no prime factor above seven.
 - [Real Rader transforms](prime.blood) use one real convolution for prime lengths of 37 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. When the period is a power of two, the convolution fits exactly. Other periods need padding.
 - [General transforms](mixed.blood) handle the other lengths and complex axes. Even rows pack real samples in pairs. Unsupported factors use Bluestein's padded convolution or a cyclic convolution at complex lengths 257 and 65,537. [Grid plans](grid.blood) share immutable tables while workers own disjoint storage.
 
 [The plan API](plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. For example, Blood 0.0.22 proves all 47 index operations inside the loops of the radix 2, 3, 5 and 7 packet butterflies in each precision. Run `blood profile --prove lib.blood --limit 2000` to inspect the individual sites. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
 
-The f64 sources are authoritative. Blood's SIMD APIs are precision-specific. [The generator](scripts/precision.py) emits the f32 counterparts with double-precision phase evaluation and a single rounding step for each rotation. Both versions are checked in. After editing the f64 implementation run `python3 scripts/precision.py`.
+[Double-precision](vectors.blood) and [single-precision](single_vectors.blood) vector helpers differ in lane width. For real coefficients, all four real and four imaginary components fit into one eight-lane f32 vector. The f64 helpers use two four-lane vectors. The two files are maintained by hand.
+
+All other transform code is shared. [The generator](scripts/precision.py) derives the checked-in f32 files from f64 sources, evaluating phases in double precision before rounding each rotation once. Run `python3 scripts/precision.py` after changing shared code.
 
 ## Development
 

@@ -89,7 +89,7 @@ The f64 sources are authoritative. Blood's SIMD APIs are precision-specific. [Th
 
 Use Blood 0.0.22, Git, Clang and Python with NumPy. For reproducible testing we use LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. WebAssembly checks also need wasm-ld and either Node 26.15.1 or Bun 1.5.0. Rust 1.101.0 is only used for benchmark comparisons. The [Rust toolchain file](rust-toolchain.toml) selects this release when using rustup.
 
-On Linux x86-64, [the CI script](scripts/ci-linux.sh) downloads checksum-verified tools into a temporary directory. It expects Node, Bash, Git, curl, tar, unzip, zstd, and the system C development tools. Forgejo disables LeakSanitizer in its restricted container. Run the commands below on a host with default sanitizer settings to include leak detection where supported.
+On Linux x86-64, [the CI script](scripts/ci-linux.sh) downloads checksum-verified tools into a temporary directory. It expects Node, Bash, Git, curl, tar, unzip, zstd, and the system C development tools. The Forgejo container cannot run LeakSanitizer reliably. Its workflow sets `RFFT_MEMORY_TEST=guard` to run Blood's overflow and underflow guards in place of AddressSanitizer. Both environments run UndefinedBehaviorSanitizer. Run the commands below on a host to include AddressSanitizer and, where supported, leak detection.
 
 ```sh
 ./check-work.sh

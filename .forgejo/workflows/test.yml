@@ -20,7 +20,7 @@ jobs:
           apt-get install -y --no-install-recommends zstd unzip
       - name: Test native, V8 and JavaScriptCore
         # This runner blocks the process inspection required by LeakSanitizer.
-        # Keep the rest of ASan here and run leak detection on the host.
+        # Run both guard directions here and the full ASan suite on the host.
         env:
-          ASAN_OPTIONS: detect_leaks=0
+          RFFT_MEMORY_TEST: guard
         run: bash scripts/ci-linux.sh

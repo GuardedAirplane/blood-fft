@@ -1,5 +1,7 @@
 # Reproducing the measurements
 
+For the multi-library suite, see [native comparisons and graphs](docs/comparisons.md) and the [build and measurement guide](bench/suite/README.md). The 38 historical lengths below were used during tuning and do not predict the broader results.
+
 Use Blood 0.0.22 and Python 3. Run [the verification suite](check-work.sh) before timing. The Rust comparator uses Cargo, Rust 1.101.0 and the checked-in benchmark lockfile. Rust and NumPy are development tools, never dependencies of the Blood package.
 
 ## One-dimensional transforms

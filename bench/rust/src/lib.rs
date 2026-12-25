@@ -44,3 +44,5 @@ pub extern "C" fn trial_32(n: u32, count: u32, result: &mut f64, _len: usize) ->
 pub extern "C" fn trial_64(n: u32, count: u32, result: &mut f64, _len: usize) -> f64 {
     measure::<f64>(n as usize, count as usize, result)
 }
+
+mod suite;

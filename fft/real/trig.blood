@@ -1,0 +1,242 @@
+/// FFTW real-to-real conventions. The inverse of a type II uses type III
+/// and vice versa. Hartley is separable across the specified axes.
+namespace fft.real
+
+priv struct TrigAxis {
+    kind: fft.Trig
+    n: u64
+    stride: u64
+    row: Plan
+    turns: Vec<Complex>
+    logical: f64
+}
+
+pub struct TrigPlan {
+    priv layout: fft.Geometry
+    priv axes: Vec<TrigAxis>
+    priv norm: fft.Norm
+    priv line: Vec<f64>
+    priv samples: Vec<f64>
+    priv bins: Vec<Complex>
+    priv stage: Vec<f64>
+}
+
+pub fn TrigPlan.new(n: u64, kind: fft.Trig, norm: fft.Norm = .Backward, cpu: fft.Cpu = .Portable)
+    -> TrigPlan fails { fft.TransformError } {
+    Planner.trig([n], [0], [kind], [], [], norm, cpu)?
+}
+
+priv fn extension(kind: fft.Trig, n: u64) -> u64 {
+    match kind {
+        .Dct1 => 2 * (n - 1)
+        .Dst1 => 2 * (n + 1)
+        .Dct4 | .Dst4 => 2 * n
+        _ => n
+    }
+}
+
+/// Supply one kind for each axis in axes order.
+pub fn Planner.trig(shape: [u64], axes: [u64], kinds: [fft.Trig], input: [i64], output: [i64],
+                    norm: fft.Norm = .Backward, cpu: fft.Cpu = .Portable)
+    -> TrigPlan fails { fft.TransformError } {
+    if shape.is_empty() { fail .Shape }
+    if kinds.len() != axes.len() { fail .Axes }
+    let width = 0u64
+    let longest = 0u64
+    for j in 0..kinds.len() {
+        let axis = axes[j]
+        if axis >= shape.len() { fail .Axes }
+        let n = shape[axis]
+        if n == 0 || n > (1u64 << 30) { fail .Shape }
+        let m = extension(kinds[j], n)
+        if m == 0 || m > (1u64 << 30) { fail .Shape }
+        width = std.num.max(width, m)
+        if j + 1 < kinds.len() { longest = std.num.max(longest, n) }
+    }
+    let layout = fft.geometry(shape, axes, input, output, false)?
+    let transforms: Vec<TrigAxis> = Vec.new()
+    let stride = 1u64
+    for j in 0..kinds.len() {
+        let i = kinds.len() - 1 - j
+        let kind = kinds[i]
+        let n = layout.dims[i]
+        let m = extension(kind, n)
+        let row = Plan.new(m, cpu) ?? { fail .Shape }
+        let turns: Vec<Complex> = Vec.new()
+        let logical = m
+        if !(kind is .Dct1 | .Dst1 | .Hartley) {
+            logical = 2 * n
+            turns.reserve(row.bins())
+            for k in 0..row.bins() { turns.push(root_of_unity(k, 4 * m)) }
+        }
+        transforms.push(TrigAxis { kind, n, stride, row: move row, turns: move turns, logical: logical.to_f64() })
+        stride *= n
+    }
+    TrigPlan {
+        stage: Vec.filled(layout.stage_len(), 0.0f64), layout: move layout, axes: move transforms, norm
+        line: Vec.filled(longest, 0.0f64), samples: Vec.filled(width, 0.0f64), bins: Vec.filled(width / 2 + 1, zero())
+    }
+}
+
+pub fn TrigPlan.input_len(p: TrigPlan) -> u64 { p.layout.input.span }
+pub fn TrigPlan.output_len(p: TrigPlan) -> u64 { p.layout.output.span }
+
+priv fn dual(kind: fft.Trig) -> fft.Trig {
+    match kind {
+        .Dct2 => .Dct3
+        .Dct3 => .Dct2
+        .Dst2 => .Dst3
+        .Dst3 => .Dst2
+        _ => kind
+    }
+}
+
+/// Type I is the DFT of an even or odd reflection about sample positions.
+priv fn trig_reflection(mut p: TrigAxis, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool)
+    requires x.len() == p.n && samples.len() == p.row.len() && bins.len() == p.row.bins()
+    requires x.len() <= bins.len() && (!sine || x.len() < bins.len()) {
+    let m = samples.len()
+    let shift = if sine { 1u64 } else { 0u64 }
+    if sine { samples[0] = 0.0; samples[m / 2] = 0.0 }
+    for j in 0..p.n {
+        let k = j + shift
+        samples[k] = x[j]
+        if k != 0 && k != m / 2 { samples[m - k] = if sine { -x[j] } else { x[j] } }
+    }
+    row_forward_inner(mut p.row, samples, mut bins)
+    for k in 0..p.n { x[k] = if sine { -bins[k + 1].im } else { bins[k].re } }
+}
+
+/// Type II visits even samples in order and odd samples in reverse.
+/// Type IV selects odd frequencies of the same transform padded to 2n.
+/// Alternating input signs and reversing output turns cosine into sine.
+priv fn cosine(mut p: TrigAxis, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool, fourth: bool)
+    requires x.len() == p.n && samples.len() == p.row.len() && bins.len() == p.turns.len() {
+    let m = samples.len()
+    let n = x.len()
+    for j in 0..n / 2 {
+        samples[j] = x[2 * j]
+        let odd = x[2 * j + 1]
+        samples[m - 1 - j] = if sine { -odd } else { odd }
+    }
+    if n % 2 == 1 { samples[n / 2] = x[n - 1] }
+    if fourth {
+        for j in (n + 1) / 2..m - n / 2 { samples[j] = 0.0 }
+    }
+    row_forward_inner(mut p.row, samples, mut bins)
+    // A single rotation supplies both k and its reflected frequency.
+    if !fourth { x[if sine { n - 1 } else { 0u64 }] = 2.0 * bins[0].re }
+    let start = if fourth { 0u64 } else { 1u64 }
+    for j in start..(n + 1) / 2 {
+        let k = if fourth { 2 * j + 1 } else { j }
+        let mirror = if fourth { n - 1 - j } else { n - j }
+        let z = bins[k].times(p.turns[k])
+        x[if sine { n - 1 - j } else { j }] = 2.0 * z.re
+        if mirror != j { x[if sine { n - 1 - mirror } else { mirror }] = -2.0 * z.im }
+    }
+    if !fourth && n % 2 == 0 {
+        x[if sine { n / 2 - 1 } else { n / 2 }] = 2.0f64.sqrt() * bins[n / 2].re
+    }
+}
+
+/// Undo the rotation and the permutation. The two halves of a type II
+/// result are twice the real and negative imaginary parts of each bin.
+priv fn cosine_three(mut p: TrigAxis, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool)
+    requires x.len() == p.n && p.n > 0 && bins.len() == p.turns.len() && bins.len() == p.n / 2 + 1 {
+    let n = p.n
+    bins[0] = Complex { re: x[if sine { n - 1 } else { 0u64 }], im: 0.0 }
+    for k in 1..bins.len() {
+        let a = x[if sine { n - 1 - k } else { k }]
+        let b = x[if sine { k - 1 } else { n - k }]
+        let w = p.turns[k]
+        bins[k] = Complex { re: a * w.re - b * w.im, im: -a * w.im - b * w.re }
+    }
+    if n % 2 == 0 { bins[n / 2].im = 0.0 }
+    row_inverse_inner(mut p.row, bins, mut samples)
+    let scale = n.to_f64()
+    for j in 0..n {
+        if j % 2 == 0 { x[j] = scale * samples[j / 2] }
+        else { x[j] = (if sine { -scale } else { scale }) * samples[n - 1 - j / 2] }
+    }
+}
+
+priv fn trig_line(mut p: TrigAxis, mut x: [f64], mut samples: [f64], mut bins: [Complex],
+                  norm: fft.Norm, inverse: bool) requires x.len() == p.n && x.len() > 0 && bins.len() == p.row.bins() && samples.len() == p.row.len() {
+    let kind = if inverse { dual(p.kind) } else { p.kind }
+    let last = x.len() - 1
+    if norm is .Ortho {
+        if kind is .Dct1 | .Dct3 { x[0] *= 2.0f64.sqrt() }
+        if kind is .Dct1 | .Dst3 { x[last] *= 2.0f64.sqrt() }
+    }
+    match kind {
+        .Hartley => {
+            row_forward_inner(mut p.row, x, mut bins)
+            for k in 0..bins.len() {
+                x[k] = bins[k].re - bins[k].im
+                if k > 0 && 2 * k < x.len() { x[x.len() - k] = bins[k].re + bins[k].im }
+            }
+        }
+        .Dct1 | .Dst1 => trig_reflection(mut p, mut x, mut samples, mut bins, kind is .Dst1)
+        .Dct3 | .Dst3 => cosine_three(mut p, mut x, mut samples, mut bins, kind is .Dst3)
+        _ => cosine(mut p, mut x, mut samples, mut bins, kind is .Dst2 | .Dst4, kind is .Dct4 | .Dst4)
+    }
+    if norm is .Ortho {
+        if kind is .Dct1 | .Dct2 { x[0] *= 0.5f64.sqrt() }
+        if kind is .Dct1 | .Dst2 { x[last] *= 0.5f64.sqrt() }
+    }
+    let scale = if norm is .Ortho { 1.0 / p.logical.sqrt() }
+                else if (inverse && norm is .Backward) || (!inverse && norm is .Forward) { 1.0 / p.logical }
+                else { 1.0f64 }
+    if scale != 1.0 { for v in mut x { v *= scale } }
+}
+
+priv fn transform_trig(mut axes: [TrigAxis], mut line: [f64], mut samples: [f64], mut bins: [Complex],
+                       mut data: [f64], norm: fft.Norm, inverse: bool) {
+    for p in mut axes {
+        let n = p.n
+        let m = p.row.len()
+        let b = p.row.bins()
+        let step = p.stride
+        for j in 0..data.len() / n {
+            if step == 1 {
+                trig_line(mut p, mut data[j * n..(j + 1) * n], mut samples[..m], mut bins[..b], norm, inverse)
+            } else {
+                let base = j / step * step * n + j % step
+                for k in 0..n { line[k] = data[base + k * step] }
+                trig_line(mut p, mut line[..n], mut samples[..m], mut bins[..b], norm, inverse)
+                for k in 0..n { data[base + k * step] = line[k] }
+            }
+        }
+    }
+}
+
+priv fn TrigPlan.execute(mut p: TrigPlan, src: [f64], mut dst: [f64], inverse: bool, in_place: bool)
+    fails { fft.TransformError } {
+    let g = p.layout
+    let from: view fft.Mapping = if inverse { g.output } else { g.input }
+    let to: view fft.Mapping = if inverse { g.input } else { g.output }
+    let length = if in_place { dst.len() } else { src.len() }
+    if length < from.span || dst.len() < to.span { fail .Length }
+    if g.direct() {
+        if !in_place { from.gather(src, mut dst[..from.count]) }
+        transform_trig(mut p.axes, mut p.line, mut p.samples, mut p.bins, mut dst[..from.count], p.norm, inverse)
+    } else {
+        if in_place { from.gather(dst, mut p.stage) }
+        else { from.gather(src, mut p.stage) }
+        transform_trig(mut p.axes, mut p.line, mut p.samples, mut p.bins, mut p.stage, p.norm, inverse)
+        to.scatter(p.stage, mut dst)
+    }
+}
+
+pub fn TrigPlan.forward(mut p: TrigPlan, x: [f64], mut y: [f64]) fails { fft.TransformError } {
+    p.execute(x, mut y, false, false)?
+}
+
+pub fn TrigPlan.inverse(mut p: TrigPlan, y: [f64], mut x: [f64]) fails { fft.TransformError } {
+    p.execute(y, mut x, true, false)?
+}
+
+pub fn TrigPlan.in_place(mut p: TrigPlan, mut data: [f64], direction: fft.Direction = .Forward)
+    fails { fft.TransformError } {
+    p.execute([], mut data, direction is .Inverse, true)?
+}

@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power", "planner")]
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())

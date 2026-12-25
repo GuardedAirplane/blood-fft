@@ -21,6 +21,22 @@ def program(module, bits, kind, wasm=False):
     namespace = module + (".single" if bits == 32 else "")
     shapes = {"Plan": "1024", "PowerOfTwoPlan": "1024", "NdPlan": "[4, 1024]",
               "ParallelPlan": "[4, 1024], 2"}
+    if kind in ("ComplexPlan", "RealPlan", "TrigPlan"):
+        arg = ", .Dct2" if kind == "TrigPlan" else ""
+        data = f"{namespace}.Complex {{ re: 0.0, im: 0.0 }}" if kind == "ComplexPlan" else f"0.0f{bits}"
+        size = "packed_len" if kind == "RealPlan" else "input_len"
+        field = ".re" if kind == "ComplexPlan" else ""
+        return f"""namespace probe
+
+pub fn main() -> u8 {{
+    let p = {namespace}.{kind}.new(1024{arg}) ?? {{ return 1 }}
+    let x = Vec.filled(p.{size}(), {data})
+    x[1]{field} = 1.0
+    p.in_place(mut x) ?? {{ return 2 }}
+    p.in_place(mut x, .Inverse) ?? {{ return 3 }}
+    if (x[1]{field} - 1.0).abs() < 0.00001 {{ 0 }} else {{ 4 }}
+}}
+"""
     if kind in shapes:
         setup = f"let p = {namespace}.{kind}.new({shapes[kind]}) ?? {{ return 1 }}"
         quarter = 256
@@ -91,12 +107,15 @@ def run(out, args):
             cases += [(32, "PowerOfTwoPlan"), (64, "PowerOfTwoPlan")]
         if label == "after" and args.planner:
             cases += [(64, "Planner"), (64, "Search")]
+        if label == "after" and args.transforms:
+            cases += [(b, name) for name in ("ComplexPlan", "RealPlan", "TrigPlan") for b in (32, 64)]
         for bits, kind in cases:
             measure(out / f"{label}-f{bits}-{kind}", source, bits, kind, args)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--transforms", action="store_true", help="include selected-axis clients")
     cli.add_argument("--planner", action="store_true", help="compare compact clients and include f64 planning")
     cli.add_argument("--before", type=Path, help="Extracted rfft revision with parallel grids")
     cli.add_argument("--opt", choices=["3", "z"], default="3", help="Optimize for speed (3) or size (z)")

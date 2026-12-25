@@ -1,0 +1,58 @@
+// Copy scalar wire data only at the FFI boundary. Each branch warms the plan
+// once, then times the caller's number of independent transforms.
+@export("trial_rowsBITS")
+pub fn trial_rowsBITS(kind: u32, n: u32, mode: u32, inverse: u32, count: u32,
+                      x: [REAL], mut y: [REAL]) -> u64 {
+    let norms = [fft.Norm.Backward, .Forward, .Ortho, .None]
+    let norm = norms[mode.to_u64()]
+    let zero = MODULE.Complex { re: 0.0, im: 0.0 }
+    let size = n.to_u64()
+    let start = 0u64
+    let time = 0u64
+    if kind == 0 {
+        let p = MODULE.ComplexPlan.new(size, norm) ?? { return 0 }
+        let input = Vec.filled(size, zero)
+        let output = Vec.filled(size, zero)
+        for j in 0..size { input[j] = MODULE.Complex { re: x[2*j], im: x[2*j+1] } }
+        for i in 0..=count {
+            if i == 1 { start = std.perf.now_ns() }
+            if inverse != 0 { p.inverse(input, mut output) ?? { return 0 } }
+            else { p.forward(input, mut output) ?? { return 0 } }
+        }
+        time = std.perf.now_ns() - start
+        for j in 0..size {
+            if input[j].re != x[2*j] || input[j].im != x[2*j+1] { return 0 }
+            y[2*j] = output[j].re
+            y[2*j+1] = output[j].im
+        }
+    } else if kind == 1 {
+        let p = MODULE.RealPlan.new(size, norm, PROFILE) ?? { return 0 }
+        let z = Vec.filled(size / 2 + 1, zero)
+        if inverse != 0 {
+            for j in 0..z.len() { z[j] = MODULE.Complex { re: x[2*j], im: x[2*j+1] } }
+        }
+        for i in 0..=count {
+            if i == 1 { start = std.perf.now_ns() }
+            if inverse != 0 { p.inverse(z, mut y) ?? { return 0 } }
+            else { p.forward(x, mut z) ?? { return 0 } }
+        }
+        time = std.perf.now_ns() - start
+        if inverse != 0 {
+            for j in 0..z.len() {
+                if z[j].re != x[2*j] || z[j].im != x[2*j+1] { return 0 }
+            }
+        } else {
+            for j in 0..z.len() { y[2*j] = z[j].re; y[2*j+1] = z[j].im }
+        }
+    } else {
+        let kinds = [fft.Trig.Dct1, .Dct2, .Dct3, .Dct4, .Dst1, .Dst2, .Dst3, .Dst4, .Hartley]
+        let p = MODULE.TrigPlan.new(size, kinds[kind.to_u64()-2], norm, PROFILE) ?? { return 0 }
+        for i in 0..=count {
+            if i == 1 { start = std.perf.now_ns() }
+            if inverse != 0 { p.inverse(x, mut y) ?? { return 0 } }
+            else { p.forward(x, mut y) ?? { return 0 } }
+        }
+        time = std.perf.now_ns() - start
+    }
+    time
+}

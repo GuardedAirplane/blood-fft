@@ -137,3 +137,14 @@ priv fn row_forward(row: Plan, mut work: Workspace, x: [f32], mut z: [Complex]) 
 priv fn row_inverse(row: Plan, mut work: Workspace, z: [Complex], mut x: [f32]) {
     row.engine.inverse(mut work, z, mut x)
 }
+
+/// Internal rows with lengths and endpoint reality established by construction.
+priv fn row_forward_inner(mut p: Plan, input: [f32], mut bins: [Complex])
+    requires input.len() == p.n && bins.len() == p.n / 2 + 1 {
+    p.engine.forward(mut p.work, input, mut bins)
+}
+
+priv fn row_inverse_inner(mut p: Plan, bins: [Complex], mut output: [f32])
+    requires output.len() == p.n && bins.len() == p.n / 2 + 1 {
+    p.engine.inverse(mut p.work, bins, mut output)
+}

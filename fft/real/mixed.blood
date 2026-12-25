@@ -22,7 +22,7 @@ priv fn Complex.minus(a: Complex, b: Complex) -> Complex {
 }
 
 @inline(always)
-priv fn Complex.times(a: Complex, b: Complex) -> Complex {
+fn Complex.times(a: Complex, b: Complex) -> Complex {
     Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
 }
 
@@ -372,9 +372,8 @@ priv fn make_axis(n: u64, method: Kernel = .General) -> Axis {
 
 /// The backward FFT is a conjugated forward FFT. Its normalization is
 /// already in the precomputed kernel. The caller fuses the last conjugate.
-priv fn convolve(fft: Network, kernel: [Complex], mut line: [Complex], mut work: Scratch)
+priv fn finish_convolution(fft: Network, kernel: [Complex], mut line: [Complex], mut work: Scratch)
     requires line.len() == kernel.len() {
-    fft.run(mut line, mut work)
     for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() }
     fft.run(mut line, mut work)
 }
@@ -382,16 +381,18 @@ priv fn convolve(fft: Network, kernel: [Complex], mut line: [Complex], mut work:
 priv fn rader_convolution(a: Axis, mut line: [Complex], mut scratch: Scratch)
     requires a.order.len() + 1 == line.len() && a.m == a.order.len() && a.m <= scratch.scalar.len() {
     let base = line[0]
-    let dc = base
     for j in 0..a.m {
         let v = line[a.order[j]]
-        dc = dc.plus(v)
         let reverse = if j == 0 { 0u64 } else { a.m - j }
         scratch.scalar[reverse] = v
     }
     // The order buffer is free while the two packet transforms run.
     for j in 0..a.m { line[j] = scratch.scalar[j] }
-    convolve(a.fft, a.kernel, mut line[..a.m], mut scratch)
+    a.fft.run(mut line[..a.m], mut scratch)
+    // The first FFT sums every nonzero index in a butterfly tree. Capture
+    // that sum before multiplying by the kernel, avoiding a long serial sum.
+    let dc = base.plus(line[0])
+    finish_convolution(a.fft, a.kernel, mut line[..a.m], mut scratch)
     for j in 0..a.m { scratch.scalar[j] = base.plus(line[j].conj()) }
     line[0] = dc
     for j in 0..a.m { line[a.order[j]] = scratch.scalar[j] }
@@ -419,11 +420,13 @@ priv fn packed_product(p: Packed, kernel: [Complex], mut work: [Quad], mut line:
 
 priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch, adjoint: bool)
     requires line.len() == a.kernel.len() {
-    if a.fused && a.fft is .Binary(p) {
-        return packed_product(p, a.kernel, mut scratch.packets[..line.len() / 4], mut line, adjoint)
+    if a.fused {
+        if a.fft is .Binary(p) {
+            return packed_product(p, a.kernel, mut scratch.packets[..line.len() / 4], mut line, adjoint)
+        }
     }
-    if !adjoint { return convolve(a.fft, a.kernel, mut line, mut scratch) }
     a.fft.run(mut line, mut scratch)
+    if !adjoint { return finish_convolution(a.fft, a.kernel, mut line, mut scratch) }
     for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) }
     a.fft.run(mut line, mut scratch)
 }

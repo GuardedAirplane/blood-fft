@@ -1,6 +1,7 @@
 
 @export("trial_forwardBITS")
 pub fn forwardBITS(shape: [u64], input: [REAL], mut output: [REAL]) -> u32 {
+    if shape[0] == 0 { return transformBITS(shape, input, mut output, false) }
     let p = MODULE.NdPlan.new(shape) ?? { return 0 }
     let bins = Vec.filled(p.bins(), MODULE.Complex { re: 0.0, im: 0.0 })
     p.forward(input, mut bins) ?? { return 0 }
@@ -13,11 +14,63 @@ pub fn forwardBITS(shape: [u64], input: [REAL], mut output: [REAL]) -> u32 {
 
 @export("trial_inverseBITS")
 pub fn inverseBITS(shape: [u64], input: [REAL], mut output: [REAL]) -> u32 {
+    if shape[0] == 0 { return transformBITS(shape, input, mut output, true) }
     let p = MODULE.NdPlan.new(shape) ?? { return 0 }
     let bins = Vec.filled(p.bins(), MODULE.Complex { re: 0.0, im: 0.0 })
     for j in 0..p.bins() {
         bins[j] = MODULE.Complex { re: input[2 * j], im: input[2 * j + 1] }
     }
     p.inverse(bins, mut output) ?? { return 0 }
+    1
+}
+
+// A leading zero distinguishes an extended request from a legacy shape.
+priv fn transformBITS(cfg: [u64], x: [REAL], mut y: [REAL], inverse: bool) -> u32 {
+    let norms = [fft.Norm.Backward, .Forward, .Ortho, .None]
+    let kinds = [fft.Trig.Dct1, .Dct2, .Dct3, .Dct4, .Dst1, .Dst2, .Dst3, .Dst4, .Hartley]
+    let kind = cfg[1]
+    let norm = norms[cfg[2]]
+    let inplace = cfg[3] != 0
+    let direction: fft.Direction = if inverse { .Inverse } else { .Forward }
+    let shape = cfg[5..5 + cfg[4]]
+    let axes = cfg[5 + cfg[4]..]
+    let zero = MODULE.Complex { re: 0.0, im: 0.0 }
+    if kind == 0 {
+        let p = MODULE.Planner.complex(shape, axes, [], [], norm) ?? { return 0 }
+        let u = Vec.filled(p.input_len(), zero)
+        for j in 0..u.len() { u[j] = MODULE.Complex { re: x[2*j], im: x[2*j+1] } }
+        let v = Vec.filled(p.output_len(), zero)
+        if inplace {
+            p.in_place(mut u, direction) ?? { return 0 }
+            v = move u
+        } else if inverse { p.inverse(u, mut v) ?? { return 0 } }
+        else { p.forward(u, mut v) ?? { return 0 } }
+        for j in 0..v.len() { y[2*j] = v[j].re; y[2*j+1] = v[j].im }
+    } else if kind == 1 {
+        let p = MODULE.Planner.real(shape, axes, [], [], norm) ?? { return 0 }
+        if inplace {
+            let data = Vec.filled(p.packed_len(), 0.0REAL)
+            for j in 0..x.len() { data[j] = x[j] }
+            p.in_place(mut data, direction) ?? { return 0 }
+            for j in 0..y.len() { y[j] = data[j] }
+        } else {
+            let z = Vec.filled(p.output_len(), zero)
+            if inverse {
+                for j in 0..z.len() { z[j] = MODULE.Complex { re: x[2*j], im: x[2*j+1] } }
+                p.inverse(z, mut y) ?? { return 0 }
+            } else {
+                p.forward(x, mut z) ?? { return 0 }
+                for j in 0..z.len() { y[2*j] = z[j].re; y[2*j+1] = z[j].im }
+            }
+        }
+    } else {
+        let list = Vec.filled(axes.len(), kinds[kind - 2])
+        let p = MODULE.Planner.trig(shape, axes, list, [], [], norm) ?? { return 0 }
+        if inplace {
+            for j in 0..x.len() { y[j] = x[j] }
+            p.in_place(mut y, direction) ?? { return 0 }
+        } else if inverse { p.inverse(x, mut y) ?? { return 0 } }
+        else { p.forward(x, mut y) ?? { return 0 } }
+    }
     1
 }

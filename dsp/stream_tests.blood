@@ -1,0 +1,110 @@
+namespace fft.dsp
+
+priv fn check_block(x: [f64], taps: [f64], at: u64, samples: [f64]) {
+    for i in 0..samples.len() {
+        let expected = 0.0f64
+        let k = at + i
+        for j in 0..taps.len() {
+            if k >= j && k - j < x.len() { expected += x[k - j] * taps[j] }
+        }
+        assert (samples[i] - expected).abs() < 1e-10
+    }
+}
+
+test "FIR methods match direct convolution across boundaries and reuse" {
+    let taps = [1.0f64, -2.0, 0.0, 4.5, -0.25, 0.75, 1.5, 0.0, -1.0, 3.0, 1.0]
+    let x = [2.0f64, -1.0, 0.0, 1.0, -4.0, 7.0, 2.0, 1.5, 6.0, 11.0, 9.0, -5.0, 2.0]
+    for mode in [Method.OverlapAdd, .OverlapSave, .Partitioned] {
+        for b in [1u64, 3, 4, 12] {
+            let p = Convolver.new(taps, b, mode)?
+            let out = Vec.filled(b, 0.0f64)
+            let before = std.perf.heap_allocs()
+            for len in [0u64, 1, 12, 13] {
+                p.reset()
+                let written = 0u64
+                for i in 0..len {
+                    let count = p.push(x[i..i+1], mut out)?
+                    assert count == (if (i + 1) % b == 0 { b } else { 0u64 })
+                    check_block(x[..len], taps, written, out[..count])
+                    written += count
+                }
+                while true {
+                    let count = p.drain(mut out)?
+                    if count == 0 { break }
+                    check_block(x[..len], taps, written, out[..count])
+                    written += count
+                    assert written <= len + taps.len() - 1
+                }
+                assert written == (if len == 0 { 0u64 } else { len + taps.len() - 1 })
+                assert p.drain(mut out)? == 0
+                assert (try p.push([], mut out)) is .Err(.Draining)
+            }
+            assert std.perf.heap_allocs() == before
+        }
+    }
+}
+
+test "STFT normalizes nonuniform overlap and drains partial frames" {
+    let window = [0.0f64, 0.25, 0.5, 1.0, 1.0, 0.5, 0.25, 0.0]
+    let p = Stft.new(window, 3, 11)?
+    let z = Vec.filled(p.bins(), zero())
+    let response = Vec.filled(p.bins(), fft.real.Complex { re: -2.0, im: 0.0 })
+    let out = Vec.filled(p.hop(), 0.0f64)
+    let x = [3.0f64, -4.0, 1.0, 0.0, -8.0, 2.0, 1.5, -7.0, 0.25, 2.5]
+    assert p.delay() == 5 && p.bins() == 6
+    assert (try p.push(x, mut z)) is .Err(.Length)
+    assert !p.drain(mut z)?
+    let before = std.perf.heap_allocs()
+    for len in 1..x.len() + 1 {
+        p.reset()
+        let input = 0u64
+        let output = 0u64
+        while true {
+            if input < len {
+                let ready = p.push(x[input..input+1], mut z)?
+                input += 1
+                if !ready { continue }
+            } else if !p.drain(mut z)? { break }
+            p.synthesize_filtered(z, mut out, response)?
+            for v in out {
+                let expected = if output < p.delay() || output >= p.delay() + len {
+                    0.0f64
+                } else { -2.0 * x[output - p.delay()] }
+                assert (v - expected).abs() < 1e-10
+                output += 1
+            }
+            assert output < p.delay() + len + p.hop()
+        }
+        assert output >= p.delay() + len
+        assert (try p.push([], mut z)) is .Err(.Draining)
+    }
+    assert std.perf.heap_allocs() == before
+    assert (try Stft.new(window, 7, 8)) is .Err(.Window)
+    assert (try Stft.new([std.f64.MIN_POSITIVE.sqrt() * 0.5], 1, 1)) is .Err(.Window)
+    assert (try Stft.new(window, 0, 8)) is .Err(.Shape)
+    assert (try Stft.new(window, 3, 7)) is .Err(.Shape)
+    response[0].im = 1.0
+    assert (try p.synthesize_filtered(z, mut out, response)) is .Err(.Endpoint)
+}
+
+test "unequal cross correlation and autocorrelation have increasing lags" {
+    let p = Correlation.new(13)?
+    let x = [2.0f64, -1.0, 0.5, 4.0, 0.0, -1.5, 3.0]
+    let z = Vec.filled(13, 0.0f64)
+    let before = std.perf.heap_allocs()
+    for n in 1..x.len() + 1 {
+        let y = x[x.len()-n..]
+        let count = x.len() + n - 1
+        if n == x.len() { p.auto(x, mut z)? }
+        else { p.cross(x, y, mut z[..count])? }
+        for j in 0..count {
+            let sum = 0.0f64
+            for i in 0..n {
+                if i + j >= n - 1 && i + j < count { sum += x[i + j - (n - 1)] * y[i] }
+            }
+            assert (z[j] - sum).abs() < 1e-10
+        }
+    }
+    assert std.perf.heap_allocs() == before
+    assert (try p.cross(x, [], mut z)) is .Err(.Length)
+}

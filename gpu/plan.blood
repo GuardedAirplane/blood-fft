@@ -1,0 +1,143 @@
+/// Each plan owns one in-order queue and one in-place batch of complex f32.
+namespace fft.gpu
+
+pub extern service Driver {
+    priv fn open(n: u64, rows: u64, index: u32) -> u64 = "blood_fft_open";
+    priv fn upload(handle: u64, data: [f32]) -> i32 = "blood_fft_upload";
+    priv fn filter(handle: u64, gains: [f32]) -> i32 = "blood_fft_filter";
+    priv fn download(handle: u64, mut data: [f32]) -> i32 = "blood_fft_download";
+    priv fn enqueue(handle: u64, operation: u32) -> i32 = "blood_fft_enqueue";
+    priv fn finish(handle: u64) -> i32 = "blood_fft_finish";
+    priv fn close(handle: u64) = "blood_fft_close";
+}
+
+@derive(Copy, Eq, Show)
+pub enum Policy { RequireGpu, PreferGpu, Cpu }
+
+@derive(Copy, Eq, Show)
+pub enum Error { Shape, Unavailable, Length, Empty, NoFilter, Execution }
+
+priv struct Host {
+    plan: fft.real.single.ComplexPlan
+    data: Vec<fft.real.single.Complex>
+    gains: Vec<fft.real.single.Complex>
+}
+
+/// Linear ownership prevents copies of the queue and buffer. Register
+/// defer Plan.close(move plan) immediately after opening.
+pub linear struct Plan {
+    priv handle: u64
+    priv host: Option<Host>
+    priv n: u64
+    priv rows: u64
+    priv loaded: bool
+    priv filter_ready: bool
+}
+
+/// index counts GPU devices across OpenCL platforms, starting at zero.
+/// Fallback is decided exactly once, before accepting any data.
+pub fn Plan.open(n: u64, rows: u64, policy: Policy = .PreferGpu, index: u32 = 0)
+    -> Plan needs { Driver } fails { Error } {
+    if n == 0 || rows == 0 || n > 1073741824 / rows { fail .Shape }
+    if !(policy is .Cpu) && n >= 2 && n <= 4096 && (n & (n - 1)) == 0 {
+        let handle = Driver.open(n, rows, index)
+        if handle != 0 { return Plan { handle, n, rows, host: .None, loaded: false, filter_ready: false } }
+    }
+    if policy is .RequireGpu { fail .Unavailable }
+    let plan = fft.real.single.ComplexPlan.new(n) ?? { fail .Shape }
+    let data = Vec.filled(n * rows, fft.real.single.Complex { re: 0.0, im: 0.0 })
+    let gains = Vec.filled(n, fft.real.single.Complex { re: 0.0, im: 0.0 })
+    let host = Host { plan: move plan, data: move data, gains: move gains }
+    Plan { handle: 0, n, rows, host: .Some(move host), loaded: false, filter_ready: false }
+}
+
+pub fn Plan.on_gpu(p: Plan) -> bool { p.handle != 0 }
+pub fn Plan.len(p: Plan) -> u64 { p.n }
+pub fn Plan.rows(p: Plan) -> u64 { p.rows }
+pub fn Plan.scalars(p: Plan) -> u64 { 2 * p.n * p.rows }
+
+/// Release after all submitted work. Use finish or download to observe errors.
+pub fn Plan.close(move p: Plan) needs { Driver } {
+    let Plan { handle, .. } = move p
+    if handle != 0 { Driver.close(handle) }
+}
+
+priv fn unpack(data: [f32], mut values: [fft.real.single.Complex])
+    requires data.len() == 2 * values.len() {
+    for i in 0..values.len() {
+        values[i] = fft.real.single.Complex { re: data[2 * i], im: data[2 * i + 1] }
+    }
+}
+
+/// Upload one row of complex gains, shared across all rows until replaced.
+pub fn Plan.set_filter(mut p: Plan, gains: [f32]) needs { Driver } fails { Error } {
+    if gains.len() != 2 * p.n { fail .Length }
+    if p.host.take() is .Some(h) {
+        unpack(gains, mut h.gains)
+        p.host = .Some(move h)
+    } else if Driver.filter(p.handle, gains) != 0 { fail .Execution }
+    p.filter_ready = true
+}
+
+/// Blocking transfers. The caller keeps ownership and may immediately reuse data.
+pub fn Plan.upload(mut p: Plan, data: [f32]) needs { Driver } fails { Error } {
+    if data.len() != p.scalars() { fail .Length }
+    if p.host.take() is .Some(h) {
+        unpack(data, mut h.data)
+        p.host = .Some(move h)
+    } else if Driver.upload(p.handle, data) != 0 { fail .Execution }
+    p.loaded = true
+}
+
+pub fn Plan.download(mut p: Plan, mut data: [f32]) needs { Driver } fails { Error } {
+    if !p.loaded { fail .Empty }
+    if data.len() != p.scalars() { fail .Length }
+    if p.host is .Some(h) {
+        for i in 0..h.data.len() {
+            data[2 * i] = h.data[i].re
+            data[2 * i + 1] = h.data[i].im
+        }
+    } else if Driver.download(p.handle, mut data) != 0 { fail .Execution }
+}
+
+priv fn apply(mut row: [fft.real.single.Complex], gains: [fft.real.single.Complex])
+    requires row.len() == gains.len() {
+    for i in 0..row.len() {
+        let a = row[i]
+        let b = gains[i]
+        row[i] = fft.real.single.Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+    }
+}
+
+priv fn Plan.submit(mut p: Plan, direction: fft.Direction, filtered: bool) needs { Driver } fails { Error } {
+    if !p.loaded { fail .Empty }
+    if filtered && !p.filter_ready { fail .NoFilter }
+    if p.host.take() is .Some(h) {
+        for j in 0..p.rows {
+            let start = j * p.n
+            h.plan.in_place(mut h.data[start..start+p.n], direction) ?? {
+                p.host = .Some(move h)
+                fail .Execution
+            }
+            if filtered { apply(mut h.data[start..start+p.n], h.gains) }
+        }
+        p.host = .Some(move h)
+    } else {
+        let op: u32 = if filtered { 2 } else if direction is .Inverse { 1 } else { 0 }
+        if Driver.enqueue(p.handle, op) != 0 { fail .Execution }
+    }
+}
+
+/// Queue an in-place transform. The CPU path completes synchronously.
+pub fn Plan.enqueue(mut p: Plan, direction: fft.Direction = .Forward) needs { Driver } fails { Error } {
+    p.submit(direction, false)?
+}
+
+/// Fuse a forward transform with multiplication by the resident gains.
+pub fn Plan.enqueue_filtered(mut p: Plan) needs { Driver } fails { Error } {
+    p.submit(.Forward, true)?
+}
+
+pub fn Plan.finish(mut p: Plan) needs { Driver } fails { Error } {
+    if p.handle != 0 && Driver.finish(p.handle) != 0 { fail .Execution }
+}

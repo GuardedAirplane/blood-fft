@@ -1,0 +1,118 @@
+namespace fft.dsp
+
+@derive(Copy, Eq, Show)
+pub enum Method { OverlapAdd, OverlapSave, Partitioned }
+
+/// Causal FIR. Uniform partitions share a ring of input spectra, so each
+/// block still needs just one forward and one inverse transform.
+pub struct Convolver {
+    priv block: u64
+    priv tail: u64
+    priv save: bool
+    priv plan: fft.real.Plan
+    priv time: Vec<f64>
+    priv overlap: Vec<f64>
+    priv kernels: Vec<fft.real.Complex>
+    priv history: Vec<fft.real.Complex>
+    priv sum: Vec<fft.real.Complex>
+    priv head: u64
+    priv filled: u64
+    priv pending: u64
+    priv draining: bool
+}
+
+pub fn Convolver.new(taps: [f64], block: u64, method: Method = .OverlapAdd)
+    -> Convolver fails { Error } {
+    if block == 0 || taps.is_empty() || block > 1073741824 || taps.len() > 1073741824 { fail .Shape }
+    let width = if method is .Partitioned { std.num.min(block, taps.len()) } else { taps.len() }
+    let parts = 1 + (taps.len() - 1) / width
+    let n = padded(block + width - 1)?
+    let plan = fft.real.Plan.new(n) ?? { fail .Shape }
+    let m = plan.bins()
+    let time = Vec.filled(n, 0.0f64)
+    let kernels = Vec.filled(parts * m, zero())
+    for j in 0..parts {
+        let count = std.slice.copy_from(mut time[..width], taps[j * width..])
+        std.slice.fill(mut time[count..width], 0.0)
+        plan.forward(time, mut kernels[j * m..(j + 1) * m]) ?? { fail .Length }
+    }
+    std.slice.fill(mut time, 0.0)
+    Convolver {
+        block, tail: taps.len() - 1, save: method is .OverlapSave, plan: move plan
+        time: move time, overlap: Vec.filled(width - 1, 0.0f64)
+        kernels: move kernels, history: Vec.filled(parts * m, zero()), sum: Vec.filled(m, zero())
+        head: 0, filled: 0, pending: 0, draining: false
+    }
+}
+
+pub fn Convolver.block(p: Convolver) -> u64 { p.block }
+pub fn Convolver.needed(p: Convolver) -> u64 { p.block - p.filled }
+pub fn Convolver.fft_len(p: Convolver) -> u64 { p.plan.len() }
+
+pub fn Convolver.reset(mut p: Convolver) {
+    std.slice.fill(mut p.time, 0.0)
+    std.slice.fill(mut p.overlap, 0.0)
+    std.slice.fill(mut p.history, zero())
+    p.head = 0
+    p.filled = 0
+    p.pending = 0
+    p.draining = false
+}
+
+priv fn add_tail(mut time: [f64], tail: [f64]) requires tail.len() <= time.len() {
+    for i in 0..tail.len() { time[i] += tail[i] }
+}
+
+priv fn Convolver.run(mut p: Convolver, mut output: [f64]) -> u64 fails { Error } {
+    let b = p.block
+    let keep = p.overlap.len()
+    if p.save {
+        let _ = std.slice.copy_from(mut p.time, p.overlap)
+        let _ = std.slice.copy_from(mut p.overlap, p.time[b..b + keep])
+    }
+    let m = p.sum.len()
+    let width = p.history.len()
+    p.plan.forward(p.time, mut p.history[p.head..p.head + m]) ?? { fail .Length }
+    let at = p.head
+    for j in 0..width / m {
+        accumulate(mut p.sum, p.history[at..at + m], p.kernels[j * m..(j + 1) * m], j == 0)
+        if at == 0 { at = width }
+        at -= m
+    }
+    p.head = (p.head + m) % width
+    p.plan.inverse(p.sum, mut p.time) ?? { fail .Endpoint }
+    let count = std.num.min(b, p.pending)
+    if p.save {
+        let _ = std.slice.copy_from(mut output[..count], p.time[keep..keep + count])
+    } else {
+        // Add the complete tail before shifting, even if it spans several blocks.
+        add_tail(mut p.time, p.overlap)
+        let _ = std.slice.copy_from(mut output[..count], p.time[..count])
+        let _ = std.slice.copy_from(mut p.overlap, p.time[b..b + keep])
+    }
+    std.slice.fill(mut p.time, 0.0)
+    p.filled = 0
+    p.pending -= count
+    count
+}
+
+/// Accept 0..needed() samples. Write a full block or nothing.
+pub fn Convolver.push(mut p: Convolver, samples: [f64], mut output: [f64]) -> u64 fails { Error } {
+    if p.draining { fail .Draining }
+    if samples.len() > p.needed() || output.len() != p.block { fail .Length }
+    if samples.is_empty() { return 0 }
+    let at = p.filled + (if p.save { p.overlap.len() } else { 0u64 })
+    let _ = std.slice.copy_from(mut p.time[at..], samples)
+    p.filled += samples.len()
+    p.pending = p.filled + p.tail
+    if p.filled < p.block { return 0 }
+    p.run(mut output)?
+}
+
+/// Return the valid prefix length. Stop on zero. An empty stream has no tail.
+pub fn Convolver.drain(mut p: Convolver, mut output: [f64]) -> u64 fails { Error } {
+    if output.len() != p.block { fail .Length }
+    p.draining = true
+    if p.pending == 0 { return 0 }
+    p.run(mut output)?
+}

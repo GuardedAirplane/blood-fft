@@ -1,0 +1,6 @@
+Package {
+    name: "fft.dsp"
+    version: "0.3.0"
+    deps: [Dep { name: "fft" }]
+    caps: []
+}

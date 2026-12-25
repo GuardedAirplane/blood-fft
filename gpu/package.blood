@@ -1,0 +1,12 @@
+Package {
+    name: "fft.gpu"
+    version: "0.3.0"
+    deps: [Dep { name: "fft" }]
+    caps: []
+    ffi: Ffi {
+        symbols: ["blood_fft_open", "blood_fft_close", "blood_fft_upload", "blood_fft_filter", "blood_fft_download", "blood_fft_enqueue", "blood_fft_finish"]
+        common: Link { c_sources: ["opencl.c"] }
+        linux: Link { libs: ["OpenCL"] }
+        macos: Link { frameworks: ["OpenCL"] }
+    }
+}

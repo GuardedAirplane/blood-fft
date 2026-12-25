@@ -1,0 +1,87 @@
+/// Reusable, single-stream real signal processing. Lengths count samples.
+namespace fft.dsp
+
+@derive(Copy, Eq, Show)
+pub enum Error { Shape, Length, Window, Endpoint, Draining }
+
+priv fn zero() -> fft.real.Complex { fft.real.Complex { re: 0.0, im: 0.0 } }
+
+priv fn product(a: fft.real.Complex, b: fft.real.Complex) -> fft.real.Complex {
+    fft.real.Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+
+priv fn accumulate(mut sum: [fft.real.Complex], signal: [fft.real.Complex],
+                   kernel: [fft.real.Complex], first: bool)
+    requires signal.len() == sum.len() && kernel.len() == sum.len() {
+    for k in 0..sum.len() {
+        let z = product(signal[k], kernel[k])
+        if first { sum[k] = z }
+        else { sum[k].re += z.re; sum[k].im += z.im }
+    }
+}
+
+priv fn conjugate_product(mut x: [fft.real.Complex], y: [fft.real.Complex], same: bool)
+    requires x.len() == y.len() {
+    for k in 0..x.len() {
+        let b = if same { x[k] } else { y[k] }
+        x[k] = product(x[k], fft.real.Complex { re: b.re, im: -b.im })
+    }
+}
+
+priv fn padded(n: u64) -> u64 fails { Error } {
+    if n == 0 || n > 1073741824 { fail .Shape }
+    let size = 1u64
+    while size < n { size *= 2 }
+    size
+}
+
+pub struct Correlation {
+    priv plan: fft.real.Plan
+    priv time: Vec<f64>
+    priv left: Vec<fft.real.Complex>
+    priv right: Vec<fft.real.Complex>
+}
+
+/// Reserve space for up to max_output lags, rounded up to a power of two.
+pub fn Correlation.new(max_output: u64) -> Correlation fails { Error } {
+    let n = padded(max_output)?
+    let plan = fft.real.Plan.new(n) ?? { fail .Shape }
+    Correlation {
+        time: Vec.filled(n, 0.0f64)
+        left: Vec.filled(plan.bins(), zero()), right: Vec.filled(plan.bins(), zero())
+        plan: move plan
+    }
+}
+
+pub fn Correlation.capacity(p: Correlation) -> u64 { p.plan.len() }
+
+/// Unnormalized sum of x[i + lag] * y[i], zero outside each input.
+/// Lags run from 1 - y.len() through x.len() - 1, inclusive.
+pub fn Correlation.cross(mut p: Correlation, x: [f64], y: [f64], mut out: [f64]) fails { Error } {
+    p.correlate(x, y, mut out, false)?
+}
+
+/// Full symmetric result using one forward transform.
+pub fn Correlation.auto(mut p: Correlation, x: [f64], mut out: [f64]) fails { Error } {
+    p.correlate(x, x, mut out, true)?
+}
+
+priv fn Correlation.correlate(mut p: Correlation, x: [f64], y: [f64], mut out: [f64], same: bool)
+    fails { Error } {
+    let n = p.capacity()
+    if x.is_empty() || y.is_empty() || x.len() > n || y.len() > n ||
+        out.len() != x.len() + y.len() - 1 || out.len() > n { fail .Length }
+    let _ = std.slice.copy_from(mut p.time, x)
+    std.slice.fill(mut p.time[x.len()..], 0.0)
+    p.plan.forward(p.time, mut p.left) ?? { fail .Length }
+    if !same {
+        let _ = std.slice.copy_from(mut p.time, y)
+        std.slice.fill(mut p.time[y.len()..], 0.0)
+        p.plan.forward(p.time, mut p.right) ?? { fail .Length }
+    }
+    conjugate_product(mut p.left, p.right, same)
+    p.plan.inverse(p.left, mut p.time) ?? { fail .Endpoint }
+    let before = y.len() - 1
+    let _ = std.slice.copy_from(mut out[..before], p.time[n - before..])
+    let _ = std.slice.copy_from(mut out[before..], p.time[..x.len()])
+}

@@ -208,3 +208,20 @@ The serial package requires no capabilities. Blood checks all functions of a fet
 For inspection, `--symbols` builds additional, unmeasured copies. Inspect `nm "$out/apps/after-f32-Plan/app.symbols"` and `strings "$out/apps/after-f32-Plan/app.wasm.symbols"`. The 1-D probes had no named opposite-precision transforms, grid stages or task adapter. Native binaries still contained Blood runtime helpers such as `std.rt.pool_env_run_linux`. Missing symbols alone cannot rule out inlining. The general plans retained mixed-radix and prime code even at this constant input length. The narrower plan calls the same packed kernels directly and left out those engines.
 
 The largest savings come from choosing `PowerOfTwoPlan`. With general plans, Linux f64 grew by 11,392 bytes for one row and 27,968 bytes for the grid. The macOS f64 grid grew by 16,432 bytes. WASM one-row programs grew by 2,805 bytes for f32 and 1,650 bytes for f64. The Linux grid symbol builds show different inlining and separate planning routines after LTO. For size-sensitive builds, `--opt z` took the new Linux f32/f64 power-of-two programs to 70,112/70,496 bytes and the WASM equivalents to 20,798/23,931 bytes. The timing results above use the speed settings. Measure again with the actual entry point, CPU and compiler.
+
+## v0.3.0 regression checks
+
+[GPU measurements](bench/gpu/README.md) cover the new optional OpenCL package. The CPU comparison table in the README retains the v0.2.0 measurements. No CPU transform kernel or scheduling rule changed. The package versions and saved-choice marker changed.
+
+We compared v0.3.0 to v0.2.0 using the [native planner probe](bench/suite/README.md) on the same Intel Core Ultra 9 275HX and Apple M4 Pro. A new sample of 128 lengths excluded all ten previous draws. Both machines used the same committed draw. Five shuffled processes per panel checked forward, independent inverse and pair accuracy in both precisions. No planning choices were tuned on this sample.
+
+The table gives the median over lengths of the paired median warm Instant time ratio, current ÷ prior. Brackets show the range of per-process medians. Rows used a single worker. A separate diagnostic used 16 grid shapes with up to four workers. The preselected row regression limit was 1.05× on each host and precision. The grid check had an accuracy requirement only. The worst peak-relative or relative L2 errors were below 1.1 × 10⁻⁶ for f32 and 5.2 × 10⁻¹⁵ for f64.
+
+| Host | Rows f32 | Rows f64 | Grids f32 | Grids f64 |
+|---|---:|---:|---:|---:|
+| Intel | 0.99991 [0.99927–1.00126] | 1.00002 [0.99940–1.00005] | 1.01748 [0.96121–1.07325] | 1.01008 [0.99635–1.12605] |
+| Apple | 0.99927 [0.99728–1.00120] | 0.99948 [0.99777–1.00171] | 1.00450 [0.99402–1.00977] | 0.99709 [0.98777–0.99986] |
+
+Stripped 1024-point `PowerOfTwoPlan` clients had identical sizes on both versions. Intel Linux f32/f64 used 97,888/98,592 bytes, Apple arm64 used 134,224 bytes each and WASI used 24,584/29,278 bytes. The isolated clients import only the core. To repeat, extract v0.2.0 and run `python3 scripts/footprint.py --planner --before /path/to/v0.2.0`, adding `--wasm` on Linux. Blood 0.0.22 was used throughout with Clang 23.1.8. A separate Blood 0.0.23 Linux workspace check and release test run passed.
+
+Two additional stripped f32 clients used the same native optimization settings (O3, full LTO). A 1024-point STFT with a rectangular window, hop 512, synthesis and drain used 209,760 bytes on Linux and 216,448 on Apple. A 1024-point, two-row GPU forward/inverse client including transfers and automatic CPU fallback used 227,104 and 234,768 bytes respectively. Only the GPU executable linked OpenCL. Sizes exclude shared libraries and driver caches.

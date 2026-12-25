@@ -1,0 +1,43 @@
+test "device transform and repeated resident execution" {
+    provide { fft.gpu.Driver } {
+        for power in 1..13u64 {
+            let n = 1u64 << power
+            let p = fft.gpu.Plan.open(n, 3, .RequireGpu, DEVICE)?
+            defer fft.gpu.Plan.close(move p)
+            assert p.on_gpu()
+            let x = Vec.filled(p.scalars(), 0.0f32)
+            let y = Vec.filled(p.scalars(), 0.0f32)
+            for j in 0..3u64 { x[2*(j*n + (j+1)%n)] = 1.0 }
+            p.upload(x)?
+            let gains = Vec.filled(2*n, 0.0f32)
+            for k in 0..n { gains[2*k] = if k % 2 == 0 { 1.0 } else { -1.0 } }
+            p.set_filter(gains)?
+            let before = std.perf.heap_allocs()
+            p.enqueue()?
+            p.download(mut y)?
+            for j in 0..3u64 {
+                for k in 0..n {
+                    let angle = -2.0 * std.f64.PI * ((j+1)*k).to_f64() / n.to_f64()
+                    let (s, c) = angle.sin_cos()
+                    let at = 2*(j*n + k)
+                    assert (y[at].to_f64()-c).abs() < 1e-5 && (y[at+1].to_f64()-s).abs() < 1e-5
+                }
+            }
+            p.enqueue(.Inverse)?
+            for _i in 0..8u64 {
+                p.enqueue()?
+                p.enqueue(.Inverse)?
+            }
+            p.finish()?
+            p.download(mut y)?
+            for i in 0..x.len() { assert (x[i]-y[i]).abs() < 1e-5 }
+            p.enqueue_filtered()?
+            p.enqueue(.Inverse)?
+            p.download(mut y)?
+            assert std.perf.heap_allocs() == before
+            for j in 0..3u64 {
+                for k in 0..2*n { assert (y[2*j*n+k] - x[2*j*n+(k+n)%(2*n)]).abs() < 1e-5 }
+            }
+        }
+    }
+}

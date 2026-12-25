@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" width="760" height="440" font-family="sans-serif" font-size="14" fill="#152d42">
+<rect width="100%" height="100%" fill="#f7fafb"/>
+<text x="18" y="27" font-size="18" font-weight="bold">Apple M4 Pro · normalized pairs</text>
+<rect x="18" y="47" width="13" height="13" fill="#087e79"/><text x="39" y="59">Blood faster</text>
+<rect x="198" y="47" width="13" height="13" fill="#bccad4"/><text x="219" y="59">Within 3%</text>
+<rect x="383" y="47" width="13" height="13" fill="#bf532c"/><text x="404" y="59">Peer faster</text>
+<text x="738" text-anchor="end" y="59">Matched lengths</text>
+<text x="18" y="94">fftw f32</text>
+<rect x="140.00" y="79" width="253.27" height="20" fill="#087e79"><title>1172 of 2323</title></rect>
+<rect x="393.27" y="79" width="18.58" height="20" fill="#bccad4"><title>86 of 2323</title></rect>
+<rect x="411.85" y="79" width="230.15" height="20" fill="#bf532c"><title>1065 of 2323</title></rect>
+<text x="738" text-anchor="end" y="94">2,323</text>
+<text x="18" y="126">fftw f64</text>
+<rect x="140.00" y="111" width="145.65" height="20" fill="#087e79"><title>674 of 2323</title></rect>
+<rect x="285.65" y="111" width="25.72" height="20" fill="#bccad4"><title>119 of 2323</title></rect>
+<rect x="311.37" y="111" width="330.63" height="20" fill="#bf532c"><title>1530 of 2323</title></rect>
+<text x="738" text-anchor="end" y="126">2,323</text>
+<text x="18" y="158">pffft f32</text>
+<rect x="140.00" y="143" width="122.11" height="20" fill="#087e79"><title>9 of 37</title></rect>
+<rect x="262.11" y="143" width="27.14" height="20" fill="#bccad4"><title>2 of 37</title></rect>
+<rect x="289.24" y="143" width="352.76" height="20" fill="#bf532c"><title>26 of 37</title></rect>
+<text x="738" text-anchor="end" y="158">37</text>
+<text x="18" y="190">pffft f64</text>
+<rect x="140.00" y="175" width="176.38" height="20" fill="#087e79"><title>13 of 37</title></rect>
+<rect x="316.38" y="175" width="27.14" height="20" fill="#bccad4"><title>2 of 37</title></rect>
+<rect x="343.51" y="175" width="298.49" height="20" fill="#bf532c"><title>22 of 37</title></rect>
+<text x="738" text-anchor="end" y="190">37</text>
+<text x="18" y="222">pocket f32</text>
+<rect x="140.00" y="207" width="269.04" height="20" fill="#087e79"><title>1245 of 2323</title></rect>
+<rect x="409.04" y="207" width="8.21" height="20" fill="#bccad4"><title>38 of 2323</title></rect>
+<rect x="417.26" y="207" width="224.74" height="20" fill="#bf532c"><title>1040 of 2323</title></rect>
+<text x="738" text-anchor="end" y="222">2,323</text>
+<text x="18" y="254">pocket f64</text>
+<rect x="140.00" y="239" width="238.36" height="20" fill="#087e79"><title>1103 of 2323</title></rect>
+<rect x="378.36" y="239" width="7.56" height="20" fill="#bccad4"><title>35 of 2323</title></rect>
+<rect x="385.92" y="239" width="256.08" height="20" fill="#bf532c"><title>1185 of 2323</title></rect>
+<text x="738" text-anchor="end" y="254">2,323</text>
+<text x="18" y="286">rust f32</text>
+<rect x="140.00" y="271" width="302.54" height="20" fill="#087e79"><title>1400 of 2323</title></rect>
+<rect x="442.54" y="271" width="17.94" height="20" fill="#bccad4"><title>83 of 2323</title></rect>
+<rect x="460.48" y="271" width="181.52" height="20" fill="#bf532c"><title>840 of 2323</title></rect>
+<text x="738" text-anchor="end" y="286">2,323</text>
+<text x="18" y="318">rust f64</text>
+<rect x="140.00" y="303" width="251.54" height="20" fill="#087e79"><title>1164 of 2323</title></rect>
+<rect x="391.54" y="303" width="26.58" height="20" fill="#bccad4"><title>123 of 2323</title></rect>
+<rect x="418.12" y="303" width="223.88" height="20" fill="#bf532c"><title>1036 of 2323</title></rect>
+<text x="738" text-anchor="end" y="318">2,323</text>
+<text x="18" y="350">vdsp f32</text>
+<rect x="140.00" y="335" width="330.26" height="20" fill="#087e79"><title>25 of 38</title></rect>
+<rect x="470.26" y="335" width="26.42" height="20" fill="#bccad4"><title>2 of 38</title></rect>
+<rect x="496.68" y="335" width="145.32" height="20" fill="#bf532c"><title>11 of 38</title></rect>
+<text x="738" text-anchor="end" y="350">38</text>
+<text x="18" y="382">vdsp f64</text>
+<rect x="140.00" y="367" width="487.66" height="20" fill="#087e79"><title>34 of 35</title></rect>
+<rect x="627.66" y="367" width="14.34" height="20" fill="#bccad4"><title>1 of 35</title></rect>
+<rect x="642.00" y="367" width="0.00" height="20" fill="#bf532c"><title>0 of 35</title></rect>
+<text x="738" text-anchor="end" y="382">35</text>
+<text x="18" y="427">Lower time wins. Each bar uses that peer’s supported lengths only.</text>
+</svg>

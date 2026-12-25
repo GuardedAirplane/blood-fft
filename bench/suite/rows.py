@@ -5,26 +5,24 @@ from itertools import product
 import json
 import os
 from pathlib import Path
-import platform
 import random
 import subprocess
 
 import numpy as np
 
 from build import HERE, COMMON
-from consumer import workspace, build
+from consumer import workspace, build, native_profile
 from direct import KINDS, NORMS, cases
 from run import aligned, error
 
 
 def compile_rows(out, fftw, pocket):
     out.mkdir()
-    profile = {"arm64": ".Neon", "aarch64": ".Neon", "x86_64": ".Avx2"}.get(platform.machine(), ".Portable")
     module = workspace(out, HERE.parents[1])
     code = 'namespace probe\n\npub fn root() -> u64 { 1 }\n'
     for bits in (32, 64):
         ns = module + (".single" if bits == 32 else "")
-        code += ((HERE / "rows.blood.in").read_text().replace("MODULE", ns).replace("PROFILE", profile)
+        code += ((HERE / "rows.blood.in").read_text().replace("MODULE", ns).replace("PROFILE", native_profile())
                  .replace("BITS", str(bits)).replace("REAL", f"f{bits}"))
         link = "-lfftw3f" if bits == 32 else "-lfftw3"
         for peer, flags in (("fftw", ["-DUSE_FFTW", f"-I{fftw}/include", f"-L{fftw}/lib",

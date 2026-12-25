@@ -1,6 +1,11 @@
 // Each request encodes a shape, precision, direction and one array of input data.
 import { readFileSync, openSync, writeSync, closeSync } from 'node:fs'
-const [file, requests, results] = process.argv.slice(2)
+import { selectWasm } from '../examples/wasm.mjs'
+const [simd, scalar, requests, results, mode] = process.argv.slice(2)
+const file = mode === 'scalar' ? scalar : selectWasm(simd, scalar)
+// The feature probe and the emitted module must agree in both directions.
+if (mode === 'auto' && WebAssembly.validate(readFileSync(simd)) !== (file === simd))
+  throw Error('Unexpected SIMD128 support')
 const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(file))).exports
 e.__wasm_call_ctors?.()
 const data = readFileSync(requests)
@@ -36,3 +41,4 @@ while (pos < data.length) {
   e.blood_free(shape, rank * 8)
 }
 closeSync(out)
+console.log(file === simd ? 'simd128' : 'scalar')

@@ -11,14 +11,14 @@ fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {
 @inline(always)
 fn Quad.plus_scaled(a: Quad, b: Quad, scale: f64) -> Quad {
     let by = std.simd.f64x4.splat(scale)
-    if std.os.target() is .Wasm { return Quad.plus(a, Quad.scaled(b, by)) }
+    if fft.split_products() { return Quad.plus(a, Quad.scaled(b, by)) }
     Quad { re: std.simd.f64x4.fma(b.re, by, a.re), im: std.simd.f64x4.fma(b.im, by, a.im) }
 }
 
 /// The paired outputs a - i scale * b and a + i scale * b.
 @inline(always)
 fn conjugates(a: Quad, b: Quad, scale: f64) -> (Quad, Quad) {
-    if std.os.target() is .Wasm {
+    if fft.split_products() {
         let turned = Quad { re: b.im, im: -b.re }
         return (Quad.plus_scaled(a, turned, scale), Quad.plus_scaled(a, turned, -scale))
     }

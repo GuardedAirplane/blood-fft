@@ -1,5 +1,7 @@
 # Planning in fft 0.1.0
 
+This page describes the tagged release. See [current CPU and WebAssembly planning](portability.md) for changes on main, including parallel grids on wide x86 profiles.
+
 Start with Instant. Keep the resulting plan as long as the shape stays fixed. Search is most useful when setup can run offline and many blocks will follow. If the same stream runs again in another process, a compatible choice file can avoid another search. It cannot eliminate table construction.
 
 ## What changes

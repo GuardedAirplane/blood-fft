@@ -192,7 +192,9 @@ priv fn ceiling(n: u64, d: u64) -> u64 { 1 + (n - 1) / d }
 
 priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
     let count = std.num.min(grid.rows, requested)
-    if count == 1 { return ParallelPlan { quarters: 1, grid: move grid, workers: Vec.new() } }
+    if count == 1 || std.os.target() is .Wasm {
+        return ParallelPlan { quarters: 1, grid: move grid, workers: Vec.new() }
+    }
     let rows = ceiling(grid.rows, count)
     let pool: Vec<Worker> = Vec.with_capacity(count)
     for index in 0..count {

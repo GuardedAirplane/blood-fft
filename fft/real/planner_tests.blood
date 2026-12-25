@@ -45,3 +45,35 @@ test "every row choice reconstructs independent spectra including rectangular ch
         }
     }
 }
+
+test "architecture hints require evidence for x86 vector support" {
+    assert fft.cpu_for(.None, true) == .Portable
+    if std.os.target() is .Wasm {
+        assert fft.cpu_for(.Some(.X86_64), true) == .Portable
+    } else {
+        assert fft.cpu_for(.Some(.Aarch64)) == .Neon
+        let wide = std.cpu.has_avx512_v4()
+        assert fft.cpu_for(.Some(.X86_64)) == (if wide { fft.Cpu.Avx512 } else { .Portable })
+        assert fft.cpu_for(.Some(.X86_64), true) == (if wide { fft.Cpu.Avx512 } else { .Avx2 })
+    }
+}
+
+test "Instant considers precision, layout and worker limit before splitting a grid" {
+    let p = Planner.grid([256, 512], 4, .Avx2)?
+    let single = fft.real.single.Planner.grid([256, 512], 4, .Avx2)?
+    let small = Planner.grid([256, 512], 3, .Avx2)?
+    let batch = Planner.batch(512, 256, 4, .Avx2)?
+    let narrow = Planner.grid([4, 32768], 4, .Avx2)?
+    let portable = Planner.grid([256, 512], 4)?
+    assert single.choice().workers == 1 && small.choice().workers == 1
+    assert batch.choice().workers == 1 && narrow.choice().workers == 1
+    assert portable.choice().workers == 1
+    assert p.choice().workers == (if std.os.target() is .Wasm { 1u64 } else { 4u64 })
+    let serial = false
+    for i in 0..p.count() {
+        assert p.select(i)
+        if p.choice().workers == 1 { serial = true }
+        else { assert !(std.os.target() is .Wasm) }
+    }
+    assert serial
+}

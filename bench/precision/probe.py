@@ -1,6 +1,5 @@
 """Build a native probe in a fresh downstream workspace."""
 import ctypes as ct
-import platform
 from pathlib import Path
 import shutil
 import sys
@@ -9,12 +8,11 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(1, str(HERE.parents[1] / "scripts"))
-from consumer import ROOT, build, workspace
+from consumer import ROOT, build, workspace, native_profile
 
 STORAGE = dict(half="f16", bf="fft.precision.BFloat16", e4="fft.precision.fp8.E4M3FN",
                e5="fft.precision.fp8.E5M2")
 COMPLEX = dict(q15="i16", q31="i32", arithmetic="f16", dd="fft.precision.Double")
-CPU = {"x86_64": "Avx2", "arm64": "Neon", "aarch64": "Neon"}.get(platform.machine(), "Portable")
 SLICE = [ct.c_void_p, ct.c_size_t]
 
 
@@ -39,7 +37,7 @@ def compile_probe(folder):
         code += template("cast", NAME=name, INPUT=kind, RAW="u8" if name in ("e4", "e5") else "u16",
                          BITS="to_bits()" if name == "half" else "bits")
         for output, suffix in [("f32", ""), (kind, "_packed")]:
-            code += template("mixed", NAME=name+suffix, INPUT=kind, OUTPUT=output, CPU=CPU)
+            code += template("mixed", NAME=name+suffix, INPUT=kind, OUTPUT=output, CPU=native_profile())
     for name, kind in COMPLEX.items():
         if name == "dd":
             load = "fft.precision.Double { hi: x[4*i+J], lo: x[4*i+J+1] }"

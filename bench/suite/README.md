@@ -112,7 +112,7 @@ python3 bench/suite/report.py "$work/rss"
 python3 scripts/footprint.py --before "$work/previous" --planner --wasm
 ```
 
-Apply the affinity settings above on Intel. The build uses the Avx2 profile on x86-64, Neon on arm64 and Portable elsewhere. The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
+Apply the affinity settings above on Intel. Current probes use `fft.cpu_for(std.os.host_arch_raw(), v3)`. The build sets `v3` for Blood's default, `x86-64-v3` and `x86-64-v4`. Other x86 flags use the conservative probe. Arm64 uses Neon. The host query is included in planner setup. Earlier measurements used fixed Avx2 or Neon hints. See [target selection](../../docs/portability.md). The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
 
 | Entry | Setup included |
 |---|---|

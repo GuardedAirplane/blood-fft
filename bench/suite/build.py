@@ -10,18 +10,17 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 from bench import ROOT, rust
-from consumer import workspace, build
+from consumer import workspace, build, native_profile
 
 
 def adaptive(template, kind, module, bits):
-    profile = {"x86_64": "Avx2", "aarch64": "Neon", "arm64": "Neon"}.get(platform.machine(), "Portable")
     if kind == "batch":
         workload = "batch(n, shape[0], workers"
     elif kind in ("grid", "parallel"):
         workload = "grid(shape, workers"
     else:
         workload = "row(n, workers"
-    planner = f"{module}.Planner.{workload}, .{profile}) ?? {{ return 0 }}"
+    planner = f"{module}.Planner.{workload}, {native_profile()}) ?? {{ return 0 }}"
     parallel = kind in ("quarters", "parallel", "batch")
     tune = "fft.tune.single" if bits == 32 else "fft.tune"
     search = tune + (".search_parallel" if parallel else ".search")

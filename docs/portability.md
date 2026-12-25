@@ -1,0 +1,76 @@
+# Choosing a build and a plan
+
+This guide covers the development branch with Blood 0.0.22. Pin all FFT dependencies to the same [development commit](transforms.md). The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
+
+**Choose a compatible executable before starting it.** The compiler sets the instruction baseline for the whole program. A planner can only change how that program uses memory and workers. In particular, a Portable plan inside an AVX2 executable still needs AVX2. For a single binary, build for the least capable deployment target. Check the [Blood defaults](https://github.com/anomalyco/blood/blob/v0.0.22/docs/blood-defaults.md#cpu) and [supported targets](https://github.com/anomalyco/blood/blob/v0.0.22/docs/targets.md) for the pinned compiler.
+
+## Native applications
+
+* **Intel and AMD x86-64** share the same code. Blood's standard build requires x86-64-v3. For older CPUs or unknown VM features, set `BLOOD_CPU=generic` when building the application on a supported build machine. Baseline x86-64 can still use SSE2. See the FMA cost below. The distributed compiler itself needs v3.
+* **Apple silicon** uses the native arm64 build. **Linux arm64** defaults to Armv8.2-A with dot product and LSE. Use `BLOOD_CPU=generic` for older Armv8-A machines. Both use the same four-lane expressions, with LLVM splitting wide operations for NEON.
+* **Unknown or translated host** — use the executable's guaranteed baseline and keep the default `.Portable` plan. Avoid inferring process capabilities from the kernel name or the build machine.
+
+**Generic x86 cost.** Blood 0.0.22 exposes no FMA feature query. By default a generic build preserves fused rounding through scalar math library calls. To avoid that cost, set `const NATIVE_FMA: bool = false` in [fft/cpu.blood](../fft/cpu.blood) in a local source copy for the generic build. Keep `BLOOD_CPU=generic`. This uses the same separate multiply and add operations as WebAssembly, with slightly different rounding. This setting covers the real FFT packet kernels. Double-double arithmetic in `fft.precision` still needs exact fusion to recover product errors. Leave the default for v3, v4 and arm64. Include this setting in cache keys.
+
+For a mixed Linux fleet, build three executables on x86-64 and use the [baseline selector](../examples/x86.c). Substitute your entry point for `app.main`. The selector uses [GCC's CPU built-ins](https://gcc.gnu.org/onlinedocs/gcc/x86-Built-in-Functions.html), including OS vector-state support. Compile the selector and its dependencies for the oldest supported CPU. Run from the directory containing the binaries. This example keeps the default rounding for all three, including the [cost of generic FMA](portability-results.md#generic-x86), and passes the selected tier as the first application argument.
+
+We verified v4 compilation only. Before shipping that tier, test it on compatible hardware. To cap this launcher at v3, assign `cpu = "x86-64-v3";` inside the v3 check in the selector and omit v4 from the build loop.
+
+```sh
+gcc -O2 -march=x86-64 examples/x86.c -o pick
+for cpu in generic x86-64-v3 x86-64-v4; do
+  BLOOD_CPU="$cpu" blood build app.main --release --opt 3 --lto full -o "app.$cpu" || exit 1
+done
+cpu=$(./pick) || exit 1
+exec "./app.$cpu" "$cpu" "$@"
+```
+
+Use the profile once at setup. For example, `let cpu = fft.cpu_for(std.os.host_arch_raw())` works without Env. Pass it to `fft.real.Planner.grid(shape, workers, cpu)?` or `fft.real.single.Plan.new(n, cpu)?`. Set the second argument of `cpu_for` to `true` **only** when the running x86 executable has a guaranteed v3 baseline. For the launcher above, an application with Env can read the selected tier at startup.
+
+```blood
+let tier: str = provide { std.sys.SystemEnv } { std.sys.Env.arg(0u64) } ?? ""
+let cpu = fft.cpu_for(std.os.host_arch_raw(), tier == "x86-64-v3" || tier == "x86-64-v4")
+```
+
+Omitting the second argument on a v3-only CPU gives Portable, losing the wide grid and tiling policies.
+
+| Input | Planner hint |
+|---|---|
+| Unknown architecture or WebAssembly | Portable |
+| AArch64 | Neon |
+| x86-64 with a positive Blood v4 probe | Avx512 |
+| Other x86-64 | Avx2 with the v3 guarantee, otherwise Portable |
+
+The [v4 probe](https://github.com/anomalyco/blood/blob/v0.0.22/std/cpu.blood) includes OS-enabled ZMM state. It returns false on generic builds. The hint never enables a wider instruction. Give each build a distinct cache identity, including compiler flags, CPU features and the actual worker pool.
+
+Instant counts bytes at the chosen precision. On Avx2 and Avx512, a grid needs at least 1 MiB of real input, eight rows, eight samples per row and a requested limit of at least four workers to choose four workers. A 256 × 512 grid qualifies in f64 and stays serial in f32. Batches lack the outer strided transforms and keep their earlier policy. Instant cannot inspect the pool. Match the limit to its actual width. A width of one runs a grid serially, but a two-thread pool can still execute four tasks. Use one for the smallest workspace. The [planning guide](planning.md) records the earlier behavior and offline choices.
+
+## WebAssembly
+
+Build two versions of the same entry point. A runtime without SIMD cannot instantiate a module containing SIMD instructions, even behind an untaken branch. The [selector](../examples/wasm.mjs) validates a small SIMD128 module before downloading either file. Let errors from the selected application surface normally.
+
+```sh
+BLOOD_CPU=-msimd128 blood build app.root --release --opt 3 --lto thin \
+  --target wasm32-unknown-unknown --emit cdylib -o simd.wasm
+BLOOD_CPU=-mno-simd128 blood build app.root --release --opt 3 --lto thin \
+  --target wasm32-unknown-unknown --emit cdylib -o scalar.wasm
+```
+
+```js
+import { selectWasm } from './examples/wasm.mjs'
+const url = selectWasm('simd.wasm', 'scalar.wasm')
+const { instance } = await WebAssembly.instantiateStreaming(fetch(url))
+instance.exports.__wasm_call_ctors?.()
+```
+
+This example assumes a freestanding module without imports and a server sending `application/wasm`. The scalar variant still needs Blood's other WebAssembly features such as bulk memory. The same choice of CPU flags works for WASI. Both builds use one worker with Blood 0.0.22. Grid and batch plans skip the private worker buffers. The planner skips parallel candidates, including quarter splits, even if the caller requests more workers. Use Instant or a compatible record where a live clock is unavailable.
+
+All targets use the same butterflies and twiddles. [Single-precision packet operations](../fft/real/single/vectors.blood) keep four real and four imaginary lanes separate on WebAssembly and in the unfused generic build. Other native builds can combine the two halves for real coefficients. Standard WebAssembly uses separate multiply and add, so expect small rounding differences from native fused operations.
+
+## Reproducing the checks
+
+* `./check-work.sh --wasm node bun` runs native and downstream module comparisons. A SIMD engine runs both builds. A scalar-only engine checks automatic fallback. With Bun 1.5.0 use `BUN_JSC_useWasmSIMD=false python3 scripts/reference.py --wasm bun` to exercise that path.
+* `python3 scripts/wasm.py node bun --before "$previous"` measures both builds using the host clock on SIMD-capable engines. Use a checkout or archive of the prior source tree. Omit `--before` to compare SIMD with scalar alone.
+* For an older CPU smoke test, run `cpu=$(qemu-x86_64 -cpu Nehalem ./pick)`, check for `generic`, then run `qemu-x86_64 -cpu Nehalem "./app.$cpu" "$cpu"`. Use the same emulated CPU for both steps. Confirm the distribution's loader and libc support it.
+
+See [hardware results, cross-build limits and regressions](portability-results.md).

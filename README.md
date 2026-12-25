@@ -4,7 +4,7 @@ Fast Fourier transforms in Blood 0.0.22. Both single and double precision suppor
 
 **Version 0.1.0** is distributed as an MIT-licensed Git package. The core has no external dependencies or FFI. The `fft` package needs no capabilities. The optional `fft.parallel`, `fft.tune` and `fft.cache` packages add scheduling, offline timing and file storage independently.
 
-**New on main** — [Complex FFTs, real spectra, DCT and DST I–IV, and Hartley transforms](docs/transforms.md) support in-place use, signed strides, independent batch distances, selected axes and four normalization modes. The [precision guide](docs/precision.md) covers mixed storage, fixed-point, double-double and software binary128 transforms. Only the separate `fft.wide` package requires FFI and external libraries. Pin a development commit for these APIs. The installation and examples below use the stable real-input release.
+**New on main** — The [CPU and WebAssembly guide](docs/portability.md) covers older processors, SIMD detection and the new grid policy. [Complex FFTs, real spectra, DCT and DST I–IV, and Hartley transforms](docs/transforms.md) support in-place use, signed strides, independent batch distances, selected axes and four normalization modes. The [precision guide](docs/precision.md) covers mixed storage, fixed-point, double-double and software binary128 transforms. Only the separate `fft.wide` package requires FFI and external libraries. Pin a development commit for these APIs. The installation and examples below use the stable real-input release.
 
 ## Try it
 
@@ -111,7 +111,9 @@ test "reuse an Instant choice" {
 }
 ```
 
-The default CPU profile is `.Portable`. Pass a known `.Neon`, `.Avx2` or `.Avx512` as the last argument to `Plan.new`, `PowerOfTwoPlan.new` or a planner constructor. Applications with Env can use `fft.cpu_for(std.os.host_arch())` on standard native builds. Use an explicit profile for generic builds, virtual machines and translated processes. The hint changes locality and scheduling choices only. Blood still determines the target instructions.
+The default CPU profile is `.Portable`. Pass a known `.Neon`, `.Avx2` or `.Avx512` as the last argument to `Plan.new`, `PowerOfTwoPlan.new` or a planner constructor. These hints affect locality and scheduling only. **Build for the oldest CPU that can load the program.** Blood's default x86-64 target requires v3 even with a Portable plan. Use `BLOOD_CPU=generic` for older machines. On x86 this can incur expensive scalar math calls. See the [generic build option on main](docs/portability.md#native-applications).
+
+On v0.1.0, `fft.cpu_for(std.os.host_arch())` assumes v3 for x86-64. On main it conservatively returns Portable there unless Blood confirms v4 support. On a guaranteed v3 build, use `fft.cpu_for(std.os.host_arch(), true)` on main. [Build and selection examples](docs/portability.md) include a separate scalar WebAssembly fallback.
 
 The default now uses a portable tiling threshold on every OS. On the [tested Intel Linux system](docs/planning.md#sensitivity-to-worker-limits), both default row constructors slowed down for 262,144 and 524,288 f64 samples. Passing `.Avx2` restores the tiled opening at those lengths. Use a planner to pass a profile for grids and batches.
 
@@ -123,7 +125,7 @@ The default now uses a portable tiling threshold on every OS. On the [tested Int
 
 `p.choice()` reports the row kernel, preferred tiling and grid block, and worker budget. `p.select(0)` resets to Instant. The planner considers up to 64 row workspaces, bounded by the requested workers and row count. Large binary rows can instead issue four quarter tasks with an untiled opening. If a smaller budget would be exceeded by the available pool, the plan executes serially. Grid blocks can shrink at stride boundaries. If the tile would exceed 64 KiB the plan processes one line at a time.
 
-**Instant may choose one worker at any size.** `.Portable` always does. `.Avx2` and `.Avx512` do so for all rows and grids. On those two profiles only Rader batches with at least 256 KiB of estimated convolution work can use more. `.Neon` uses the same batch rule and also considers parallel execution from 256 KiB of real input. Instant uses at most four workers. For large grids and batches, compare `ParallelPlan.new` or `ParallelPlan.batch` with `search_parallel` using the same provider and width as the processing loop.
+**Instant may choose one worker at any size.** `.Portable` always does. On v0.1.0, `.Avx2` and `.Avx512` only split Rader batches with at least 256 KiB of estimated convolution work. On main, they also split grids of at least 1 MiB with at least eight rows, eight samples per row and a budget of four or more. `.Neon` uses the same batch rule and also considers parallel execution from 256 KiB of real input. Instant uses at most four workers. On main WebAssembly plans always use one. Compare `ParallelPlan.new`, `ParallelPlan.batch` or `search_parallel` with the actual pool width and memory budget.
 
 ### Optional offline search and files
 

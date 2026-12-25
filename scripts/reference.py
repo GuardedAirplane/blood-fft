@@ -10,7 +10,7 @@ import numpy as np
 
 from direct import cases as transform_cases
 
-from consumer import ROOT, build, consumer
+from consumer import ROOT, build, consumer, wasm_pair
 
 
 def cases():
@@ -81,21 +81,26 @@ def native(path):
     compare("native", run)
 
 
-def wasm(path, engine):
-    requests, results = path.parent / "inputs", path.parent / "outputs"
+def wasm(simd, scalar, engine):
+    requests, results = simd.parent / "inputs", simd.parent / "outputs"
     with requests.open("wb") as stream:
         for shape, bits, direction, source, expected in cases():
             dest = buffer(bits, expected)
             stream.write(struct.pack("<5I", len(shape), bits, direction == "inverse", source.nbytes, dest.nbytes))
             stream.write(np.array(shape, dtype="<u8").tobytes())
             stream.write(source.tobytes())
-    subprocess.run([engine, ROOT / "scripts/reference.mjs", path, requests, results], check=True)
-    with results.open("rb") as stream:
-        def run(shape, bits, direction, source, dest):
-            assert stream.readinto(dest) == dest.nbytes
+    for mode in ("auto", "scalar"):
+        selected = subprocess.check_output(
+            [engine, ROOT / "scripts/reference.mjs", simd, scalar, requests, results, mode],
+            text=True).strip()
+        with results.open("rb") as stream:
+            def run(shape, bits, direction, source, dest):
+                assert stream.readinto(dest) == dest.nbytes
 
-        compare(engine, run)
-        assert stream.read(1) == b""
+            compare(f"{engine} {selected}", run)
+            assert stream.read(1) == b""
+        if selected == "scalar":
+            break
 
 
 if __name__ == "__main__":
@@ -107,6 +112,6 @@ if __name__ == "__main__":
         consumer(folder, ROOT / "scripts/probe.blood.in")
         native(build(folder))
         if args.wasm:
-            binary = build(folder, wasm=True)
+            simd, scalar = wasm_pair(folder)
             for engine in args.wasm:
-                wasm(binary, engine)
+                wasm(simd, scalar, engine)

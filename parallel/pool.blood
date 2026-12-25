@@ -1,0 +1,5 @@
+namespace fft.parallel
+
+/// Wire both precisions to one pool, or use OnTasks with an existing provider.
+pub bundle OnTasks = { Tasks, fft.parallel.single.Tasks }
+pub bundle Pool = { std.tasks.PoolTasks, OnTasks }

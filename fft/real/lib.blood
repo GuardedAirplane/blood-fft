@@ -4,7 +4,7 @@
 /// opening pass puts the points in digit-reversed order. Radix-4 passes then
 /// work in place, four butterflies at a time, on blocks of four real and
 /// four imaginary parts. A final step separates the bins of the real signal.
-namespace rfft
+namespace fft.real
 
 @derive(Copy)
 pub struct Complex { pub re: f64, pub im: f64 }
@@ -12,7 +12,7 @@ pub struct Complex { pub re: f64, pub im: f64 }
 @derive(Copy, Show)
 pub enum Error { UnsupportedLength, WrongBufferLength, NonRealEndpoint }
 
-priv struct Packed {
+pub struct Packed {
     priv size: u64
     /// The first quarter of the unit circle in four-lane blocks.
     priv turns: Vec<Quad>
@@ -26,7 +26,7 @@ priv struct Packed {
 /// Four complex values, one in each lane.
 @derive(Copy)
 @align(64)
-priv struct Quad { re: simd<f64, 4>, im: simd<f64, 4> }
+pub struct Quad { priv re: simd<f64, 4>, priv im: simd<f64, 4> }
 
 /// The twiddles of the last three inputs of a radix-4 butterfly.
 priv struct Factors { b: Quad, c: Quad, d: Quad }
@@ -867,25 +867,27 @@ priv fn inverse_registers(bins: [Complex], mut x: [f64], turns: [Quad], factors:
     t.store_exchanged(mut x, 24)
 }
 
+/// Run one of the four disjoint quarters supplied by Dispatch.
+pub fn Packed.quarter(p: Packed, mut part: [Quad]) requires p.size == 16 * part.len() {
+    passes(mut part, p.twiddles, first_radix(p.size) / 4)
+}
+
 /// At large sizes the four quarters are independent up to the final join.
-/// The caller supplies the Tasks service. No worker writes into another slice.
-priv fn parallel_transform(x: [f64], p: Packed, mut work: [Quad]) needs { std.tasks.Tasks }
+/// Dispatch assigns disjoint slices to workers and joins them before returning.
+priv fn parallel_transform(x: [f64], p: Packed, mut work: [Quad]) needs { Dispatch }
     requires work.len() >= 512 && work.len() % 4 == 0 {
     open(x, p.order, mut work)
-    let first = first_radix(4 * work.len()) / 4
     let quarter = work.len() / 4
-    std.tasks.par_for_chunks_mut<Quad>(mut work, quarter, |_index: u64, mut part: [Quad]| -> () {
-        passes(mut part, p.twiddles, first)
-    })
+    Dispatch.quarters(p, mut work)
     combine(mut work, p.twiddles[p.twiddles.len() - quarter..])
 }
 
-priv fn parallel_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Complex]) needs { std.tasks.Tasks } {
+priv fn parallel_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Complex]) needs { Dispatch } {
     parallel_transform(input, p, mut work)
     separate(work, p.turns, mut bins)
 }
 
-priv fn parallel_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) needs { std.tasks.Tasks } {
+priv fn parallel_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) needs { Dispatch } {
     merge(bins, p.turns, mut output)
     parallel_transform(output, p, mut work)
     unpack(work, mut output)

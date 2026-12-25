@@ -1,0 +1,32 @@
+namespace fft.real
+
+test "reject empty, zero, overflowed grids and zero workers before allocating" {
+    let shapes: Vec<Vec<u64>> = [[], [7, 0, 2], [1u64 << 30, 2], [2, 1u64 << 63]]
+    for shape in shapes {
+        let rejected = try { let _ = NdPlan.new(shape)?; false } catch {
+            Error.UnsupportedLength => true
+            _ => ?
+        }
+        assert rejected
+    }
+    let rejected = try { let _ = ParallelPlan.new([4096, 4096], 0)?; false } catch {
+        Error.UnsupportedLength => true
+        _ => ?
+    }
+    assert rejected
+}
+
+test "a real two-dimensional impulse has the expected joint phase" {
+    let plan = NdPlan.new([5, 7])?
+    let x = Vec.filled(35, 0.0f64)
+    x[2 * 7 + 3] = 1.0
+    let z = Vec.filled(plan.bins(), Complex { re: 0.0, im: 0.0 })
+    plan.forward(x, mut z)?
+    for a in 0..5u64 {
+        for b in 0..4u64 {
+            let phase = -2.0 * std.f64.PI * ((2 * a).to_f64() / 5.0 + (3 * b).to_f64() / 7.0)
+            assert (z[4 * a + b].re - phase.cos()).abs() < 1e-12
+            assert (z[4 * a + b].im - phase.sin()).abs() < 1e-12
+        }
+    }
+}

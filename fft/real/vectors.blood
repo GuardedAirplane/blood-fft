@@ -1,6 +1,6 @@
 /// A double-precision packet occupies two four-lane vectors. Keep the
 /// halves independent for arithmetic with real coefficients.
-namespace rfft
+namespace fft.real
 
 @inline(always)
 fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {

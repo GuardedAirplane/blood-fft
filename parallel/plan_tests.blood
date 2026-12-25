@@ -1,0 +1,20 @@
+namespace fft.parallel
+
+test "task workers agree with serial transforms" {
+    provide { fft.parallel.Pool } {
+        let sizes: Vec<u64> = [63, 16384, 65536, 131072, 262144, 524288]
+        for n in sizes {
+            let plan = fft.real.Plan.new(n)?
+            let x = Vec.filled(n, 0.0f64)
+            for j in 0..n { x[j] = (j % 251).to_f64() / 256.0 }
+            let z = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+            let expected = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+            let out = Vec.filled(n, 0.0f64)
+            plan.forward(x, mut expected)?
+            plan.forward_parallel(x, mut z)?
+            for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
+            plan.inverse_parallel(z, mut out)?
+            for j in 0..n { assert (x[j] - out[j]).abs() < 1e-11 }
+        }
+    }
+}

@@ -1,0 +1,13 @@
+namespace fft.wide
+
+test "binary128 supports subnormals and 113 significant bits" {
+    provide { Mpfr } {
+        let x = [1u64, 0x3fff000000000000, 1, 0, 0, 0xbfff000000000000, 0, 0]
+        in_place(mut x)?
+        assert x[0] == 0 && x[1] == 0x3f8f000000000000
+        assert x[2] == 1 && x[3] == 0
+        assert x[4] == 0 && x[5] == 0x4000000000000000
+        let bad = try in_place(mut x, .Forward, 3)
+        assert bad is .Err(.Shape)
+    }
+}

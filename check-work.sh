@@ -19,5 +19,10 @@ case "${FFT_MEMORY_TEST:-asan}" in
     *) echo 'FFT_MEMORY_TEST must be asan or guard.' >&2; exit 1 ;;
 esac
 blood test --ubsan
-python3 scripts/examples.py
+if [[ ${FFT_WIDE_TEST:-0} == 1 ]]; then
+    (cd wide && blood check && blood lint && blood test --release && blood test --ubsan)
+    python3 scripts/examples.py --wide
+else
+    python3 scripts/examples.py
+fi
 python3 scripts/reference.py "$@"

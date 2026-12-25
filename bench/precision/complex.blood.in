@@ -1,0 +1,26 @@
+@export("trial_NAME")
+pub fn trial_NAME(cfg: [u64], x: [f64], mut y: [f64], mut info: [u64]) -> u32 {
+    let n = cfg[0]
+    let direction: fft.Direction = if cfg[1] == 1 { .Inverse } else { .Forward }
+    let count = cfg[2]
+    let before = std.perf.heap_bytes()
+    let p = fft.precision.PLAN.new(n) ?? { return 0 }
+    info[1] = std.perf.heap_bytes() - before
+    let source = Vec.filled(n, fft.precision.Complex { re: ZERO, im: ZERO })
+    for i in 0..n {
+        source[i].re = LOAD_RE
+        source[i].im = LOAD_IM
+    }
+    let buf = source.clone()
+    p.METHOD(mut buf, direction) ?? { return 0 }
+    let allocs = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for _i in 0..count {
+        for j in 0..n { buf[j] = source[j] }
+        p.METHOD(mut buf, direction) ?? { return 0 }
+    }
+    info[0] = std.perf.now_ns() - start
+    info[2] = std.perf.heap_allocs() - allocs
+    for i in 0..n { STORE }
+    1
+}

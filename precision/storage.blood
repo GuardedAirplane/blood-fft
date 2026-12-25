@@ -1,0 +1,127 @@
+/// Storage is selected independently on each side of the f32 real FFT.
+namespace fft.precision
+
+@derive(Copy, Eq, Show)
+pub enum Overflow { Saturate, NonFinite }
+
+@derive(Copy)
+pub struct Policy {
+    scale: f32 = 1.0
+    overflow: Overflow = .NonFinite
+}
+
+/// Round to nearest with ties to even. expand writes one sample per
+/// input element. Plans supply an equally long destination.
+pub trait Storage {
+    fn decode(x: Self) -> f32;
+    fn encode(x: f32, overflow: Overflow) -> Self;
+    fn expand(input: [Self], mut samples: [f32], scale: f32) {
+        for i in 0..input.len() { samples[i] = Storage.decode(input[i]) * scale }
+    }
+}
+
+impl Storage for f32 {
+    fn decode(x: Self) -> f32 { x }
+    fn encode(x: f32, _overflow: Overflow) -> Self { x }
+}
+
+impl Storage for f16 {
+    fn decode(x: Self) -> f32 { x.to_f32() }
+    fn expand(input: [Self], mut samples: [f32], scale: f32) {
+        let factor = std.simd.f32x8.splat(scale)
+        for j in 0..input.len()/8 {
+            let xs = std.simd.f16x8.load_slice(input, 8*j).to_f32()
+            std.simd.f32x8.mul(xs, factor).store_slice(mut samples, 8*j)
+        }
+        for i in (input.len()/8)*8..input.len() { samples[i] = input[i].to_f32() * scale }
+    }
+    fn encode(x: f32, overflow: Overflow) -> Self {
+        if overflow is .Saturate && x.abs() > 65504.0 {
+            return 65504.0f32.copysign(x).to_f16()
+        }
+        x.to_f16()
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct BFloat16 { bits: u16 }
+
+impl Storage for BFloat16 {
+    fn decode(x: Self) -> f32 { std.f32.from_bits(x.bits.to_u32() << 16) }
+    fn encode(x: f32, overflow: Overflow) -> Self {
+        let raw = x.to_bits()
+        let upper = raw >> 16
+        // Preserve sign and high payload, quiet even a NaN confined to the discarded bits.
+        if x.is_nan() { return BFloat16 { bits: (upper | 64).to_u16() } }
+        let rounded = (raw + 32767 + (upper & 1)) >> 16
+        if overflow is .Saturate && (rounded & 32767) == 32640 {
+            return BFloat16 { bits: (rounded - 1).to_u16() }
+        }
+        BFloat16 { bits: rounded.to_u16() }
+    }
+}
+
+@derive(Copy)
+pub struct Complex<T: Copy> { re: T, im: T }
+
+@derive(Copy, Eq, Show)
+pub enum Error { Length, Endpoint, Scale, NonFinite }
+
+pub struct Plan {
+    priv core: fft.real.single.Plan
+    priv samples: Vec<f32>
+    priv spectrum: Vec<fft.real.single.Complex>
+}
+
+pub fn Plan.new(n: u64, cpu: fft.Cpu = .Portable) -> Plan fails { Error } {
+    let core = fft.real.single.Plan.new(n, cpu) ?? { fail .Length }
+    Plan {
+        samples: Vec.filled(n, 0.0f32)
+        spectrum: Vec.filled(core.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        core: move core
+    }
+}
+
+pub fn Plan.len(p: Plan) -> u64 { p.samples.len() }
+pub fn Plan.bins(p: Plan) -> u64 { p.spectrum.len() }
+
+priv fn Plan.validate(p: Plan, samples: u64, bins: u64, policy: Policy) fails { Error } {
+    if samples != p.len() || bins != p.bins() { fail .Length }
+    if !policy.scale.is_finite() || policy.scale <= 0.0 { fail .Scale }
+}
+
+/// Scale at ingress to leave headroom for the transform. Check the result
+/// before narrowing so computational overflow can never look like clipping.
+pub fn Plan.forward<T: Storage + Copy, U: Storage + Copy>(
+    mut p: Plan, input: [T], mut bins: [Complex<U>], policy: Policy = .{}
+) fails { Error } {
+    p.validate(input.len(), bins.len(), policy)?
+    Storage.expand(input, mut p.samples, policy.scale)
+    p.core.forward(p.samples, mut p.spectrum) ?? { fail .Length }
+    for z in p.spectrum {
+        if !z.re.is_finite() || !z.im.is_finite() { fail .NonFinite }
+    }
+    for i in 0..bins.len() {
+        let z = p.spectrum[i]
+        bins[i] = Complex { re: Storage.encode(z.re, policy.overflow), im: Storage.encode(z.im, policy.overflow) }
+    }
+}
+
+pub fn Plan.inverse<T: Storage + Copy, U: Storage + Copy>(
+    mut p: Plan, bins: [Complex<T>], mut output: [U], policy: Policy = .{}
+) fails { Error } {
+    p.validate(output.len(), bins.len(), policy)?
+    // Check before scaling. A tiny nonzero imaginary part could round to zero.
+    if Storage.decode(bins[0].im) != 0.0 || (p.len() % 2 == 0 && Storage.decode(bins[p.len()/2].im) != 0.0) {
+        fail .Endpoint
+    }
+    for i in 0..bins.len() {
+        p.spectrum[i] = fft.real.single.Complex {
+            re: Storage.decode(bins[i].re) * policy.scale
+            im: Storage.decode(bins[i].im) * policy.scale
+        }
+    }
+    p.core.inverse(p.spectrum, mut p.samples) ?? { fail .Endpoint }
+    for x in p.samples { if !x.is_finite() { fail .NonFinite } }
+    for i in 0..output.len() { output[i] = Storage.encode(p.samples[i], policy.overflow) }
+}

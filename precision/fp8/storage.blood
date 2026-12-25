@@ -1,0 +1,56 @@
+/// Experimental signed E4M3FN and E5M2 storage. Round directly from f32
+/// to avoid a second rounding through binary16.
+namespace fft.precision.fp8
+
+@derive(Copy, Eq, Show)
+pub struct E4M3FN { bits: u8 }
+
+@derive(Copy, Eq, Show)
+pub struct E5M2 { bits: u8 }
+
+priv fn unpack(bits: u8, m: u32, bias: u32, unit: f32, last: u32) -> f32
+    requires m >= 2 && m <= 3 && bias <= 15 {
+    let mag = (bits & 127).to_u32()
+    let sign = (bits.to_u32() & 128) << 24
+    if mag > last {
+        let special = if mag == 124 { 0x7f800000u32 } else { 0x7fc00000u32 }
+        return std.f32.from_bits(sign | special)
+    }
+    if mag < (1u32 << m) {
+        return std.f32.from_bits(sign | (mag.to_f32() * unit).to_bits())
+    }
+    std.f32.from_bits(sign | (((127 - bias) << 23) + (mag << (23 - m))))
+}
+
+priv fn pack(x: f32, overflow: fft.precision.Overflow, m: u32, bias: u32, unit: f32, last: u32) -> u8
+    requires m >= 2 && m <= 3 && bias <= 15 && last <= 126 {
+    let sign = ((x.to_bits() >> 24) & 128).to_u8()
+    if x.is_nan() { return sign | 127 }
+    let mag = x.abs()
+    if mag >= 65536.0 { return sign | (if overflow is .Saturate { last } else { last + 1 }).to_u8() }
+    let raw = mag.to_bits()
+    let offset = (127 - bias) << 23
+    if raw < offset + (1u32 << 23) {
+        return sign | (mag / unit).round_ties_even().to_u8()
+    }
+    let shift = 23 - m
+    let retained = raw - offset
+    let even = (retained >> shift) & 1
+    let rounded = (retained + ((1u32 << (shift - 1)) - 1) + even) >> shift
+    let limit = if overflow is .Saturate { last } else { last + 1 }
+    sign | (if rounded > limit { limit } else { rounded }).to_u8()
+}
+
+impl fft.precision.Storage for E4M3FN {
+    fn decode(x: Self) -> f32 { unpack(x.bits, 3, 7, 0.001953125, 126) }
+    fn encode(x: f32, overflow: fft.precision.Overflow) -> Self {
+        E4M3FN { bits: pack(x, overflow, 3, 7, 0.001953125, 126) }
+    }
+}
+
+impl fft.precision.Storage for E5M2 {
+    fn decode(x: Self) -> f32 { unpack(x.bits, 2, 15, 0.0000152587890625, 123) }
+    fn encode(x: f32, overflow: fft.precision.Overflow) -> Self {
+        E5M2 { bits: pack(x, overflow, 2, 15, 0.0000152587890625, 123) }
+    }
+}

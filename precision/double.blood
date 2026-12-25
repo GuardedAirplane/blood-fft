@@ -1,0 +1,112 @@
+/// A normalized sum of two binary64 numbers. Finite data only. The exponent
+/// range and the minimum subnormal are still those of binary64.
+namespace fft.precision
+
+@derive(Copy)
+pub struct Double { hi: f64, lo: f64 = 0.0 }
+
+@inline
+priv fn two_sum(a: f64, b: f64) -> Double {
+    let s = a + b
+    let v = s - a
+    Double { hi: s, lo: (a - (s - v)) + (b - v) }
+}
+
+@inline
+priv fn add(a: Double, b: Double) -> Double {
+    let s = two_sum(a.hi, b.hi)
+    let t = two_sum(a.lo, b.lo)
+    // With normalized inputs the high sum dominates the correction
+    // (or cancels exactly). Renormalize the low sum separately.
+    let correction = s.lo + t.hi
+    let high = s.hi + correction
+    let tail = (correction - (high - s.hi)) + t.lo
+    two_sum(high, tail)
+}
+
+@inline
+priv fn negate(x: Double) -> Double { Double { hi: -x.hi, lo: -x.lo } }
+
+@inline
+priv fn product(a: Double, b: Double) -> Double {
+    let h = a.hi * b.hi
+    let e = a.hi.fma(b.hi, -h)
+    let tail = e + (a.hi * b.lo + a.lo * b.hi)
+    let hi = h + tail
+    Double { hi, lo: tail - (hi - h) }
+}
+
+priv fn divide(x: Double, d: f64) -> Double {
+    let q = x.hi / d
+    two_sum(q, ((-q).fma(d, x.hi) + x.lo) / d)
+}
+
+priv fn rotate(a: Complex<Double>, b: Complex<Double>) -> Complex<Double> {
+    Complex {
+        re: add(product(a.re, b.re), negate(product(a.im, b.im)))
+        im: add(product(a.re, b.im), product(a.im, b.re))
+    }
+}
+
+/// Only one new transcendental evaluation per stage. For width >= 8
+/// |x| <= pi/4 and the omitted cosine term is smaller than 2^-120.
+priv fn step_root(width: u64) -> Complex<Double> {
+    if width == 4 { return Complex { re: Double { hi: 0.0 }, im: Double { hi: -1.0 } } }
+    let x = divide(Double { hi: -2.0 * std.f64.PI, lo: -2.4492935982947064e-16 }, width.to_f64())
+    let t = negate(product(x, x))
+    let c = Double { hi: 1.0 }
+    let s = x
+    let cos = c
+    let sin = s
+    for j in 1..17u64 {
+        let i = (2 * j).to_f64()
+        c = divide(product(c, t), (i - 1.0) * i)
+        s = divide(product(s, t), i * (i + 1.0))
+        cos = add(cos, c)
+        sin = add(sin, s)
+    }
+    Complex { re: cos, im: sin }
+}
+
+pub struct DoublePlan { priv roots: Vec<Complex<Double>> }
+
+pub fn DoublePlan.len(p: DoublePlan) -> u64 { p.roots.len() * 2 }
+
+pub fn DoublePlan.new(n: u64) -> DoublePlan fails { Error } {
+    check_radix(n)?
+    let roots = Vec.filled(n / 2, Complex { re: Double { hi: 1.0 }, im: Double { hi: 0.0 } })
+    let width = 4u64
+    while width <= n {
+        let step = n / width
+        let w = step_root(width)
+        // Every even index of this stage already exists. No root is
+        // downstream of more than log2(n) rounded complex products.
+        for j in 0..width/4 {
+            let i = 2 * j * step
+            roots[i + step] = rotate(roots[i], w)
+        }
+        width *= 2
+    }
+    DoublePlan { roots: move roots }
+}
+
+priv fn finite(x: Double) -> bool { x.hi.is_finite() && x.lo.is_finite() }
+
+pub fn DoublePlan.in_place(p: DoublePlan, mut data: [Complex<Double>], direction: fft.Direction = .Forward)
+    fails { Error } {
+    if data.len() != p.len() { fail .Length }
+    radix(mut data, p.roots) { a, b, w =>
+        let twiddle = if direction is .Inverse { Complex { re: w.re, im: negate(w.im) } } else { w }
+        let z = if w.im.hi == 0.0 { b } else { rotate(b, twiddle) }
+        (Complex { re: add(a.re, z.re), im: add(a.im, z.im) },
+         Complex { re: add(a.re, negate(z.re)), im: add(a.im, negate(z.im)) })
+    }
+    let scale = Double { hi: 1.0 / data.len().to_f64() }
+    for v in mut data {
+        if direction is .Inverse {
+            v.re = product(v.re, scale)
+            v.im = product(v.im, scale)
+        }
+        if !finite(v.re) || !finite(v.im) { fail .NonFinite }
+    }
+}

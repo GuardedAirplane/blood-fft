@@ -4,10 +4,13 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+permissions:
+  contents: read
+
 jobs:
   verify:
-    runs-on: docker
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     container:
       image: node:26.15.1-trixie
     steps:
@@ -19,8 +22,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends zstd unzip
       - name: Test native, V8 and JavaScriptCore
-        # This runner blocks the process inspection required by LeakSanitizer.
-        # Run both guard directions here and the full ASan suite on the host.
+        # Use both memory guards in the container. Run ASan on a native host.
         env:
           FFT_MEMORY_TEST: guard
         run: bash scripts/ci-linux.sh

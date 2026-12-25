@@ -19,7 +19,7 @@ def specialize(source: str) -> str:
             result.append(line)
             continue
         line = line.replace("fft.real", "fft.real.single").replace("fft.parallel", "fft.parallel.single")
-        for module in ("fft.tune", "fft.cache"):
+        for module in ("fft.tune", "fft.cache", "fft.dsp"):
             line = line.replace("namespace " + module, "namespace " + module + ".single")
         line = line.replace("f64", "f32").replace("@align(64)", "@align(32)")
         line = line.replace("64-byte boundary", "32-byte boundary").replace("32-byte vector", "16-byte vector")
@@ -39,6 +39,7 @@ def main():
     args = parser.parse_args()
     real = ROOT / "fft/real"
     sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
+    sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())

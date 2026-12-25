@@ -1,0 +1,124 @@
+namespace fft.dsp
+
+/// Independent analysis and synthesis histories share FFT workspace.
+pub struct Stft {
+    priv plan: fft.real.Plan
+    priv hop: u64
+    priv window: Vec<f64>
+    priv dual: Vec<f64>
+    priv input: Vec<f64>
+    priv overlap: Vec<f64>
+    priv time: Vec<f64>
+    priv filtered: Vec<fft.real.Complex>
+    priv filled: u64
+    priv pending: u64
+    priv draining: bool
+}
+
+/// The dual window normalizes the sum of squared weights at each hop phase.
+/// Pad the windowed frame on the right to n before the transform.
+pub fn Stft.new(window: [f64], hop: u64, n: u64) -> Stft fails { Error } {
+    if hop == 0 || hop > window.len() || window.len() > n || n > 1073741824 { fail .Shape }
+    let norm = Vec.filled(hop, 0.0f64)
+    for i in 0..window.len() { norm[i % hop] += window[i] * window[i] }
+    let dual = window.to_vec()
+    for i in 0..dual.len() {
+        let weight = norm[i % hop]
+        if weight < std.f64.MIN_POSITIVE || !weight.is_finite() { fail .Window }
+        dual[i] /= weight
+    }
+    let plan = fft.real.Plan.new(n) ?? { fail .Shape }
+    Stft {
+        hop, window: window.to_vec(), dual: move dual, time: Vec.filled(n, 0.0f64)
+        input: Vec.filled(window.len(), 0.0f64), overlap: Vec.filled(window.len(), 0.0f64)
+        filtered: Vec.filled(plan.bins(), zero()), plan: move plan
+        filled: 0, pending: 0, draining: false
+    }
+}
+
+pub fn Stft.bins(p: Stft) -> u64 { p.plan.bins() }
+pub fn Stft.fft_len(p: Stft) -> u64 { p.plan.len() }
+pub fn Stft.hop(p: Stft) -> u64 { p.hop }
+pub fn Stft.needed(p: Stft) -> u64 { p.hop - p.filled }
+pub fn Stft.delay(p: Stft) -> u64 { p.window.len() - p.hop }
+
+pub fn Stft.reset(mut p: Stft) {
+    std.slice.fill(mut p.input, 0.0)
+    std.slice.fill(mut p.overlap, 0.0)
+    p.filled = 0
+    p.pending = 0
+    p.draining = false
+}
+
+priv fn shift(mut frame: [f64], hop: u64) requires hop <= frame.len() {
+    let keep = frame.len() - hop
+    std.slice.copy_within(mut frame, 0, hop, keep)
+    std.slice.fill(mut frame[keep..], 0.0)
+}
+
+priv fn window_frame(input: [f64], window: [f64], mut time: [f64])
+    requires input.len() == window.len() && window.len() <= time.len() {
+    for i in 0..window.len() { time[i] = input[i] * window[i] }
+    std.slice.fill(mut time[window.len()..], 0.0)
+}
+
+priv fn add_frame(time: [f64], dual: [f64], mut overlap: [f64])
+    requires dual.len() == overlap.len() && dual.len() <= time.len() {
+    for i in 0..dual.len() { overlap[i] += dual[i] * time[i] }
+}
+
+priv fn Stft.analyze(mut p: Stft, mut bins: [fft.real.Complex]) fails { Error } {
+    window_frame(p.input, p.window, mut p.time)
+    p.plan.forward(p.time, mut bins) ?? { fail .Length }
+    shift(mut p.input, p.hop)
+    p.filled = 0
+    p.pending -= std.num.min(p.pending, p.hop)
+}
+
+/// Accept up to needed() samples. Only a true return writes a new spectrum.
+pub fn Stft.push(mut p: Stft, samples: [f64], mut bins: [fft.real.Complex]) -> bool fails { Error } {
+    if p.draining { fail .Draining }
+    if samples.len() > p.needed() || bins.len() != p.bins() { fail .Length }
+    if samples.is_empty() { return false }
+    let at = p.delay() + p.filled
+    let _ = std.slice.copy_from(mut p.input[at..], samples)
+    p.filled += samples.len()
+    p.pending = p.delay() + p.filled
+    if p.filled < p.hop { return false }
+    p.analyze(mut bins)?
+    true
+}
+
+/// Supply zeros until no window contains input. Call reset before pushing again.
+pub fn Stft.drain(mut p: Stft, mut bins: [fft.real.Complex]) -> bool fails { Error } {
+    if bins.len() != p.bins() { fail .Length }
+    p.draining = true
+    if p.pending == 0 { return false }
+    p.analyze(mut bins)?
+    true
+}
+
+/// Emit one hop per spectrum. Discard delay() leading samples and trim to
+/// the original count.
+pub fn Stft.synthesize(mut p: Stft, bins: [fft.real.Complex], mut output: [f64]) fails { Error } {
+    p.synthesize_filtered(bins, mut output, [])?
+}
+
+/// Multiply bins by a per-frame response before inversion. Empty means unity.
+pub fn Stft.synthesize_filtered(mut p: Stft, bins: [fft.real.Complex], mut output: [f64],
+                                response: [fft.real.Complex]) fails { Error } {
+    if output.len() != p.hop || bins.len() != p.bins() { fail .Length }
+    if response.is_empty() {
+        p.plan.inverse(bins, mut p.time) ?? { fail .Endpoint }
+    } else {
+        if response.len() != bins.len() { fail .Length }
+        let last = p.plan.len() / 2
+        if bins[0].im != 0.0 || response[0].im != 0.0 ||
+            (p.plan.len() % 2 == 0 && (bins[last].im != 0.0 || response[last].im != 0.0)) { fail .Endpoint }
+        accumulate(mut p.filtered, bins, response, true)
+        p.plan.inverse(p.filtered, mut p.time) ?? { fail .Endpoint }
+    }
+    add_frame(p.time, p.dual, mut p.overlap)
+    let _ = std.slice.copy_from(mut output, p.overlap[..p.hop])
+    shift(mut p.overlap, p.hop)
+}

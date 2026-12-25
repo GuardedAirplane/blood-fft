@@ -10,7 +10,7 @@ import tempfile
 from consumer import ROOT
 
 URL = "https://github.com/GuardedAirplane/blood-fft.git"
-TAG = "v0.2.0"
+TAG = "v0.3.0"
 
 
 def snapshot(repo, env):
@@ -19,7 +19,7 @@ def snapshot(repo, env):
 
     repo.mkdir()
     shutil.copy(ROOT / "workspace.blood", repo)
-    for member in ("fft", "parallel", "tune", "cache", "precision", "wide"):
+    for member in ("fft", "parallel", "tune", "cache", "precision", "wide", "dsp", "gpu"):
         shutil.copytree(ROOT / member, repo / member, ignore=shutil.ignore_patterns(".blood", "deps"))
     git("init", "-q", "-b", "main")
     git("add", ".")
@@ -32,7 +32,7 @@ def snapshot(repo, env):
     return repo.as_uri(), commit
 
 
-def run(folder, remote=False, rev=None, wide=False):
+def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
     env = dict(os.environ, BLOOD_PKG_CACHE=str(folder / "cache"), GIT_TERMINAL_PROMPT="0")
     url = URL
     expected = rev
@@ -40,14 +40,16 @@ def run(folder, remote=False, rev=None, wide=False):
         # The parallel package resolves fft through its sibling workspace.
         env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         url, expected = snapshot(folder / "blood-fft", env)
-    guides = ["README.md", "docs/real-plans.md", "docs/transforms.md", "docs/precision.md"]
+    guides = ["README.md", "docs/real-plans.md", "docs/transforms.md", "docs/precision.md",
+              "docs/streaming.md", "docs/gpu.md"]
     readme = "\n".join((ROOT / path).read_text() for path in guides)
     blocks = re.findall(r"```blood\n(.*?)\n```", readme, re.S)
-    grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None}
+    grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None,
+              "dsp": None, "gpu": None}
     groups = {}
     for block in blocks:
         extras = tuple(name for name in grants if f"fft.{name}." in block)
-        if "wide" in extras and not wide:
+        if ("wide" in extras and not wide) or ("gpu" in extras and not gpu and device is None):
             continue
         groups.setdefault(extras, []).append(block)
     for extras, tests in groups.items():
@@ -57,13 +59,15 @@ def run(folder, remote=False, rev=None, wide=False):
         (app / "package.blood").write_text(
             f'Package {{ name: "probe", version: "0.1.0", caps: [{caps}] }}\n'
         )
+        if "gpu" in extras and device is not None:
+            tests.append((ROOT / "scripts/device.blood.in").read_text().replace("DEVICE", str(device)))
         (app / "lib.blood").write_text("namespace probe\n\n" + "\n\n".join(tests) + "\n")
         packages = [] if "wide" in extras else [["--path", "fft", "--name", "fft"]]
         for name in extras:
             flags = ["--path", name, "--name", f"fft.{name}"]
             if grants[name]:
                 flags += ["--caps", grants[name]]
-            if name == "wide":
+            if name in ("wide", "gpu"):
                 flags.append("--allow-ffi")
             packages.append(flags)
         for flags in packages:
@@ -76,6 +80,8 @@ def run(folder, remote=False, rev=None, wide=False):
             subprocess.run(args, cwd=app, env=env, check=True)
         subprocess.run(["blood", "check"], cwd=app, env=env, check=True)
         subprocess.run(["blood", "test", "--release", "--frozen"], cwd=app, env=env, check=True)
+        if "gpu" in extras:
+            subprocess.run(["blood", "test", "--ubsan", "--frozen"], cwd=app, env=env, check=True)
         commits = re.findall(r'commit: "(.*?)"', (app / "package.lock").read_text())
         if len(commits) != len(packages) or len(set(commits)) != 1 or (expected and commits[0] != expected):
             raise ValueError(f"Unexpected lockfile revisions for {app.name}")
@@ -88,6 +94,8 @@ if __name__ == "__main__":
     cli.add_argument("--remote", action="store_true", help="Use the remote release tag instead of a local snapshot")
     cli.add_argument("--rev", help="Check a remote commit before tagging")
     cli.add_argument("--wide", action="store_true", help="Also test the MPFR Git dependency (system headers and libraries)")
+    cli.add_argument("--gpu", action="store_true", help="Also test the OpenCL dependency (headers and loader)")
+    cli.add_argument("--device", type=int, help="Also require and validate this OpenCL GPU ordinal")
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(prefix="fft-examples-") as tmp:
-        run(Path(tmp).resolve(), args.remote, args.rev, args.wide)
+        run(Path(tmp).resolve(), args.remote, args.rev, args.wide, args.gpu, args.device)

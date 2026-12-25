@@ -1,4 +1,4 @@
 Workspace {
-    members: ["fft", "parallel", "tune", "cache", "precision"]
+    members: ["fft", "parallel", "tune", "cache", "precision", "dsp", "gpu"]
     toolchain: "0.0.22"
 }

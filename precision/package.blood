@@ -1,6 +1,6 @@
 Package {
     name: "fft.precision"
-    version: "0.2.0"
+    version: "0.3.0"
     deps: [Dep { name: "fft" }]
     caps: []
 }

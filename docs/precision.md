@@ -1,11 +1,10 @@
 # Choosing precision
 
-The stable v0.1.0 tag predates these packages. Use the same full Git commit for every FFT dependency in a Blood 0.0.22 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
+Use the same release tag for every FFT dependency in a Blood 0.0.22 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
 
 ```sh
-rev=$(git ls-remote https://github.com/GuardedAirplane/blood-fft.git refs/heads/main | cut -f1)
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --rev "$rev" --path fft --name fft
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --rev "$rev" --path precision --name fft.precision
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.2.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.2.0 --path precision --name fft.precision
 ```
 
 | Use case | Plan or call | Arithmetic | Supported lengths |
@@ -92,10 +91,10 @@ For both `DoublePlan` and `HalfPlan`, a non-finite result returns `Error.NonFini
 
 ## Software binary128 and wider
 
-This separate package requires explicit FFI permission and thread-local [MPFR](https://www.mpfr.org/mpfr-current/mpfr.html) 4.2 or newer plus GMP. With headers and libraries on the compiler's default paths, use the same revision as above.
+This separate package requires explicit FFI permission and thread-local [MPFR](https://www.mpfr.org/mpfr-current/mpfr.html) 4.2 or newer plus GMP. With headers and libraries on the compiler's default paths, use the same tag as above.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --rev "$rev" --path wide --name fft.wide --allow-ffi
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.2.0 --path wide --name fft.wide --allow-ffi
 ```
 
 ```blood

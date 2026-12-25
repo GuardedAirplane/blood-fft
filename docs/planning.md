@@ -1,6 +1,6 @@
 # Planning in fft 0.1.0
 
-This page describes the tagged release. See [current CPU and WebAssembly planning](portability.md) for changes on main, including parallel grids on wide x86 profiles.
+This page describes v0.1.0. See [current CPU and WebAssembly planning](portability.md) for changes in v0.2.0, including parallel grids on wide x86 profiles.
 
 Start with Instant. Keep the resulting plan as long as the shape stays fixed. Search is most useful when setup can run offline and many blocks will follow. If the same stream runs again in another process, a compatible choice file can avoid another search. It cannot eliminate table construction.
 
@@ -12,7 +12,7 @@ For a smooth multiple of eight the packet engine competes with the general engin
 
 Grid candidates gather one, four or eight neighboring strided lines, stopping at each stride boundary. Large or padded axes fall back to one line if the tile would exceed 64 KiB. The requested block is a preference. Distinct candidates can execute the same code when a tile does not fit. Worker options include serial execution and bounded groups of independent rows. Quarter tasks split one large binary row across the available pool. Early trials showed that expensive prime batches warrant parallel work even when the input fits in cache. They also showed that four-way splitting of large rows can slow execution on Intel.
 
-The short search visits at most four candidates in deterministic order. It can miss intermediate worker counts and some combinations of tiling and worker count. Exhaustive covers the planner's complete finite list, including intermediate worker counts and permitted combinations of row algorithm and tile. Both measure a preserved-input forward and normalized inverse on generated data. The search uses medians, keeping the incumbent unless a challenger improves by more than about 3%. The setup, bounds and capability requirements are in the [API guide](../README.md#adaptive-planning).
+The short search visits at most four candidates in deterministic order. It can miss intermediate worker counts and some combinations of tiling and worker count. Exhaustive covers the planner's complete finite list, including intermediate worker counts and permitted combinations of row algorithm and tile. Both measure a preserved-input forward and normalized inverse on generated data. The search uses medians, keeping the incumbent unless a challenger improves by more than about 3%. The setup, bounds and capability requirements are in the [API guide](real-plans.md#adaptive-planning).
 
 ## Measurement scope
 

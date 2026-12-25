@@ -1,4 +1,4 @@
-"""Exercise README examples with serial and parallel Git installs."""
+"""Exercise the README and guides with isolated Git installs."""
 import argparse
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ import tempfile
 from consumer import ROOT
 
 URL = "https://github.com/GuardedAirplane/blood-fft.git"
+TAG = "v0.2.0"
 
 
 def snapshot(repo, env):
@@ -26,6 +27,7 @@ def snapshot(repo, env):
         "commit", "-qm", "Create an isolated dependency fixture for the README tests",
         "-m", "Expose the working packages to the consumer through the Git resolver. "
               "The temporary repository has no remote and is discarded after the tests.")
+    git("tag", TAG)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
     return repo.as_uri(), commit
 
@@ -33,14 +35,13 @@ def snapshot(repo, env):
 def run(folder, remote=False, rev=None, wide=False):
     env = dict(os.environ, BLOOD_PKG_CACHE=str(folder / "cache"), GIT_TERMINAL_PROMPT="0")
     url = URL
+    expected = rev
     if not remote and not rev:
         # The parallel package resolves fft through its sibling workspace.
         env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-        url, rev = snapshot(folder / "blood-fft", env)
-    readme = (ROOT / "README.md").read_text()
-    if not remote or rev:
-        readme += "\n" + (ROOT / "docs/transforms.md").read_text()
-        readme += "\n" + (ROOT / "docs/precision.md").read_text()
+        url, expected = snapshot(folder / "blood-fft", env)
+    guides = ["README.md", "docs/real-plans.md", "docs/transforms.md", "docs/precision.md"]
+    readme = "\n".join((ROOT / path).read_text() for path in guides)
     blocks = re.findall(r"```blood\n(.*?)\n```", readme, re.S)
     grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None}
     groups = {}
@@ -66,12 +67,9 @@ def run(folder, remote=False, rev=None, wide=False):
                 flags.append("--allow-ffi")
             packages.append(flags)
         for flags in packages:
-            args = ["blood", "pkg", "add", URL, "--tag", "v0.1.0", *flags]
-            documented = args.copy()
-            if "precision" in extras or "wide" in extras:
-                documented[4:6] = ["--rev", '"$rev"']
-            if " ".join(documented) not in readme.splitlines():
-                raise ValueError("Git install command differs from README")
+            args = ["blood", "pkg", "add", URL, "--tag", TAG, *flags]
+            if " ".join(args) not in readme.splitlines():
+                raise ValueError(f"Missing documented install for {flags[1]} at {TAG}")
             args[3] = url
             if rev:
                 args[4:6] = ["--rev", rev]
@@ -79,8 +77,9 @@ def run(folder, remote=False, rev=None, wide=False):
         subprocess.run(["blood", "check"], cwd=app, env=env, check=True)
         subprocess.run(["blood", "test", "--release", "--frozen"], cwd=app, env=env, check=True)
         commits = re.findall(r'commit: "(.*?)"', (app / "package.lock").read_text())
-        if len(commits) != len(packages) or len(set(commits)) != 1 or (rev and commits[0] != rev):
+        if len(commits) != len(packages) or len(set(commits)) != 1 or (expected and commits[0] != expected):
             raise ValueError(f"Unexpected lockfile revisions for {app.name}")
+        expected = commits[0]
         print(app.name, commits, flush=True)
 
 

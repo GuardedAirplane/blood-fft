@@ -4,7 +4,7 @@ Run from the repository root. The Blood packages do not import any benchmark cod
 
 ## Quick start
 
-Use Blood 0.0.22, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../README.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
+Use Blood 0.0.22, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
 
 ```bash
 work=$(mktemp -d)
@@ -56,7 +56,7 @@ Use separate builds for the vendor FFTW compatibility interfaces. They share API
 - [Arm Performance Libraries](https://developer.arm.com/Tools%20and%20Software/Arm%20Performance%20Libraries) 26.07 uses `--armpl "$ARMPL_DIR"` with the LP64 OpenMP library and its matching OpenMP runtime in `lib`. Follow the vendor's installation and license terms.
 - [AOCL-FFTZ](https://github.com/amd/aocl-fftz/tree/6.0.0) 6.0.0 uses `--fftz "$work/z"`. From its sources use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$work/z" -DCMAKE_BUILD_TYPE=Release -DENABLE_MULTI_THREADING=ON -DBUILD_THIRD_PARTY_WRAPPERS=ON -DENABLE_STRICT_WARNINGS=OFF -DENABLE_INSTRUCTIONS_UPTO=AVX256` then `cmake --build build --target install -j6`. We used GCC 16.2.1 on AVX2 hardware. Select the appropriate instruction ceiling on other CPUs. This wrapper uses its own planner.
 - [AOCL-FFTW](https://github.com/amd/amd-fftw/tree/6.0.0) 6.0.0 uses `--aocl "$work/aocl"`. Build both precisions as for FFTW above with `--prefix="$work/aocl" --enable-sse2 --enable-avx --enable-avx2 --enable-amd-opt --enable-dynamic-dispatcher --enable-threads --enable-shared --disable-static --disable-fortran --disable-doc CC=clang CFLAGS="-O3 -march=native"`, adding `--enable-float --enable-sse` for f32. Use the configure script from this distribution.
-- [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP/tree/v1.18.0) 1.18.0 uses `--cmsis "$work/cmsis"`. From the source tree use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$work/cmsis" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DHOST=ON -DDISABLEFLOAT16=ON -DCMAKE_C_FLAGS_RELEASE="-O3 -ffast-math -march=native"` then `cmake --build build -j6 && cmake --install build`. On AArch64 use `-mcpu=native` and `-DNEON=ON` with RIFFT scaling enabled. The wrapper expects exactly that ABI. The Arm run used the matching transform and table objects only. Both runs used static initialization for powers of two from 32 through 4,096. No embedded target is emulated.
+- [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP/tree/v1.18.0) 1.18.0 uses `--cmsis "$work/cmsis"`. From the source tree use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$work/cmsis" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DHOST=ON -DDISABLEFLOAT16=ON -DCMAKE_C_FLAGS_RELEASE="-O3 -ffast-math -march=native"` then `cmake --build build -j6 && cmake --install build`. On AArch64 use `-mcpu=native` and `-DNEON=ON` with RIFFT scaling enabled. The Apple build passed `-DCMSIS_NE10_DSP_RIFFT_SCALING` to the C compiler for both the CMSIS and Ne10 objects. The wrapper expects exactly that ABI. The Arm run used the matching transform and table objects only. Both runs used static initialization for powers of two from 32 through 4,096. No embedded target is emulated.
 
 ## Measurements
 

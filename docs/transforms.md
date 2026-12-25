@@ -1,9 +1,9 @@
 # Complex, strided and real-to-real transforms
 
-These APIs are available on the development branch. The v0.1.0 tag contains the original real-input plans. To use the new plans, choose a commit containing this guide and pin **all** FFT packages to that revision. For a fresh project set `rev` to its full Git SHA, then run
+Install the core with Blood 0.0.22 and use the same tag for every FFT package.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --rev "$rev" --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.2.0 --path fft --name fft
 blood check
 blood test --release --frozen
 ```
@@ -127,7 +127,7 @@ DCT-I requires at least two samples. At length one, unscaled DCT-II, DST-I and D
 
 ## Limits and migration from v0.1.0
 
-No changes are required for existing clients. Keep `Plan` for compact real rows, `PowerOfTwoPlan` for the smallest binary-only client and the original planner for parallelism, offline tuning or saved choices. To opt in, change `Plan.new(n)` to `RealPlan.new(n)` or `NdPlan.new(shape)` to `Planner.real(shape, axes, [], [])`. For an N-D transform include all axes in order. A single selected axis uses strict endpoint checks even when replacing a rank-one `NdPlan`. Use the new length queries and handle `fft.TransformError`. Existing cache records still belong to the original planner.
+Existing real plan constructors are unchanged. Rebuild saved choices after upgrading and [check the new x86 profile default](portability.md#native-applications). Keep `Plan` for compact real rows, `PowerOfTwoPlan` for the smallest binary-only client and the original planner for parallelism, offline tuning or saved choices. To opt in, change `Plan.new(n)` to `RealPlan.new(n)` or `NdPlan.new(shape)` to `Planner.real(shape, axes, [], [])`. For an N-D transform include all axes in order. A single selected axis uses strict endpoint checks even when replacing a rank-one `NdPlan`. Use the new length queries and handle `fft.TransformError`.
 
 | Error | Meaning |
 |---|---|

@@ -8,6 +8,8 @@ The two machines were a Core Ultra 9 275HX running Linux (Avx2, pinned to logica
 
 Prior means [2248615](https://github.com/GuardedAirplane/blood-fft/commit/22486158be96a19b5feb2389203ad05fd71350b7). Build the [suite](../bench/suite/README.md) with `--planner` at **each** revision and put the older `blood.so` in the new build as `baseline.so` to compare Instant with Instant. The ordinary `--baseline` flag builds the older direct plan instead. Use `--suite focus --evict 0 --repeats 3` at worker limits 1, 2 and 4. Serial comparisons interleave backends within a process. Parallel runs isolate backends by process. Reported ranges describe the repeat spread on shared machines.
 
+The single-worker peer table and unseen workloads use the v0.2.0 release build. The other experiments used [2554af6](https://github.com/GuardedAirplane/blood-fft/commit/2554af6a7a253f98c88187133a46e90009d85a21). The release updated the package versions and the saved-choice version marker. Transform kernels and scheduling stayed the same.
+
 A native pair is a warm real forward transform and normalized inverse, with plans and buffers reused. Both precisions are included. The panel additionally checks forward, inverse with a separate input and round trip, input preservation and finite results. Worst peak-relative or relative L2 error across current native Blood entries was below 7.08e−7 for f32 and 3.13e−15 for f64. Limits were 2e−5 and 2e−12.
 
 ## Generic x86
@@ -51,35 +53,43 @@ Both package medians fell in this run. In an earlier development run the f32 med
 
 ## Native peers
 
-Each cell is the median of case ratios, with the number of matched cases in parentheses. Within each case take the median of three paired Blood / peer warm times. Smaller than one favors Blood. Missing entries indicate an unavailable or inapplicable comparison. The sets differ by library. See the [build and layout details](../bench/suite/README.md#adding-comparators).
+For each shape and precision, take the median of three paired Blood / peer warm time ratios. The table shows the median across shapes with one worker. Below one favors Blood. The same shapes were measured in f32 and f64 for each library. Shape sets differ across libraries. A dash means no measurement. See the [build and layout details](../bench/suite/README.md#adding-comparators).
 
-| Library | Intel, one worker | Apple, one worker |
-|---|---:|---:|
-| RealFFT 3.5.1 / RustFFT 6.4.1 | 0.750 (54) | 0.579 (54) |
-| PFFFT 1.3.2 | 1.128 (38) | 1.090 (38) |
-| FFTW 3.3.11 ESTIMATE | 0.612 (64) | — |
-| FFTW 3.3.11 MEASURE | 0.915 (14) | — |
-| oneMKL 2026.0 | 1.074 (64) | — |
-| AOCL-FFTZ 6.0.0 | 0.957 (64) | — |
-| CMSIS-DSP 1.18.0 | — | 0.770 (14) |
-| Accelerate vDSP | — | 0.763 (34) |
+| Library | Shapes | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
+|---|---:|---:|---:|---:|---:|
+| RealFFT 3.5.1 / RustFFT 6.4.1 | 27 | 0.819 | 0.700 | 0.503 | 0.601 |
+| PFFFT 1.3.2 | 19 | 1.174 | 1.043 | 1.148 | 1.063 |
+| FFTW 3.3.11 ESTIMATE | 32 | 0.564 | 0.784 | — | — |
+| FFTW 3.3.11 MEASURE | 7 | 0.794 | 0.964 | — | — |
+| oneMKL 2026.0 | 32 | 1.175 | 0.956 | — | — |
+| AOCL-FFTZ 6.0.0 | 32 | 1.063 | 0.812 | — | — |
+| CMSIS-DSP 1.18.0 | 7 | — | — | 1.285 | 0.492 |
+| Accelerate vDSP | 17 | — | — | 0.855 | 0.549 |
 
-AOCL-FFTZ ran separately with its AVX256 ceiling on Intel. CMSIS used NEON with inverse scaling in f32 and its f64 path. At 1,024 points in f32, CMSIS took 0.73 µs on Apple versus 0.96 µs for Blood. Intel oneMKL led by a wide margin on threaded work. The four-worker median Blood / oneMKL was 2.94 across 22 cases, versus 0.82 for Blood / FFTW ESTIMATE. No AMD processor, Arm server or embedded device was measured. Arm Performance Libraries was unavailable for a new run. The [earlier ArmPL study](comparisons.md) includes accuracy exclusions.
+As a noise check, compute the median across shapes separately in each process. For f32 against RealFFT the three process medians ranged from 0.831 to 0.837 on Intel and 0.498 to 0.508 on Apple. The f64 ranges were 0.692–0.710 and 0.596–0.604. Changing the order of the two medians can put the table value outside the process range.
+
+CMSIS-DSP was faster on all seven f32 shapes and Blood on all seven f64 shapes. CMSIS used NEON with inverse scaling in f32 and its f64 path. At 1,024 points in f32, CMSIS took 0.73 µs on Apple versus 0.96 µs for Blood. The median also changed direction with precision for oneMKL and AOCL-FFTZ. AOCL-FFTZ ran separately with its AVX256 ceiling on Intel.
+
+In the earlier four-worker run at `2554af6` on Intel, the median Blood / oneMKL time across 11 shapes was 3.32 for f32 and 2.72 for f64. Blood / FFTW ESTIMATE was 0.86 and 0.78 respectively.
+
+Three Intel f64 comparisons changed direction across processes. The process medians spanned 0.988–1.046 for PFFFT and 0.900–1.013 for FFTW MEASURE at one worker, and 0.755–1.127 for FFTW ESTIMATE at four workers.
+
+No AMD processor, Arm server or embedded device was measured. Arm Performance Libraries was unavailable for a new run. The [earlier ArmPL study](comparisons.md) includes accuracy exclusions.
 
 ## Unseen native workloads
 
-Before the draw we fixed the native binaries, policy, prior, hosts, ordering, repeats and criteria. The [draw procedure](../bench/suite/README.md#unseen-validation) excluded development, reference and all earlier draws. A separate validator checked the same commitment on both hosts, reported only aggregates and retired the draw. Adding the optional generic path changed the native binaries. We repeated the full comparison with a fresh draw and report this final run.
+Before the draw we fixed the native binaries, policy, prior, hosts, ordering, repeats and criteria. The [draw procedure](../bench/suite/README.md#unseen-validation) excluded development, reference and all earlier draws. A separate validator checked the same commitment on both hosts, reported only aggregates and retired the draw. We repeated validation on fresh draws after adding the optional generic path and after updating the release version. The table reports the final draw.
 
 There were 128 serial lengths and 16 four-worker grids per precision and host. The first eight lengths from each of the two smallest bands supplied the final dimension of grids with 128 and 64 rows respectively. Each process shuffled cases and interleaved current and prior implementations. We required complete numerical and preservation checks for both panels and median paired serial time at most 1.05 times prior Instant per host and precision. Grid timing was descriptive. All gates passed.
 
 | Host | Precision | Serial / prior | Serial / best prior | Grid / prior (process range) | Grid / best prior |
 |---|---|---:|---:|---:|---:|
-| Intel | f32 | 1.0001 | 1.0019 | 0.626 (0.607–0.663) | 0.635 |
-| Intel | f64 | 0.9999 | 1.0012 | 0.663 (0.594–0.700) | 0.651 |
-| Apple | f32 | 0.9985 | 1.0010 | 1.002 (0.996–1.006) | 0.997 |
-| Apple | f64 | 0.9998 | 1.0018 | 1.003 (1.000–1.006) | 1.005 |
+| Intel | f32 | 0.9998 | 1.0040 | 0.637 (0.611–0.643) | 0.640 |
+| Intel | f64 | 0.9998 | 1.0055 | 0.643 (0.626–0.776) | 0.644 |
+| Apple | f32 | 0.9992 | 1.0028 | 1.002 (0.985–1.005) | 1.003 |
+| Apple | f64 | 1.0003 | 1.0043 | 1.002 (0.994–1.004) | 0.995 |
 
-For each shape take the median of five paired ratios against prior Instant, then the median across shapes. The range spans five process medians. Best prior instead divides the current median time by the smallest prior median across Instant, portable and eligible compact rows, or across one and four workers for grids. This selection favors the prior and can amplify noise. All 32 Intel grid comparisons exceeded a 3% time saving. Worst peak or L2 error across the two panels was below 1.04e−6 and 8.27e−15 in f32 and f64 respectively.
+For each shape take the median of five paired ratios against prior Instant, then the median across shapes. The range spans five process medians. Best prior instead divides the current median time by the smallest prior median across Instant, portable and eligible compact rows, or across one and four workers for grids. This selection favors the prior and can amplify noise. All 32 Intel grid comparisons exceeded a 3% time saving. Worst peak or L2 error across the two panels was below 1.01e−6 and 7.32e−15 in f32 and f64 respectively.
 
 ## WebAssembly and size
 

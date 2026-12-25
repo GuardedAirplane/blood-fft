@@ -1,6 +1,6 @@
 # Choosing a build and a plan
 
-This guide covers the development branch with Blood 0.0.22. Pin all FFT dependencies to the same [development commit](transforms.md). The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
+This guide covers [v0.2.0](../README.md#quick-start) with Blood 0.0.22. Pin all FFT dependencies to the same tag. The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
 
 **Choose a compatible executable before starting it.** The compiler sets the instruction baseline for the whole program. A planner can only change how that program uses memory and workers. In particular, a Portable plan inside an AVX2 executable still needs AVX2. For a single binary, build for the least capable deployment target. Check the [Blood defaults](https://github.com/anomalyco/blood/blob/v0.0.22/docs/blood-defaults.md#cpu) and [supported targets](https://github.com/anomalyco/blood/blob/v0.0.22/docs/targets.md) for the pinned compiler.
 

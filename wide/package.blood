@@ -1,0 +1,10 @@
+Package {
+    name: "fft.wide"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: ["blood_fft_wide"]
+        common: Link { c_sources: ["wide.c"], libs: ["mpfr", "gmp"] }
+        macos: Link { include_dirs: ["deps/include"], lib_dirs: ["deps/lib"] }
+    }
+}

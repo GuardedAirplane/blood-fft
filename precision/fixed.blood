@@ -1,0 +1,71 @@
+namespace fft.precision
+
+/// Both directions divide by two at each stage. Inputs are signed Q1.15
+/// or Q1.31 components. The roots have one extra bit to represent +1.
+pub struct FixedPlan { priv roots: Vec<Complex<i64>> }
+
+pub fn FixedPlan.len(p: FixedPlan) -> u64 { p.roots.len() * 2 }
+
+pub fn FixedPlan.new(n: u64) -> FixedPlan fails { Error } {
+    check_radix(n)?
+    let roots: Vec<Complex<i64>> = Vec.with_capacity(n / 2)
+    for i in 0..n/2 {
+        let (s, c) = (-2.0 * std.f64.PI * i.to_f64() / n.to_f64()).sin_cos()
+        roots.push(Complex {
+            re: (c * 2147483648.0).round_ties_even().to_i64()
+            im: (s * 2147483648.0).round_ties_even().to_i64()
+        })
+    }
+    FixedPlan { roots: move roots }
+}
+
+/// Round (a + product / 2^31) / 2 exactly once. Accumulating a << 31
+/// into the Q62 product could overflow i64 at a corner of the complex box.
+/// An odd whole part is a tie only if the discarded fraction is zero.
+@inline(always)
+priv fn scaled(a: i32, product: i64, limit: i64) -> i64
+    requires limit >= 1 {
+    let whole = a.to_i64() + (product >> 31)
+    // A unit bias affects odd whole parts only. At a tie use the
+    // retained bit as the bias. Otherwise the discarded bits round up.
+    let sticky = ((product & 0x7fffffff) + 0x7fffffff) >> 31
+    let bias = sticky | ((whole >> 1) & 1)
+    let y = (whole + bias) >> 1
+    if y >= limit { limit - 1 } else if y < -limit { -limit } else { y }
+}
+
+priv trait Fixed {
+    fn widen(x: Self) -> i32;
+    fn narrow(a: i32, product: i64) -> Self from {};
+}
+
+impl Fixed for i16 {
+    fn widen(x: Self) -> i32 { x.to_i32() }
+    fn narrow(a: i32, product: i64) -> Self { scaled(a, product, 32768).to_i16() }
+}
+
+impl Fixed for i32 {
+    fn widen(x: Self) -> i32 { x }
+    fn narrow(a: i32, product: i64) -> Self { scaled(a, product, 2147483648).to_i32() }
+}
+
+priv fn fixed<T: Copy + Fixed>(p: FixedPlan, mut data: [Complex<T>], direction: fft.Direction) fails { Error } {
+    if data.len() != p.len() { fail .Length }
+    radix(mut data, p.roots) { a, b, w =>
+        let s = if direction is .Inverse { -w.im } else { w.im }
+        let re = Fixed.widen(b.re).to_i64() * w.re - Fixed.widen(b.im).to_i64() * s
+        let im = Fixed.widen(b.re).to_i64() * s + Fixed.widen(b.im).to_i64() * w.re
+        let u = Fixed.widen(a.re)
+        let v = Fixed.widen(a.im)
+        (Complex { re: Fixed.narrow(u, re), im: Fixed.narrow(v, im) },
+         Complex { re: Fixed.narrow(u, -re), im: Fixed.narrow(v, -im) })
+    }
+}
+
+pub fn FixedPlan.q15(p: FixedPlan, mut data: [Complex<i16>], direction: fft.Direction = .Forward) fails { Error } {
+    fixed(p, mut data, direction)?
+}
+
+pub fn FixedPlan.q31(p: FixedPlan, mut data: [Complex<i32>], direction: fft.Direction = .Forward) fails { Error } {
+    fixed(p, mut data, direction)?
+}

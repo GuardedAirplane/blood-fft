@@ -17,12 +17,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install archive tools
+      - name: Install archive tools and optional precision dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends zstd unzip
+          apt-get install -y --no-install-recommends zstd unzip libmpfr-dev
       - name: Test native, V8 and JavaScriptCore
         # Use both memory guards in the container. Run ASan on a native host.
         env:
           FFT_MEMORY_TEST: guard
+          FFT_WIDE_TEST: "1"
         run: bash scripts/ci-linux.sh

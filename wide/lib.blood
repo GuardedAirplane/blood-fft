@@ -1,0 +1,20 @@
+/// Optional MPFR backend. Each scalar occupies words consecutive u64s,
+/// least significant word first. Two words is IEEE 754 binary128.
+namespace fft.wide
+
+pub extern service Mpfr {
+    fn transform(mut data: [u64], words: u64, inverse: u32) -> i32 = "blood_fft_wide";
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { Shape, Backend }
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Forward, Inverse }
+
+pub fn in_place(mut data: [u64], direction: Direction = .Forward, words: u64 = 2)
+    needs { Mpfr } fails { Error } {
+    let result = Mpfr.transform(mut data, words, if direction is .Inverse { 1 } else { 0 })
+    if result == 1 { fail .Shape }
+    if result != 0 { fail .Backend }
+}

@@ -1,0 +1,36 @@
+/// Common natural-order in-place DIT traversal. The arithmetic and the
+/// representation of the half-circle of roots are independent.
+namespace fft.precision
+
+priv fn check_radix(n: u64) fails { Error } {
+    if n < 2 || n > (1u64 << 30) || (n & (n - 1)) != 0 { fail .Length }
+}
+
+priv fn radix<T: Copy, R: Copy>(mut x: [Complex<T>], roots: [Complex<R>],
+    butterfly: (Complex<T>, Complex<T>, Complex<R>) -> (Complex<T>, Complex<T>) from {})
+    requires x.len() == roots.len() * 2 && x.len() >= 2 {
+    let n = x.len()
+    let shift = (n - 1).leading_zeros()
+    for i in 0..n {
+        let j = i.reverse_bits() >> shift
+        if j > i {
+            let t = x[i]
+            x[i] = x[j]
+            x[j] = t
+        }
+    }
+    let half = 1u64
+    while half < n {
+        let step = roots.len() / half
+        for block in 0..step {
+            let base = 2 * half * block
+            for k in 0..half {
+                let i = base + k
+                let (lo, hi) = butterfly(x[i], x[i + half], roots[k * step])
+                x[i] = lo
+                x[i + half] = hi
+            }
+        }
+        half *= 2
+    }
+}

@@ -1,0 +1,12 @@
+@export("trial_cast_NAME")
+pub fn trial_cast_NAME(x: [f32], mut y: [f32], mut clipped: [f32], mut bits: [RAW]) -> u32 {
+    for i in 0..x.len() {
+        let a: INPUT = fft.precision.Storage.encode(x[i], .NonFinite)
+        let b: INPUT = fft.precision.Storage.encode(x[i], .Saturate)
+        bits[2*i] = a.BITS
+        bits[2*i+1] = b.BITS
+        y[i] = fft.precision.Storage.decode(a)
+        clipped[i] = fft.precision.Storage.decode(b)
+    }
+    1
+}

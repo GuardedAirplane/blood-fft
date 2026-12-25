@@ -1,0 +1,42 @@
+@export("trial_NAME")
+pub fn trial_NAME(cfg: [u64], x: [f64], mut y: [f64], mut info: [u64]) -> u32 {
+    let n = cfg[0]
+    let inverse = cfg[1] != 0
+    let count = cfg[2]
+    let before = std.perf.heap_bytes()
+    let p = fft.precision.Plan.new(n, .CPU) ?? { return 0 }
+    info[1] = std.perf.heap_bytes() - before
+    let zero: INPUT = fft.precision.Storage.encode(0.0, .NonFinite)
+    let out: OUTPUT = fft.precision.Storage.encode(0.0, .NonFinite)
+    let start = 0u64
+    if inverse {
+        let z = Vec.filled(p.bins(), fft.precision.Complex { re: zero, im: zero })
+        for j in 0..z.len() {
+            z[j].re = fft.precision.Storage.encode(x[2*j].to_f32(), .NonFinite)
+            z[j].im = fft.precision.Storage.encode(x[2*j+1].to_f32(), .NonFinite)
+        }
+        let buf = Vec.filled(n, out)
+        p.inverse(z, mut buf) ?? { return 0 }
+        let allocs = std.perf.heap_allocs()
+        start = std.perf.now_ns()
+        for _i in 0..count { p.inverse(z, mut buf) ?? { return 0 } }
+        info[0] = std.perf.now_ns() - start
+        info[2] = std.perf.heap_allocs() - allocs
+        for j in 0..n { y[j] = fft.precision.Storage.decode(buf[j]).to_f64() }
+    } else {
+        let buf = Vec.filled(n, zero)
+        for j in 0..n { buf[j] = fft.precision.Storage.encode(x[j].to_f32(), .NonFinite) }
+        let z = Vec.filled(p.bins(), fft.precision.Complex { re: out, im: out })
+        p.forward(buf, mut z) ?? { return 0 }
+        let allocs = std.perf.heap_allocs()
+        start = std.perf.now_ns()
+        for _i in 0..count { p.forward(buf, mut z) ?? { return 0 } }
+        info[0] = std.perf.now_ns() - start
+        info[2] = std.perf.heap_allocs() - allocs
+        for j in 0..z.len() {
+            y[2*j] = fft.precision.Storage.decode(z[j].re).to_f64()
+            y[2*j+1] = fft.precision.Storage.decode(z[j].im).to_f64()
+        }
+    }
+    1
+}

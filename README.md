@@ -2,9 +2,9 @@
 
 Fast Fourier transforms in Blood 0.0.22. Both single and double precision support arbitrary positive lengths, row-major arrays of any rank and parallel batches. A plan owns its tables and workspace. You own the input and output buffers. The inverse includes normalization.
 
-**Version 0.1.0** is distributed as an MIT-licensed Git package. The library has no external dependencies or FFI. The `fft` package needs no capabilities. The optional `fft.parallel`, `fft.tune` and `fft.cache` packages add scheduling, offline timing and file storage independently.
+**Version 0.1.0** is distributed as an MIT-licensed Git package. The core has no external dependencies or FFI. The `fft` package needs no capabilities. The optional `fft.parallel`, `fft.tune` and `fft.cache` packages add scheduling, offline timing and file storage independently.
 
-**New on main** — [Complex FFTs, real spectra, DCT and DST I–IV, and Hartley transforms](docs/transforms.md) support in-place use, signed strides, independent batch distances, selected axes and four normalization modes. Pin a development commit for these APIs. The installation and examples below use the stable real-input release.
+**New on main** — [Complex FFTs, real spectra, DCT and DST I–IV, and Hartley transforms](docs/transforms.md) support in-place use, signed strides, independent batch distances, selected axes and four normalization modes. The [precision guide](docs/precision.md) covers mixed storage, fixed-point, double-double and software binary128 transforms. Only the separate `fft.wide` package requires FFI and external libraries. Pin a development commit for these APIs. The installation and examples below use the stable real-input release.
 
 ## Try it
 

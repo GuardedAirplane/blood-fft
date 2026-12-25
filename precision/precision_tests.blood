@@ -1,0 +1,90 @@
+namespace fft.precision
+
+test "mixed precision clips only when narrowing" {
+    let p = Plan.new(4)?
+    let x = Vec.filled(4, 65504.0f32.to_f16())
+    let bins = Vec.filled(3, Complex { re: x[0], im: x[0] })
+    p.forward(x, mut bins)?
+    assert bins[0].re.to_f32().is_infinite()
+    p.forward(x, mut bins, .{ overflow: .Saturate })?
+    assert bins[0].re.to_f32() == 65504.0
+    p.forward(x, mut bins, .{ scale: 0.25 })?
+    let y = Vec.filled(4, BFloat16 { bits: 0 })
+    p.inverse(bins, mut y, .{ scale: 4.0 })?
+    assert Storage.decode(y[0]) == 65536.0
+}
+
+test "fp8 gradual underflow and top bin ties" {
+    let x: fft.precision.fp8.E4M3FN = Storage.encode(464.0, .NonFinite)
+    let y: fft.precision.fp8.E5M2 = Storage.encode(-61440.0, .NonFinite)
+    assert x.bits == 126 && Storage.decode(x) == 448.0
+    assert y.bits == 252 && Storage.decode(y).is_infinite()
+    let z: fft.precision.fp8.E5M2 = Storage.encode(-0.00000762939453125, .Saturate)
+    assert z.bits == 128 && Storage.decode(z).to_bits() == 0x80000000
+}
+
+test "fixed signed ties and coherent full scale" {
+    let p = FixedPlan.new(2)?
+    let x = [Complex { re: -3i16, im: 5i16 }, Complex { re: 0i16, im: 0i16 }]
+    p.q15(mut x)?
+    assert x[0].re == -2 && x[1].im == 2
+    let q = FixedPlan.new(1024)?
+    let y = Vec.filled(1024, Complex { re: std.i32.MAX, im: std.i32.MIN })
+    q.q31(mut y, .Inverse)?
+    assert y[0].re == std.i32.MAX && y[0].im == std.i32.MIN
+    for z in y[1..] { assert z.re == 0 && z.im == 0 }
+}
+
+test "double double retains low components and computes roots beyond binary64" {
+    let p = DoublePlan.new(8)?
+    let zero = Double { hi: 0.0 }
+    let x = Vec.filled(8, Complex { re: zero, im: zero })
+    x[1].re = Double { hi: 1.0 }
+    p.in_place(mut x)?
+    assert x[1].re.hi == 0.7071067811865476
+    assert (x[1].re.lo + 4.833646656726457e-17).abs() < 1e-31
+    p.in_place(mut x, .Inverse)?
+    assert (x[1].re.hi - 1.0).abs() < 1e-30 && x[1].re.lo.abs() < 1e-30
+    x[0].re = Double { hi: -1.0, lo: 1e-28 }
+    p.in_place(mut x)?
+    assert (x[0].re.hi - 1e-28).abs() < 1e-30
+}
+
+test "half arithmetic reports overflow in the butterfly" {
+    let p = HalfPlan.new(8)?
+    let x = Vec.filled(8, Complex { re: 65504.0f32.to_f16(), im: 0.0f32.to_f16() })
+    let bad = try p.in_place(mut x)
+    assert bad is .Err(.NonFinite)
+}
+
+test "mixed plan fails before publishing partial results" {
+    let p = Plan.new(8)?
+    let x = Vec.filled(8, BFloat16 { bits: 0x7f7f })
+    let z = Vec.filled(5, Complex { re: 2.0f32, im: 0.0f32 })
+    let overflow = try p.forward(x, mut z, .{ overflow: .Saturate })
+    assert overflow is .Err(.NonFinite)
+    for v in z { assert v.re == 2.0 && v.im == 0.0 }
+    p.forward(x, mut z, .{ scale: 0.0625 })?
+    assert z[0].re == Storage.decode(x[0]) * 0.5
+    z[4].im = std.f32.from_bits(1)
+    let endpoint = try p.inverse(z, mut x, .{ scale: 0.5 })
+    assert endpoint is .Err(.Endpoint)
+    let invalid = try p.forward(x, mut z, .{ scale: 0.0 })
+    assert invalid is .Err(.Scale)
+}
+
+test "fixed full complex corners saturate without wrapping" {
+    let p = FixedPlan.new(8)?
+    let x = Vec.filled(8, Complex { re: 0i32, im: 0i32 })
+    // Corners closest to each phase of a positive-frequency tone.
+    for j in 0..8u64 {
+        x[j].re = if j < 2 || j >= 6 { std.i32.MAX } else { std.i32.MIN }
+        x[j].im = if j < 4 { std.i32.MAX } else { std.i32.MIN }
+    }
+    p.q31(mut x)?
+    assert x[1].re == std.i32.MAX
+    let short = try p.q31(mut x[..7])
+    assert short is .Err(.Length)
+    let odd = try DoublePlan.new(7)
+    assert odd is .Err(.Length)
+}

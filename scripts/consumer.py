@@ -1,10 +1,17 @@
 """Build isolated downstream Blood packages, including historical rfft fixtures."""
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def native_profile():
+    """Blood expression for probes compiled and run on the same host."""
+    v3 = os.environ.get("BLOOD_CPU", "") in ("", "x86-64-v3", "x86-64-v4")
+    return f"fft.cpu_for(std.os.host_arch_raw(), {str(v3).lower()})"
 
 
 def workspace(folder, source_root, *, parallel=False, executable=False, tune=False):
@@ -65,12 +72,18 @@ def consumer(folder, template_path, source_root=ROOT, precisions=(32, 64), *, pa
     (folder / "probe/main.blood").write_text(code)
 
 
-def build(folder, wasm=False):
+def build(folder, wasm=False, *, cpu=None):
     path = folder / ("probe.wasm" if wasm else "probe.dylib" if sys.platform == "darwin" else "probe.so")
     args = ["blood", "build", "probe.root", "--release", "--opt", "3", "--emit", "cdylib", "-o", str(path)]
     if wasm:
         args += ["--target", "wasm32-unknown-unknown", "--lto", "thin"]
     else:
         args += ["--lto", "full"]
-    subprocess.run(args, cwd=folder, check=True)
+    env = dict(os.environ, BLOOD_CPU=cpu) if cpu else None
+    subprocess.run(args, cwd=folder, check=True, env=env)
     return path
+
+
+def wasm_pair(folder):
+    simd = build(folder, wasm=True, cpu="-msimd128").rename(folder / "simd.wasm")
+    return simd, build(folder, wasm=True, cpu="-mno-simd128")

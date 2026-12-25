@@ -4,13 +4,22 @@ namespace fft
 @derive(Copy, Eq, Show)
 pub enum Cpu { Portable, Neon, Avx2, Avx512 }
 
-/// Applications with Env can pass std.os.host_arch(). Blood's native
-/// x86-64 targets assume v3. The v4 check includes OS support for ZMM.
-pub fn cpu_for(arch: Option<std.os.CpuArch>) -> Cpu {
-    if arch is .Some(cpu) {
-        if cpu is .Aarch64 { return .Neon }
+// For a vendored build without hardware FMA, set this to false to
+// avoid scalar libm calls. Blood 0.0.22 has no FMA feature query.
+const NATIVE_FMA: bool = true
+
+@inline(always)
+fn split_products() -> bool { std.os.target() is .Wasm || !NATIVE_FMA }
+
+/// Pass std.os.host_arch_raw() and set x86_v3 only for a guaranteed v3
+/// baseline. The architecture alone says nothing about AVX2 or OS state.
+/// Blood's v4 probe checks the CPU and OS and folds to false on generic builds.
+pub fn cpu_for(arch: Option<std.os.CpuArch>, x86_v3: bool = false) -> Cpu {
+    if std.os.target() is .Wasm { return .Portable }
+    if arch is .Some(.Aarch64) { return .Neon }
+    if arch is .Some(.X86_64) {
         if std.cpu.has_avx512_v4() { return .Avx512 }
-        return .Avx2
+        if x86_v3 { return .Avx2 }
     }
     .Portable
 }

@@ -4,7 +4,7 @@ Run from the repository root. The Blood packages do not import any benchmark cod
 
 ## Quick start
 
-Use Blood 0.0.22, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../README.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
+Use Blood 0.0.22, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
 
 ```bash
 work=$(mktemp -d)
@@ -56,7 +56,7 @@ Use separate builds for the vendor FFTW compatibility interfaces. They share API
 - [Arm Performance Libraries](https://developer.arm.com/Tools%20and%20Software/Arm%20Performance%20Libraries) 26.07 uses `--armpl "$ARMPL_DIR"` with the LP64 OpenMP library and its matching OpenMP runtime in `lib`. Follow the vendor's installation and license terms.
 - [AOCL-FFTZ](https://github.com/amd/aocl-fftz/tree/6.0.0) 6.0.0 uses `--fftz "$work/z"`. From its sources use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$work/z" -DCMAKE_BUILD_TYPE=Release -DENABLE_MULTI_THREADING=ON -DBUILD_THIRD_PARTY_WRAPPERS=ON -DENABLE_STRICT_WARNINGS=OFF -DENABLE_INSTRUCTIONS_UPTO=AVX256` then `cmake --build build --target install -j6`. We used GCC 16.2.1 on AVX2 hardware. Select the appropriate instruction ceiling on other CPUs. This wrapper uses its own planner.
 - [AOCL-FFTW](https://github.com/amd/amd-fftw/tree/6.0.0) 6.0.0 uses `--aocl "$work/aocl"`. Build both precisions as for FFTW above with `--prefix="$work/aocl" --enable-sse2 --enable-avx --enable-avx2 --enable-amd-opt --enable-dynamic-dispatcher --enable-threads --enable-shared --disable-static --disable-fortran --disable-doc CC=clang CFLAGS="-O3 -march=native"`, adding `--enable-float --enable-sse` for f32. Use the configure script from this distribution.
-- [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP/tree/v1.18.0) 1.18.0 uses `--cmsis "$work/cmsis"`. From the source tree use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$work/cmsis" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DHOST=ON -DDISABLEFLOAT16=ON -DCMAKE_C_FLAGS_RELEASE="-O3 -ffast-math -march=native"` then `cmake --build build -j6 && cmake --install build`. On AArch64 use `-mcpu=native` and `-DNEON=ON` with RIFFT scaling enabled. The wrapper expects exactly that ABI. The Arm run used the matching transform and table objects only. Both runs used static initialization for powers of two from 32 through 4,096. No embedded target is emulated.
+- [CMSIS-DSP](https://github.com/ARM-software/CMSIS-DSP/tree/v1.18.0) 1.18.0 uses `--cmsis "$work/cmsis"`. From the source tree use `cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$work/cmsis" -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DHOST=ON -DDISABLEFLOAT16=ON -DCMAKE_C_FLAGS_RELEASE="-O3 -ffast-math -march=native"` then `cmake --build build -j6 && cmake --install build`. On AArch64 use `-mcpu=native` and `-DNEON=ON` with RIFFT scaling enabled. The Apple build passed `-DCMSIS_NE10_DSP_RIFFT_SCALING` to the C compiler for both the CMSIS and Ne10 objects. The wrapper expects exactly that ABI. The Arm run used the matching transform and table objects only. Both runs used static initialization for powers of two from 32 through 4,096. No embedded target is emulated.
 
 ## Measurements
 
@@ -112,7 +112,7 @@ python3 bench/suite/report.py "$work/rss"
 python3 scripts/footprint.py --before "$work/previous" --planner --wasm
 ```
 
-Apply the affinity settings above on Intel. The build uses the Avx2 profile on x86-64, Neon on arm64 and Portable elsewhere. The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
+Apply the affinity settings above on Intel. Current probes use `fft.cpu_for(std.os.host_arch_raw(), v3)`. The build sets `v3` for Blood's default, `x86-64-v3` and `x86-64-v4`. Other x86 flags use the conservative probe. Arm64 uses Neon. The host query is included in planner setup. Earlier measurements used fixed Avx2 or Neon hints. See [target selection](../../docs/portability.md). The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
 
 | Entry | Setup included |
 |---|---|

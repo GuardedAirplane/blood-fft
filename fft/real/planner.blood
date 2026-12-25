@@ -98,7 +98,11 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     }
     let rows = total / n
     let quarters = layout is .Row && row.kernel is .Binary && n >= 65536
-    let max_workers = std.num.min(workers, if quarters { 4u64 } else { std.num.min(rows, 64) })
+    // Blood's WebAssembly task provider runs inline. Avoid allocating
+    // worker buffers and searching choices it cannot execute concurrently.
+    let capacity = if std.os.target() is .Wasm { 1u64 }
+                   else if quarters { 4u64 } else { std.num.min(rows, 64) }
+    let max_workers = std.num.min(workers, capacity)
     // The four-quarter kernel issues four tasks at once. It can use a
     // narrower pool, but a two-worker budget must never start four workers.
     let width = 1u64
@@ -107,7 +111,11 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     // Count that work before applying the scheduling threshold.
     let convolution = layout is .Batch && row.kernel is .Rader &&
                       2 * rows * rader_width(n - 1) * std.mem.size_of<f64>() >= 262144
-    if (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
+    // Outer transforms add a full pass over strided lines. Require enough
+    // independent work on both sides of the transpose to amortize the pool.
+    let grid = layout is .Grid && rows >= 8 && n >= 8
+    let wide_grid = grid && max_workers >= 4 && cpu.vector_bytes() >= 32 && bytes >= 1048576
+    if wide_grid || (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)
     }
     let initial = Choice { kernel: row.kernel, tiled: row.tiled, block: 1, workers: width }
@@ -127,7 +135,6 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
         other.kernel = .General
     }
     add_choice(mut p, other)
-    let blocked = layout is .Grid && rows >= 8 && n >= 8
     let count = 1u64
     while true {
         for choice in [serial, other] {
@@ -135,7 +142,7 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
             c.workers = count
             if quarters && count > 1 && c != wide { continue }
             add_choice(mut p, c)
-            if blocked {
+            if grid {
                 for tile in [4u64, 8] {
                     c.block = tile
                     add_choice(mut p, c)
@@ -192,7 +199,7 @@ priv fn record(p: Planner, key: fft.CacheKey, index: u64) -> Vec<u8> requires in
     let c = p.choices[index]
     let b = std.bytes.Bytes.new()
     b.push_u64_le(index)
-    b.push_str("fft/0.1.0/1/real/interleaved/unit-stride/inverse-scaled")
+    b.push_str("fft/0.2.0/1/real/interleaved/unit-stride/inverse-scaled")
     b.push_u64_le(key.machine)
     b.push_u64_le(key.build)
     b.push_u64_le(std.os.target_os().to_u64())

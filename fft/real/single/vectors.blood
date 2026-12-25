@@ -1,6 +1,7 @@
 /// In single precision both halves of a packet fit in one eight-lane
 /// vector. Arithmetic with real coefficients can operate on all eight
-/// lanes at once. The complex product still uses separate halves.
+/// lanes at once. The unfused path uses four lanes per
+/// half, matching a WebAssembly v128 or baseline x86 SSE register.
 namespace fft.real.single
 
 @inline(always)
@@ -20,13 +21,14 @@ priv fn both(a: Quad) -> simd<f32, 8> { together(a.re, a.im) }
 
 @inline(always)
 fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {
+    if fft.split_products() { return (a.plus(b), a.minus(b)) }
     (halves(both(a) + both(b)), halves(both(a) - both(b)))
 }
 
 @inline(always)
 fn Quad.plus_scaled(a: Quad, b: Quad, scale: f32) -> Quad {
+    if fft.split_products() { return a.plus(b.scaled(std.simd.f32x4.splat(scale))) }
     let by = std.simd.f32x8.splat(scale)
-    if std.os.target() is .Wasm { return halves(both(a) + both(b) * by) }
     halves(std.simd.f32x8.fma(both(b), by, both(a)))
 }
 
@@ -34,16 +36,18 @@ fn Quad.plus_scaled(a: Quad, b: Quad, scale: f32) -> Quad {
 /// Fold that sign into the coefficient for each conjugate output.
 @inline(always)
 fn conjugates(a: Quad, b: Quad, scale: f32) -> (Quad, Quad) {
-    let turn = together(b.im, b.re)
     let k = std.simd.f32x4.splat(scale)
-    let by = together(k, -k)
-    if std.os.target() is .Wasm {
-        return (halves(both(a) + turn * by), halves(both(a) - turn * by))
+    if fft.split_products() {
+        let scaled = b.scaled(k)
+        return (a.minus_i(scaled), a.plus_i(scaled))
     }
+    let turn = together(b.im, b.re)
+    let by = together(k, -k)
     (halves(std.simd.f32x8.fma(turn, by, both(a))), halves(std.simd.f32x8.fma(turn, -by, both(a))))
 }
 
 @inline(always)
 fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
+    if fft.split_products() { return a.plus(b).plus(c).plus(d) }
     halves(both(a) + both(b) + both(c) + both(d))
 }

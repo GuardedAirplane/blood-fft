@@ -18,3 +18,27 @@ test "task workers agree with serial transforms" {
         }
     }
 }
+
+test "blocked worker chunks stop at the row boundary and preserve projected endpoints" {
+    provide { fft.parallel.Pool } {
+        let p = fft.real.Planner.grid([3, 11, 33], 5, .Neon)?
+        let serial = fft.real.NdPlan.new([3, 11, 33])?
+        let x = Vec.filled(serial.len(), 0.0f64)
+        for j in 0..x.len() { x[j] = (j % 17).to_f64() / 16.0 }
+        let z = Vec.filled(serial.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+        let expected = z.clone()
+        serial.forward(x, mut expected)?
+        let y = Vec.filled(x.len(), 0.0f64)
+        for i in 0..p.count() {
+            assert p.select(i) && p.choice().workers <= 5
+            let plan = p.parallel()?
+            plan.forward(x, mut z)?
+            for k in 0..z.len() {
+                assert (z[k].re - expected[k].re).abs() < 1e-10
+                assert (z[k].im - expected[k].im).abs() < 1e-10
+            }
+            plan.inverse(z, mut y)?
+            for j in 0..y.len() { assert (x[j] - y[j]).abs() < 1e-11 }
+        }
+    }
+}

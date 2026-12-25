@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 from statistics import median
 
-from cases import workloads
+from cases import SEARCH, workloads
 
 
 def read(folder, draw=None):
@@ -33,6 +33,8 @@ def read(folder, draw=None):
     backends = {p[:-5] for p in meta["probes"] if p.endswith("32.so")} | {"blood", "rust"}
     if "baseline.so" in meta["probes"]:
         backends.add("baseline")
+    if meta["suite"] == "planner":
+        backends.update(SEARCH)
     if "fftw" in backends and meta["suite"] in ("focus", "smoke"):
         backends.add("measure")
     for name in backends:
@@ -152,14 +154,15 @@ def main():
         for bits in (32, 64):
             peers = [r["ratio"] for r in rows if r["backend"] == "baseline" and r["bits"] == bits]
             current = [r for r in rows if r["backend"] == "blood" and r["bits"] == bits]
-            if len(peers) != 128 or len(current) != 128:
+            rust = [r["ratio"] for r in rows if r["backend"] == "rust" and r["bits"] == bits]
+            if len(peers) != 128 or len(current) != 128 or len(rust) != 128:
                 raise ValueError("incomplete paired validation")
             def worst(metric):
                 return max(r[d + metric] for r in current for d in ("forward", "inverse", "pair"))
             print(f"f{bits} median candidate/baseline {median(peers):.4f}, "
                   f"{sum(r < .97 for r in peers)}/128 faster by >3%, "
                   f"{sum(r > 1.03 for r in peers)}/128 slower by >3%, "
-                  f"worst relative errors peak {worst('_peak'):.3g}, L2 {worst('_l2'):.3g}")
+                  f"median candidate/RealFFT {median(rust):.4f}, worst relative errors peak {worst('_peak'):.3g}, L2 {worst('_l2'):.3g}")
         return
     with (args.folder / "cost.csv").open("w", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=rows[0].keys())

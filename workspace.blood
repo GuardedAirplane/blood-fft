@@ -1,4 +1,4 @@
 Workspace {
-    members: ["fft", "parallel"]
+    members: ["fft", "parallel", "tune", "cache"]
     toolchain: "0.0.22"
 }

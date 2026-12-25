@@ -14,7 +14,9 @@ import sys
 
 import numpy as np
 
-from cases import workloads
+from cases import SEARCH, workloads
+
+BLOOD = {"blood", "baseline", *SEARCH}
 
 
 def aligned(shape, dtype):
@@ -65,7 +67,10 @@ def error(actual, expected):
     return dict(peak=peak, l2=rms, absolute=float(diff.max()))
 
 
-def libraries(folder, single):
+def libraries(folder, single, planner):
+    if single in SEARCH:
+        source = "baseline" if single == "oldpower" else "blood"
+        return {(single, bits): lib for (_, bits), lib in libraries(folder, source, False).items()}
     result = {}
     for name in ("blood", "baseline", "rust", "fftw", "pocket", "pffft", "mkl", "vdsp", "aocl", "fftz", "armpl", "cmsis"):
         if single and single not in (name, name + "32", name + "64"):
@@ -82,18 +87,26 @@ def libraries(folder, single):
             if name in ("blood", "baseline") and bits == 32:
                 lib.blood_thread_enter()
             result[name, bits] = lib
+    if planner and not single:
+        for mode in SEARCH:
+            for bits in (32, 64):
+                result[mode, bits] = result["baseline" if mode == "oldpower" else "blood", bits]
     return result
 
 
 def measure(lib, name, case, data, pressure, count, latency, cold):
     x, z, expected, inverse = data
     bits, workers = case["bits"], case["workers"]
-    if name in ("blood", "baseline"):
+    if name in BLOOD:
         kind = "quarters" if workers > 1 else "row"
         if case["batch"]:
             kind = "batch"
         elif x.ndim > 1:
             kind = "parallel" if workers > 1 else "grid"
+        if name in ("power", "oldpower"):
+            kind = "power"
+        if name == "direct":
+            kind = "direct"
         symbol = f"trial_{kind}_{bits}"
     elif name == "rust":
         symbol = f"trial_suite_{bits}"
@@ -102,7 +115,8 @@ def measure(lib, name, case, data, pressure, count, latency, cold):
     fn = getattr(lib, symbol)
     fn.argtypes = [c.c_void_p, c.c_size_t] * 8
     fn.restype = c.c_uint32
-    cfg = np.array([count, latency, cold, workers, case["batch"], name == "measure", *x.shape],
+    mode = {"measure": 1, "measured": 1, "exhaustive": 2, "reuse": 3}.get(name, 0)
+    cfg = np.array([count, latency, cold, workers, case["batch"], mode, *x.shape],
                    dtype=np.uint64)
     times = np.zeros(6 + latency + cold, dtype=np.uint64)
     f, y, pair = aligned(z.shape, z.dtype), aligned(x.shape, x.dtype), aligned(x.shape, x.dtype)
@@ -111,7 +125,7 @@ def measure(lib, name, case, data, pressure, count, latency, cold):
     for a in (cfg, x, z, f, y, pair, pressure, times):
         args.extend([a.ctypes.data, a.size * (2 if a.dtype.kind == "c" else 1)])
     status = fn(*args)
-    if name in ("blood", "baseline") and lib.blood_last_trap_code():
+    if name in BLOOD and lib.blood_last_trap_code():
         raise RuntimeError(f"{symbol} trapped")
     if status == 2:
         return dict(skip="size")
@@ -139,6 +153,11 @@ def measure(lib, name, case, data, pressure, count, latency, cold):
 
 def skip(name, case, suite):
     shape = case["shape"]
+    if name in ("power", "oldpower", "direct"):
+        if len(shape) != 1 or case["workers"] > 1:
+            return "serial row only"
+        if name != "direct" and (shape[0] < 2 or shape[0] & (shape[0] - 1)):
+            return "binary row only"
     if name == "measure" and (suite not in ("focus", "smoke") or
                               (len(shape) == 1 and shape[0] not in (480, 997, 1024, 4096, 65536)) or
                               (len(shape) > 1 and shape not in ((8, 480), (256, 256)))):
@@ -162,18 +181,19 @@ def run(args):
     if args.suite == "memory":
         cases = [case for case in cases if case[2] == int(args.single[-2:])]
     rng.shuffle(cases)
-    libs = libraries(args.build, args.single)
+    libs = libraries(args.build, args.single, args.suite == "planner")
     names = list(dict.fromkeys(k for k, bits in libs))
     if "fftw" in names and args.suite in ("smoke", "focus"):
         names.append("measure")
-    detailed = args.suite in ("focus", "holdout")
+    detailed = args.suite in ("focus", "holdout", "planner")
     pressure = None
     path = args.out / f"{args.single or 'all'}-{args.workers}-{args.process}.jsonl"
     rejected = 0
     with path.open("x") as stream:
         for shape, batch, bits in cases:
             size = math.prod(shape)
-            count = min(4096, max(2, (1048576 if detailed else 8192) // size))
+            target = 262144 if args.suite == "planner" else 1048576 if detailed else 8192
+            count = min(4096, max(2, target // size))
             latency = min(101, max(5, 4194304 // size)) if detailed else 0
             cold = 2 if args.suite == "focus" and args.evict else 0
             data = None
@@ -196,7 +216,7 @@ def run(args):
                     lib = libs["fftw" if name == "measure" else name, bits]
                     results[name] = measure(lib, name, case, data, pressure, count, latency, cold)
                     if results[name].get("rejected"):
-                        if name in ("blood", "baseline") or not args.record_rejections:
+                        if name in BLOOD or not args.record_rejections:
                             raise ValueError(results[name])
                         rejected += 1
                 except Exception as exc:
@@ -227,7 +247,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("build", type=Path)
     cli.add_argument("out", type=Path)
-    cli.add_argument("--suite", choices=["smoke", "broad", "focus", "memory", "holdout"], default="smoke")
+    cli.add_argument("--suite", choices=["smoke", "broad", "focus", "memory", "holdout", "planner"], default="smoke")
     cli.add_argument("--holdout", type=Path)
     cli.add_argument("--workers", type=int, choices=(1, 2, 4), default=1)
     cli.add_argument("--record-rejections", action="store_true",
@@ -239,8 +259,8 @@ def main():
     args = cli.parse_args()
     if bool(args.holdout) != (args.suite == "holdout"):
         cli.error("use --holdout FILE only with --suite holdout")
-    if args.workers > 1 and args.suite not in ("smoke", "focus"):
-        cli.error("use smoke or focus for parallel trials")
+    if args.workers > 1 and args.suite not in ("smoke", "focus", "planner"):
+        cli.error("use smoke, focus or planner for parallel trials")
     if args.repeats < 1 or args.evict < 0:
         cli.error("invalid repeat count or eviction size")
     if args.process is not None:
@@ -261,6 +281,10 @@ def main():
     backends = ["blood", "rust"] + sorted(k[:-5] for k in meta["probes"] if k.endswith("32.so"))
     if "baseline.so" in meta["probes"]:
         backends.append("baseline")
+    if args.suite == "planner":
+        if "baseline.so" not in meta["probes"]:
+            cli.error("build with --planner and --baseline for this panel")
+        backends.extend(SEARCH)
     jobs = backends if args.workers > 1 else [None]
     if args.suite == "memory":
         jobs = [name + bits for name in backends for bits in ("32", "64")]

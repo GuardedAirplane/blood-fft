@@ -6,6 +6,7 @@ namespace fft.real.single
 pub struct Dimension {
     priv axis: Axis
     priv stride: u64
+    priv block: u64
 }
 
 pub struct NdPlan {
@@ -32,10 +33,16 @@ priv fn element_count(shape: [u64]) -> u64 fails { Error } {
 /// A batch consists of independent rows. An N-D transform also transforms
 /// the axes above those rows. Singleton dimensions need no work.
 priv fn make_grid(shape: [u64], batch: bool) -> NdPlan fails { Error } {
+    if shape.len() == 0 { fail .UnsupportedLength }
+    let n = Length.check(shape[shape.len() - 1]) ?? { fail .UnsupportedLength }
+    build_grid(shape, batch, instant_row(n, .Portable), 1)?
+}
+
+priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan fails { Error } {
     let total = element_count(shape)?
     let last = shape.len() - 1
     let n = shape[last]
-    let row = Plan.new(n)?
+    let row = make_plan(n, pick)
     let rows = total / n
     let stride = row.bins()
     let axes: Vec<Dimension> = Vec.new()
@@ -46,7 +53,12 @@ priv fn make_grid(shape: [u64], batch: bool) -> NdPlan fails { Error } {
             if size == 1 { continue }
             let axis = make_axis(size)
             include_axis(mut needs, axis)
-            axes.push(Dimension { axis: move axis, stride })
+            // Keep the temporary transpose bounded, even for padded axes.
+            let tile = if axis_width(axis) * block * std.mem.size_of<Complex>() <= 65536 {
+                std.num.min(block, stride)
+            } else { 1u64 }
+            needs.width = std.num.max(needs.width, tile * axis_width(axis))
+            axes.push(Dimension { axis: move axis, stride, block: tile })
             stride *= size
         }
     }
@@ -77,9 +89,41 @@ priv fn Dimension.scatter(d: Dimension, index: u64, line: [Complex], mut out: [C
     for k in 0..d.axis.n { out[base + k * d.stride] = line[k] }
 }
 
+/// Load adjacent lines as a small transpose. Never cross a stride boundary
+/// or the end of a worker's chunk. Each padded line has independent space.
+priv fn Dimension.transform_block(d: Dimension, from: u64, left: u64, data: [Complex],
+                                  mut line: [Complex], mut scratch: Scratch, inverse: bool) -> u64
+    requires d.stride > 0 && d.block > 0 && left > 0 {
+    let count = std.num.min(left, std.num.min(d.block, d.stride - from % d.stride))
+    let width = axis_width(d.axis)
+    let base = d.base(from)
+    for k in 0..d.axis.n {
+        let at = base + k * d.stride
+        for j in 0..count { line[j * width + k] = data[at + j] }
+    }
+    for j in 0..count {
+        run_axis(d.axis, mut line[j * width..(j + 1) * width], mut scratch, inverse)
+    }
+    count
+}
+
 priv fn apply_lines(d: Dimension, mut data: [Complex], mut line: [Complex], mut scratch: Scratch, inverse: bool) {
     let width = axis_width(d.axis)
-    for i in 0..data.len() / d.axis.n {
+    let lines = data.len() / d.axis.n
+    if d.block > 1 {
+        let i = 0u64
+        while i < lines {
+            let count = d.transform_block(i, lines - i, data, mut line, mut scratch, inverse)
+            let base = d.base(i)
+            for k in 0..d.axis.n {
+                let at = base + k * d.stride
+                for j in 0..count { data[at + j] = line[j * width + k] }
+            }
+            i += count
+        }
+        return
+    }
+    for i in 0..lines {
         d.gather(i, data, mut line)
         run_axis(d.axis, mut line[..width], mut scratch, inverse)
         d.scatter(i, line, mut data)
@@ -142,13 +186,14 @@ pub struct Worker {
 pub struct ParallelPlan {
     priv grid: NdPlan
     priv workers: Vec<Worker>
+    priv quarters: u64
 }
 
 priv fn ceiling(n: u64, d: u64) -> u64 { 1 + (n - 1) / d }
 
 priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
     let count = std.num.min(grid.rows, requested)
-    if count == 1 { return ParallelPlan { grid: move grid, workers: Vec.new() } }
+    if count == 1 { return ParallelPlan { quarters: 1, grid: move grid, workers: Vec.new() } }
     let rows = ceiling(grid.rows, count)
     let pool: Vec<Worker> = Vec.with_capacity(count)
     for index in 0..count {
@@ -159,6 +204,7 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
             let chunk = ceiling(lines, count)
             if index * chunk < lines {
                 include_axis(mut needs, dim.axis)
+                needs.width = std.num.max(needs.width, dim.block * axis_width(dim.axis))
                 storage = std.num.max(storage, dim.axis.n * chunk)
             }
         }
@@ -168,7 +214,7 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
             bins: Vec.filled(storage, zero()), samples: Vec.filled(rows * grid.row.len(), 0.0f32)
         })
     }
-    ParallelPlan { grid: move grid, workers: move pool }
+    ParallelPlan { quarters: 1, grid: move grid, workers: move pool }
 }
 
 /// Parallel row-major N-D transform. Worker count is a workspace limit.
@@ -192,6 +238,17 @@ pub fn Worker.lines(mut w: Worker, d: Dimension, data: [Complex], from: u64, cou
     requires count * d.axis.n <= w.bins.len() && d.axis.n <= w.line.len() {
     let n = d.axis.n
     let width = axis_width(d.axis)
+    if d.block > 1 {
+        let i = 0u64
+        while i < count {
+            let take = d.transform_block(from + i, count - i, data, mut w.line, mut w.scratch, inverse)
+            for j in 0..take {
+                for k in 0..n { w.bins[(i + j) * n + k] = w.line[j * width + k] }
+            }
+            i += take
+        }
+        return
+    }
     for j in 0..count {
         d.gather(from + j, data, mut w.line)
         run_axis(d.axis, mut w.line[..width], mut w.scratch, inverse)
@@ -258,6 +315,9 @@ priv fn parallel_lines(d: Dimension, mut data: [Complex], mut pool: [Worker], in
 pub fn ParallelPlan.forward(mut p: ParallelPlan, input: [f32], mut bins: [Complex])
     needs { Dispatch } fails { Error } {
     if input.len() != p.len() || bins.len() != p.bins() { fail .WrongBufferLength }
+    if p.quarters > 1 && (p.quarters == 4 || Dispatch.width() <= p.quarters) {
+        return p.grid.row.forward_parallel(input, mut bins)?
+    }
     if p.workers.is_empty() || Dispatch.width() <= 1 {
         return p.grid.forward(input, mut bins)?
     }
@@ -279,6 +339,9 @@ pub fn ParallelPlan.inverse(mut p: ParallelPlan, bins: [Complex], mut output: [f
     needs { Dispatch } fails { Error } {
     if output.len() != p.len() || bins.len() != p.bins() { fail .WrongBufferLength }
     let n = p.grid.row.len()
+    if p.quarters > 1 && (p.quarters == 4 || Dispatch.width() <= p.quarters) {
+        return p.grid.row.inverse_parallel(bins, mut output)?
+    }
     if p.workers.is_empty() || Dispatch.width() <= 1 {
         return p.grid.inverse(bins, mut output)?
     }

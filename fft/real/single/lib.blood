@@ -15,6 +15,7 @@ pub enum Error { UnsupportedLength, WrongBufferLength, NonRealEndpoint }
 
 pub struct Packed {
     priv size: u64
+    priv tiled: bool
     /// The first quarter of the unit circle in four-lane blocks.
     priv turns: Vec<Quad>
     /// In the order the passes read them.
@@ -58,7 +59,7 @@ fn Quad.plus(a: Quad, b: Quad) -> Quad { Quad { re: a.re + b.re, im: a.im + b.im
 fn Quad.minus(a: Quad, b: Quad) -> Quad { Quad { re: a.re - b.re, im: a.im - b.im } }
 
 @inline(always)
-priv fn Quad.times(a: Quad, b: Quad) -> Quad {
+fn Quad.times(a: Quad, b: Quad) -> Quad {
     // Standard WebAssembly has no exact fused multiply-add instruction.
     if std.os.target() is .Wasm {
         return Quad { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
@@ -183,7 +184,7 @@ priv fn rows(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
      Quad { re: r2, im: i2 }, Quad { re: r3, im: i3 })
 }
 
-priv fn make_packed(m: u64, real: bool) -> Packed {
+priv fn make_packed(m: u64, real: bool, tiled: bool = false) -> Packed {
     let turns: Vec<Quad> = Vec.new()
     let twiddles: Vec<Factors> = Vec.new()
     if m >= 16 {
@@ -209,7 +210,7 @@ priv fn make_packed(m: u64, real: bool) -> Packed {
         order[k] = order[k / 4] / 4 + (k % 4) * (entries / 4)
     }
     Packed {
-        size: m
+        size: m, tiled
         turns: move turns
         twiddles: move twiddles
         order: move order
@@ -246,13 +247,6 @@ priv fn opening_index(step: u64, count: u64) -> u64
     let col = 4 * (step / 64) + step % 4
     row * (count / 16) + col
 }
-
-/// The Intel Linux measurements favor tiles and a fused forward join.
-/// The M4 Pro favors sequential stores and a separate split. Use the
-/// compile-time target to keep the other backends on the portable path
-/// without requiring access to the host CPU from a downstream package.
-@inline(always)
-priv fn tiled_target() -> bool { std.os.linux() }
 
 /// The large real path always has a whole number of opening tiles.
 priv fn tiled_open(x: [f32], order: [u64], mut to: [Quad])
@@ -455,7 +449,7 @@ priv fn packed_forward(p: Packed, mut work: [Quad], input: [f32], mut bins: [Com
     if p.size == 8 { return forward_sixteen(input, mut bins) }
     if p.size == 16 { return forward_registers(input, mut bins, p.turns, p.twiddles) }
     if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
-    if work.len() >= 16384 && tiled_target() {
+    if work.len() >= 16384 && p.tiled {
         tiled_open(input, p.order, mut work)
         finish_quarters(mut work, p.twiddles, first_radix(p.size) / 4)
         join_spectrum(work, p.twiddles[p.twiddles.len() - work.len() / 4..], p.turns, mut bins)
@@ -474,7 +468,7 @@ priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output:
     // Reuse the validated destination as scratch for the inverse input.
     merge(bins, p.turns, mut output)
     if work.len() >= 16384 {
-        if tiled_target() { tiled_open(output, p.order, mut work) }
+        if p.tiled { tiled_open(output, p.order, mut work) }
         else { open(output, p.order, mut work) }
         finish_quarters(mut work, p.twiddles, first_radix(p.size) / 4)
         join_output(work, p.twiddles[p.twiddles.len() - work.len() / 4..], mut output)

@@ -307,6 +307,7 @@ priv struct Axis {
     n: u64
     m: u64
     fft: Network
+    fused: bool
     chirp: Vec<Complex>
     kernel: Vec<Complex>
     order: Vec<u64>
@@ -325,11 +326,14 @@ priv fn Network.run(fft: Network, mut line: [Complex], mut work: Scratch) {
     }
 }
 
-priv fn make_axis(n: u64) -> Axis {
+priv fn make_axis(n: u64, method: Kernel = .General) -> Axis {
     // Rader's cyclic convolution fits exactly in one binary transform at
     // these primes. Three generates every nonzero index for both lengths.
     let rader = n == 257 || n == 65537
     let m = if rader { n - 1 } else { convolution_size(n) }
+    // A real odd row only needs frequencies 0..floor(n/2). Its lag
+    // interval is [1-n, floor(n/2)]. Halve the padding when it still fits.
+    if method is .HalfChirp && m > n && n + n / 2 <= m / 2 { m /= 2 }
     let fft: Network = if m >= 32 && (m & (m - 1)) == 0 {
         .Binary(make_packed(m, false))
     } else if m >= 28 && m % 7 == 0 {
@@ -337,7 +341,7 @@ priv fn make_axis(n: u64) -> Axis {
     } else {
         .Smooth(Mixed.new(m))
     }
-    let axis = Axis { n, m, fft: move fft, chirp: Vec.new(), kernel: Vec.new(), order: Vec.new() }
+    let axis = Axis { n, m, fused: !(method is .General), fft: move fft, chirp: Vec.new(), kernel: Vec.new(), order: Vec.new() }
     if m == n { return move axis }
     axis.kernel = Vec.filled(m, zero())
     if rader {
@@ -355,7 +359,7 @@ priv fn make_axis(n: u64) -> Axis {
         for k in 0..n {
             let w = root_of_unity(k * k, 2 * n)
             axis.chirp.push(w)
-            axis.kernel[k] = w.conj()
+            if m >= 2 * n - 1 || k <= n / 2 { axis.kernel[k] = w.conj() }
             if k != 0 { axis.kernel[m - k] = w.conj() }
         }
     }
@@ -393,12 +397,43 @@ priv fn rader_convolution(a: Axis, mut line: [Complex], mut scratch: Scratch)
     for j in 0..a.m { line[a.order[j]] = scratch.scalar[j] }
 }
 
-priv fn bluestein(fft: Network, chirp: [Complex], kernel: [Complex], mut line: [Complex], mut scratch: Scratch)
-    requires line.len() == kernel.len() && chirp.len() <= line.len() {
-    for j in 0..chirp.len() { line[j] = line[j].times(chirp[j]) }
-    for j in chirp.len()..line.len() { line[j] = zero() }
-    convolve(fft, kernel, mut line, mut scratch)
-    for j in 0..chirp.len() { line[j] = line[j].conj().times(chirp[j]) }
+/// Multiply before scattering the first FFT. The second FFT reads the
+/// conjugated product directly. The adjoint conjugates the input factor
+/// instead of the product, avoiding a second table for the rectangular case.
+priv fn packed_product(p: Packed, kernel: [Complex], mut work: [Quad], mut line: [Complex], adjoint: bool)
+    requires kernel.len() == line.len() && line.len() == 4 * work.len() && work.len() >= 8 {
+    visit_groups(p.order, mut work, [], line, false)
+    finish_packed(mut work, p.twiddles)
+    for j in 0..work.len() {
+        let v = work[j]
+        let w = Quad.gather(kernel, 4 * j)
+        if adjoint {
+            Quad { re: v.re, im: -v.im }.times(w).scatter(mut line, 4 * j)
+        } else {
+            let u = v.times(w)
+            Quad { re: u.re, im: -u.im }.scatter(mut line, 4 * j)
+        }
+    }
+    return packed_complex(p, mut line, mut work)
+}
+
+priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch, adjoint: bool)
+    requires line.len() == a.kernel.len() {
+    if a.fused && a.fft is .Binary(p) {
+        return packed_product(p, a.kernel, mut scratch.packets[..line.len() / 4], mut line, adjoint)
+    }
+    if !adjoint { return convolve(a.fft, a.kernel, mut line, mut scratch) }
+    a.fft.run(mut line, mut scratch)
+    for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) }
+    a.fft.run(mut line, mut scratch)
+}
+
+priv fn bluestein(a: Axis, mut line: [Complex], mut scratch: Scratch)
+    requires line.len() == a.kernel.len() && a.chirp.len() <= line.len() {
+    for j in 0..a.chirp.len() { line[j] = line[j].times(a.chirp[j]) }
+    for j in a.chirp.len()..line.len() { line[j] = zero() }
+    chirp_product(a, mut line, mut scratch, false)
+    for j in 0..a.chirp.len() { line[j] = line[j].conj().times(a.chirp[j]) }
 }
 
 priv fn run_axis(a: Axis, mut line: [Complex], mut scratch: Scratch, inverse: bool)
@@ -410,7 +445,7 @@ priv fn run_axis(a: Axis, mut line: [Complex], mut scratch: Scratch, inverse: bo
     }
     if a.m == n { a.fft.run(mut line, mut scratch) }
     else if a.m < n { rader_convolution(a, mut line, mut scratch) }
-    else { bluestein(a.fft, a.chirp, a.kernel, mut line, mut scratch) }
+    else { bluestein(a, mut line, mut scratch) }
     if inverse {
         let scale = 1.0 / n.to_f64()
         for k in 0..n { line[k] = line[k].conj().scaled(scale) }
@@ -425,7 +460,7 @@ priv struct RealAxis {
     lanes: Vec<Quad>
 }
 
-priv fn make_real_axis(n: u64) -> RealAxis {
+priv fn make_real_axis(n: u64, kernel: Kernel) -> RealAxis {
     let even = n % 2 == 0
     let count = if even { n / 2 } else { n }
     let phases: Vec<Complex> = Vec.new()
@@ -438,7 +473,7 @@ priv fn make_real_axis(n: u64) -> RealAxis {
         lanes.reserve(count / 8)
         for j in 0..count / 8 { lanes.push(Quad.gather(phases, 4 * j + 1)) }
     }
-    RealAxis { axis: make_axis(count), phases: move phases, lanes: move lanes }
+    RealAxis { axis: make_axis(count, kernel), phases: move phases, lanes: move lanes }
 }
 
 @inline(always)
@@ -483,6 +518,20 @@ priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [C
     }
     let done = 4 * lanes.len()
     for k in done + 1..m - done { z[k] = recover(line[k], line[m - k], phases[k]) }
+}
+
+/// The inverse is the real part of the adjoint of the rectangular DFT,
+/// with weight two on the non-DC bins. Conjugating the frequency response
+/// transposes the padded convolution without another kernel or permutation.
+priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Scratch, mut x: [f64])
+    requires line.len() == a.kernel.len() && x.len() == a.chirp.len()
+    requires x.len() > 0 && x.len() <= line.len() && z.len() == x.len() / 2 + 1 {
+    let scale = 1.0 / x.len().to_f64()
+    line[0] = z[0].scaled(scale)
+    for k in 1..z.len() { line[k] = z[k].scaled(2.0 * scale).times(a.chirp[k].conj()) }
+    for k in z.len()..line.len() { line[k] = zero() }
+    chirp_product(a, mut line, mut scratch, true)
+    for k in 0..x.len() { x[k] = line[k].times(a.chirp[k]).re }
 }
 
 priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f64], mut z: [Complex]) {
@@ -570,6 +619,9 @@ priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, 
             let by = 1.0 / n.to_f64()
             for k in 0..x.len() { x[k] = line[k].re * by }
             return
+        }
+        if p.axis.m > p.axis.n && p.axis.m < 2 * p.axis.n - 1 {
+            return half_inverse(p.axis, z, mut line, mut scratch, mut x)
         }
         pack_odd_inverse(z, mut line, p.axis.n)
         run_axis(p.axis, mut line, mut scratch, true)

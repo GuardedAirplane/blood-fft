@@ -1,6 +1,6 @@
 # Native real FFT comparisons
 
-Run from the repository root. The two Blood packages do not import any benchmark code. Use a fresh local directory outside the checkout. Keep the raw files, binary hashes and build log together. [Results and limits](../../docs/comparisons.md) describe the reference runs. The original [pair and grid fixtures](../../BENCHMARKS.md) remain available.
+Run from the repository root. The Blood packages do not import any benchmark code. Use a fresh local directory outside the checkout. Keep the raw files, binary hashes and build log together. [Results and limits](../../docs/comparisons.md) describe the reference runs. The original [pair and grid fixtures](../../BENCHMARKS.md) remain available.
 
 ## Quick start
 
@@ -94,15 +94,47 @@ Check every final bin and sample against double-precision NumPy, using a differe
 
 `cost.csv` contains process medians and ranges in ns per call, worst errors, real points per second for a pair and pooled nearest-rank p95/p99 for at least 100 individual calls. `ratio` is the median of Blood time divided by peer time for each matched repeat. Serial pairs share a process. Parallel pairs use separate processes. Memory runs omit ratios. The broad chart `pairs.svg` counts differences outside 0.97–1.03. Compare identical rows within the same run. Use `family` for the current binary, packed, prime (prime ≥37), remaining, batch and grid groups. Small samples, clock granularity, load and frequency changes limit precision. Treat ranges as descriptive. They do not establish statistical significance.
 
+## Planner panel
+
+Use the full Git history to extract the earlier implementation. Add the same external flags as above when building the probes. The release measurements used FFTW, PFFFT, PocketFFT and the appropriate native vendor backend. To repeat a smaller comparison with just Blood and RealFFT, run the following in Bash.
+
+```bash
+mkdir "$work/previous"
+git archive aae5fc7c75a32cef6710f5e7a48ec3e1c1d625fe | tar xf - -C "$work/previous"
+python3 bench/suite/build.py "$work/adaptive" --planner --baseline "$work/previous"
+for w in 1 2 4; do
+  dir="$work/plan$w"
+  python3 bench/suite/run.py "$work/adaptive" "$dir" --suite planner --workers "$w" --repeats 3
+  python3 bench/suite/report.py "$dir"
+done
+python3 bench/suite/run.py "$work/adaptive" "$work/rss" --suite memory
+python3 bench/suite/report.py "$work/rss"
+python3 scripts/footprint.py --before "$work/previous" --planner --wasm
+```
+
+Apply the affinity settings above on Intel. The build uses the Avx2 profile on x86-64, Neon on arm64 and Portable elsewhere. The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
+
+| Entry | Setup included |
+|---|---|
+| `blood` | Instant choice and materialized plan |
+| `baseline` | Prior general, grid or batch plan at the requested worker budget |
+| `direct` | Current `Plan.new` with default profile |
+| `power`, `oldpower` | Current and prior `PowerOfTwoPlan.new` with defaults |
+| `measured`, `exhaustive` | Planner, trial plans, disposable buffers, all timing and final plan |
+| `reuse` | Fresh planner, in-memory record validation and materialization. A separate Measured run produced the record before timing |
+
+Reusing a record does not reuse twiddles. A reloaded plan can have a different winner from the independent Measured entry. Each series uses separate setup calls. Compare the same workload and precision. For break-even exclude requests that run no trials (a single choice or an oversized Measured request). Divide added setup time by time saved per normalized pair and round up. The cost files do not record the winner, so times alone cannot show a change in algorithm. A slower pair with higher setup cost never pays back. Differences within run-to-run variation should not be used to predict a crossover. See [results](../../docs/planning.md).
+
 ## Unseen validation
 
 Create the draw outside the checkout in a private directory. Share only its printed digest with the implementer. Freeze both binaries, the candidate policy, acceptance criteria and environment before a separate validator opens the file.
 
 ```bash
 python3 bench/suite/cases.py "$vault/draw1.json"
-# After freeze, build both compatible source trees with the same harness.
-python3 bench/suite/build.py "$work/paired" --baseline "$previous"
-python3 bench/suite/run.py "$work/paired" "$vault/results1" --suite holdout --holdout "$vault/draw1.json"
+# Build both compatible source trees with the same harness.
+# Freeze these binaries and the policy before validation.
+python3 bench/suite/build.py "$work/paired" --planner --baseline "$previous"
+python3 bench/suite/run.py "$work/paired" "$vault/results1" --suite holdout --repeats 5 --holdout "$vault/draw1.json"
 python3 bench/suite/report.py "$vault/results1" --validate "$vault/draw1.json"
 # For a later release, supply every previous draw including abandoned ones
 python3 bench/suite/cases.py "$vault/draw2.json" "$vault/draw1.json"

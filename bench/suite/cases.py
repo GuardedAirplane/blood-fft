@@ -12,6 +12,10 @@ FOCUS = [32, 96, 256, 441, 480, 512, 960, 997, 1024, 1152, 1536, 1920, 2048,
          3528, 4093, 4096, 8192, 11025, 44100, 48000, 65536, 65537, 262144, 1048576]
 GRIDS = [(17, 31), (256, 256), (512, 512), (16, 15, 32), (32, 64, 128)]
 BATCHES = [(8, 480), (64, 1024), (16, 997)]
+# Additional Blood entries exported by --planner builds.
+SEARCH = ["measured", "exhaustive", "reuse", "direct", "power", "oldpower"]
+
+
 # Keep all 38 historical tuning lengths out of both blind draws.
 KNOWN = set(FOCUS) | {16, 64, 128, 1000, 16384, 175, 257, 448, 509, 1120, 1440, 2000,
                        3072, 4410, 8191, 22050, 88200, 131072, 524288}
@@ -51,6 +55,9 @@ def workloads(suite, workers, holdout):
             raise ValueError("invalid or overlapping holdout")
     elif suite == "broad":
         sizes = broad()
+    elif suite == "planner":
+        sizes = ([33, 154, 441, 480, 511, 997, 1002, 1024, 1331, 1536, 1633, 4093, 44100] if workers == 1 else [])
+        sizes += [65536, 131072, 262144, 524288, 1048576]
     elif suite == "focus":
         sizes = FOCUS if workers == 1 else [65536, 262144, 1048576]
     elif suite == "memory":
@@ -58,9 +65,9 @@ def workloads(suite, workers, holdout):
     else:
         sizes = [1, 32, 480, 997, 1024] if workers == 1 else [65536]
     result = [((n,), False) for n in sizes]
-    if suite in ("focus", "smoke"):
+    if suite in ("focus", "smoke", "planner"):
         result.extend((shape, True) for shape in BATCHES)
-        result.extend((shape, False) for shape in (GRIDS if suite == "focus" else GRIDS[::3]))
+        result.extend((shape, False) for shape in (GRIDS if suite != "smoke" else GRIDS[::3]))
     return [(shape, batch, bits) for shape, batch in result for bits in (32, 64)]
 
 

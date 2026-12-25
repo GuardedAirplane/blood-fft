@@ -1,0 +1,41 @@
+namespace fft.tune
+
+@derive(Copy, Eq)
+pub enum Mode { Measured, Exhaustive }
+
+/// Wall time depends on the host. Bound the work instead. Avoid comparing
+/// a single candidate or allocating large trial buffers for Measured.
+fn budget(mode: Mode, points: u64, choices: u64) -> u64 {
+    if choices < 2 { return 0 }
+    if mode is .Exhaustive { return choices }
+    if points > (1u64 << 21) { return 0 }
+    std.num.min(choices, 4)
+}
+
+fn repeats(mode: Mode, n: u64) -> u64 requires n > 0 {
+    let target = if mode is .Measured { 4096u64 } else { 32768u64 }
+    std.num.min(32, std.num.max(1, target / n))
+}
+
+/// Favor Instant on near ties. In particular a zero or backward clock
+/// must never make a later candidate look artificially inexpensive.
+@derive(Copy)
+struct Race {
+    best: u64
+    winner: u64
+    valid: bool
+}
+
+fn start() -> Race { Race { best: 0, winner: 0, valid: true } }
+
+fn score(mut race: Race, index: u64, mut times: Vec<u64>) {
+    times.sort_u64()
+    if times[0] == 0 { race.valid = false }
+    let median = times[times.len() / 2]
+    if index == 0 || median < race.best - race.best / 32 {
+        race.best = median
+        race.winner = index
+    }
+}
+
+fn winner(race: Race) -> u64 { if race.valid { race.winner } else { 0 } }

@@ -7,7 +7,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def workspace(folder, source_root, *, parallel=False, executable=False):
+def workspace(folder, source_root, *, parallel=False, executable=False, tune=False):
     folder.mkdir(exist_ok=True)
     probe = folder / "probe"
     probe.mkdir()
@@ -15,10 +15,12 @@ def workspace(folder, source_root, *, parallel=False, executable=False):
     deps = []
     if (source_root / "fft/package.blood").is_file():
         module = "fft.real"
-        for name in (["fft", "parallel"] if parallel else ["fft"]):
+        for name in ["fft"] + (["parallel"] if parallel else []) + (["tune"] if tune else []):
             shutil.copytree(source_root / name, folder / name, ignore=shutil.ignore_patterns(".blood"))
             members.append(f'"{name}"')
         deps.append('Dep { name: "fft" }')
+        if tune:
+            deps.append('Dep { name: "fft.tune", caps: [.Clock] }')
         if parallel:
             deps.append('Dep { name: "fft.parallel", caps: [.Scheduler] }')
     else:
@@ -43,7 +45,7 @@ def workspace(folder, source_root, *, parallel=False, executable=False):
     )
     entry = "main" if executable else "root"
     ffi = '' if executable else ', ffi: Ffi { symbols: ["trial_*"] }'
-    caps = ".Scheduler" if parallel else ""
+    caps = ", ".join(c for c, on in [(".Scheduler", parallel), (".Clock", tune)] if on)
     (probe / "package.blood").write_text(
         f'Package {{ name: "probe", entry: "probe.{entry}", deps: [{", ".join(deps)}], '
         f'caps: [{caps}]{ffi} }}\n'

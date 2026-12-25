@@ -1,0 +1,47 @@
+namespace fft.real
+
+test "choice data is exact, bounded and portable between compatible planners" {
+    let key = fft.CacheKey { machine: 7, build: 19 }
+    let p = Planner.grid([17, 33], 3, .Neon)?
+    assert p.select(p.count() - 1)
+    let bytes = p.save(key)
+    let q = Planner.grid([17, 33], 3, .Neon)?
+    let initial = q.choice()
+    assert p.choice() != initial
+    for j in 0..bytes.len() {
+        bytes[j] = bytes[j] ^ 1
+        assert !q.restore(key, bytes)
+        bytes[j] = bytes[j] ^ 1
+        assert !q.restore(key, bytes[..j])
+    }
+    assert !q.restore(fft.CacheKey { machine: 9, build: 19 }, bytes)
+    assert !q.restore(fft.CacheKey { machine: 7, build: 20 }, bytes)
+    assert !q.select(q.count()) && q.choice() == initial
+    assert q.restore(key, bytes) && p.choice() == q.choice()
+    let other = fft.real.single.Planner.grid([17, 33], 3, .Neon)?
+    assert !other.restore(key, bytes)
+    for mismatch in [Planner.grid([33, 17], 3, .Neon)?, Planner.batch(33, 17, 3, .Neon)?,
+                     Planner.grid([17, 33], 4, .Neon)?, Planner.grid([17, 33], 3, .Avx2)?] {
+        let fresh = mismatch.clone()
+        assert !fresh.restore(key, bytes)
+    }
+}
+
+test "every row choice reconstructs independent spectra including rectangular chirps" {
+    for n in [1u64, 11, 22, 33, 56, 113, 259, 1001, 4096] {
+        let p = Planner.row(n)?
+        for i in 0..p.count() {
+            assert p.select(i)
+            let plan = p.plan()?
+            let z = empty_bins(plan)
+            z[0].re = n.to_f64()
+            if n > 1 { z[1].im = -0.5 * n.to_f64() }
+            let y = Vec.filled(n, 0.0f64)
+            plan.inverse(z, mut y)?
+            for j in 0..n {
+                let phase = 2.0 * std.f64.PI * j.to_f64() / n.to_f64()
+                assert (y[j] - 1.0 - phase.sin()).abs() < 1e-11
+            }
+        }
+    }
+}

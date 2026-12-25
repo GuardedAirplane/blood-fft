@@ -1,0 +1,229 @@
+/// Instant decisions are pure with respect to the workload and host.
+/// No clock, file, worker pool or benchmark is involved.
+namespace fft.real
+
+@derive(Copy, Eq, Show)
+pub enum Kernel { Binary, Packets, Rader, General, Chirp, HalfChirp }
+
+@derive(Copy)
+priv struct Row {
+    kernel: Kernel
+    tiled: bool
+    generator: u64
+}
+
+priv fn prefer_tiles(n: u64, cpu: fft.Cpu) -> bool {
+    // A radix-eight opening reads twice as many streams per iteration.
+    // Wide-vector profiles benefit from blocking smaller working sets.
+    if n < 131072 { return false }
+    let budget = if cpu.vector_bytes() >= 32 { 1048576u64 }
+                 else if first_radix(n / 2) == 8 { 4194304u64 } else { 8388608u64 }
+    n * std.mem.size_of<f64>() >= budget
+}
+
+priv type Length = u64 where self > 0 && self <= 1073741824
+
+priv fn instant_row(size: Length, cpu: fft.Cpu) -> Row {
+    let n: u64 = size
+    if n >= 2 && (n & (n - 1)) == 0 {
+        return Row { kernel: .Binary, tiled: prefer_tiles(n, cpu), generator: 0 }
+    }
+    if n % 2 == 0 && can_pack(n / 2) {
+        return Row { kernel: .Packets, tiled: false, generator: 0 }
+    }
+    let generator = prime_generator(n)
+    if generator != 0 { return Row { kernel: .Rader, tiled: false, generator } }
+    let count = if n % 2 == 0 { n / 2 } else { n }
+    let m = convolution_size(count)
+    if m > count && count != 257 && count != 65537 {
+        if count == n && n + n / 2 <= m / 2 {
+            return Row { kernel: .HalfChirp, tiled: false, generator: 0 }
+        }
+        return Row { kernel: .Chirp, tiled: false, generator: 0 }
+    }
+    Row { kernel: .General, tiled: false, generator: 0 }
+}
+
+@derive(Copy, Eq)
+priv enum Layout { Row, Batch, Grid }
+
+/// A choice describes an implementation, never a pointer or workspace.
+@derive(Copy, Eq, Show)
+pub struct Choice {
+    pub kernel: Kernel
+    pub tiled: bool
+    pub block: u64
+    pub workers: u64
+}
+
+pub struct Planner {
+    priv layout: Layout
+    priv shape: Vec<u64>
+    priv cpu: fft.Cpu
+    priv limit: u64
+    priv total: u64
+    priv generator: u64
+    priv choices: Vec<Choice>
+    priv selected: u64
+}
+
+pub fn Planner.row(n: u64, workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+    planner([n], .Row, workers, cpu)?
+}
+
+pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+    planner([count, n], .Batch, workers, cpu)?
+}
+
+pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+    planner(shape, .Grid, workers, cpu)?
+}
+
+priv fn add_choice(mut p: Planner, c: Choice) {
+    for other in p.choices { if c == other { return } }
+    p.choices.push(c)
+}
+
+priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Planner fails { Error } {
+    if workers == 0 { fail .UnsupportedLength }
+    let total = element_count(shape)?
+    let n = shape[shape.len() - 1]
+    let valid = Length.check(n) ?? { fail .UnsupportedLength }
+    let row = instant_row(valid, cpu)
+    let dims: Vec<u64> = Vec.with_capacity(shape.len())
+    for dim in shape { dims.push(dim) }
+    let p = Planner {
+        layout, total, shape: move dims, cpu, limit: workers, generator: row.generator
+        choices: Vec.new(), selected: 0
+    }
+    let rows = total / n
+    let quarters = layout is .Row && row.kernel is .Binary && n >= 65536
+    let max_workers = std.num.min(workers, if quarters { 4u64 } else { std.num.min(rows, 64) })
+    // The four-quarter kernel issues four tasks at once. It can use a
+    // narrower pool, but a two-worker budget must never start four workers.
+    let width = 1u64
+    let bytes = total * std.mem.size_of<f64>()
+    // Each prime row runs two padded real transforms per direction.
+    // Count that work before applying the scheduling threshold.
+    let convolution = layout is .Batch && row.kernel is .Rader &&
+                      2 * rows * rader_width(n - 1) * std.mem.size_of<f64>() >= 262144
+    if (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
+        width = std.num.min(max_workers, 4)
+    }
+    let initial = Choice { kernel: row.kernel, tiled: row.tiled, block: 1, workers: width }
+    add_choice(mut p, initial)
+    let serial = initial
+    serial.workers = 1
+    add_choice(mut p, serial)
+    let wide = serial
+    wide.workers = max_workers
+    add_choice(mut p, wide)
+    // Consider different row engines and opening traversals before the
+    // intermediate worker counts. The short search takes only a prefix.
+    let other = serial
+    if row.kernel is .Binary {
+        if n >= 131072 { other.tiled = !row.tiled }
+    } else {
+        other.kernel = .General
+    }
+    add_choice(mut p, other)
+    let blocked = layout is .Grid && rows >= 8 && n >= 8
+    let count = 1u64
+    while true {
+        for choice in [serial, other] {
+            let c = choice
+            c.workers = count
+            if quarters && count > 1 && c != wide { continue }
+            add_choice(mut p, c)
+            if blocked {
+                for tile in [4u64, 8] {
+                    c.block = tile
+                    add_choice(mut p, c)
+                }
+            }
+        }
+        if count == max_workers { break }
+        count = std.num.min(count * 2, max_workers)
+    }
+    move p
+}
+
+pub fn Planner.count(p: Planner) -> u64 { p.choices.len() }
+pub fn Planner.choice(p: Planner) -> Choice { p.choices[p.selected] }
+pub fn Planner.limit(p: Planner) -> u64 { p.limit }
+pub fn Planner.len(p: Planner) -> u64 { p.total }
+
+/// Index zero is always Instant. An invalid index leaves the selection intact.
+pub fn Planner.select(mut p: Planner, index: u64) -> bool {
+    if index >= p.count() { return false }
+    p.selected = index
+    true
+}
+
+priv fn selected_row(p: Planner) -> Row {
+    let c = p.choice()
+    Row { kernel: c.kernel, tiled: c.tiled, generator: p.generator }
+}
+
+/// Materialize a single serial row without linking grid or task code.
+pub fn Planner.plan(p: Planner) -> Plan fails { Error } {
+    if !(p.layout is .Row) || p.choice().workers != 1 { fail .UnsupportedLength }
+    make_plan(p.shape[0], selected_row(p))
+}
+
+/// Serial execution, including a batch of independent rows.
+pub fn Planner.serial(p: Planner) -> NdPlan fails { Error } {
+    if p.choice().workers != 1 { fail .UnsupportedLength }
+    build_grid(p.shape, !(p.layout is .Grid), selected_row(p), p.choice().block)?
+}
+
+/// A serial choice does not allocate workers or issue tasks.
+pub fn Planner.parallel(p: Planner) -> ParallelPlan fails { Error } {
+    let c = p.choice()
+    let grid = build_grid(p.shape, !(p.layout is .Grid), selected_row(p), c.block)?
+    let plan = allocate_workers(move grid, c.workers)
+    if p.layout is .Row { plan.quarters = c.workers }
+    move plan
+}
+
+/// Fixed little-endian data. Rebuild the entire descriptor on restore, so
+/// untrusted words can only nominate a member of the current candidate set.
+priv fn record(p: Planner, key: fft.CacheKey, index: u64) -> Vec<u8> requires index < p.count() {
+    let c = p.choices[index]
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(index)
+    b.push_str("fft/0.1.0/1/real/interleaved/unit-stride/inverse-scaled")
+    b.push_u64_le(key.machine)
+    b.push_u64_le(key.build)
+    b.push_u64_le(std.os.target_os().to_u64())
+    b.push_u64_le(p.cpu.vector_bytes())
+    b.push_u64_le(std.mem.size_of<f64>())
+    b.push_byte(match p.layout { .Row => 1, .Batch => 2, .Grid => 3 })
+    b.push_u64_le(p.limit)
+    let n = p.shape[p.shape.len() - 1]
+    b.push_u64_le(n)
+    b.push_u64_le(n / 2 + 1)
+    for dim in p.shape { b.push_u64_le(dim) }
+    b.push_byte(match c.kernel { .Binary => 1, .Packets => 2, .Rader => 3, .General => 4, .HalfChirp => 5, .Chirp => 6 })
+    b.push_byte(if c.tiled { 1 } else { 0 })
+    b.push_u64_le(c.block)
+    b.push_u64_le(c.workers)
+    move b.into_vec()
+}
+
+pub fn Planner.save(p: Planner, key: fft.CacheKey) -> Vec<u8> {
+    if key.build == 0 || key.machine == 0 { return Vec.new() }
+    record(p, key, p.selected)
+}
+
+/// Reject incompatible, incomplete or unknown records without changing p.
+pub fn Planner.restore(mut p: Planner, key: fft.CacheKey, data: [u8]) -> bool {
+    if data.len() < 8 || key.build == 0 || key.machine == 0 { return false }
+    let index = std.bytes.load_u64_le(data, 0)
+    if index >= p.count() { return false }
+    let expected = record(p, key, index)
+    if expected.len() != data.len() { return false }
+    for i in 0..data.len() { if data[i] != expected[i] { return false } }
+    p.selected = index
+    true
+}

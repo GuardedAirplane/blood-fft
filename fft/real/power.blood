@@ -10,9 +10,9 @@ pub struct PowerOfTwoPlan {
 priv fn binary_scratch(n: u64) -> u64 { if n <= 64 { 0 } else { n / 8 } }
 
 /// A packed transform needs at least one pair of real samples.
-pub fn PowerOfTwoPlan.new(n: u64) -> PowerOfTwoPlan fails { Error } {
+pub fn PowerOfTwoPlan.new(n: u64, cpu: fft.Cpu = .Portable) -> PowerOfTwoPlan fails { Error } {
     if n < 2 || n > (1u64 << 30) || (n & (n - 1)) != 0 { fail .UnsupportedLength }
-    PowerOfTwoPlan { table: make_packed(n / 2, true), work: Vec.filled(binary_scratch(n), quad_zero()) }
+    PowerOfTwoPlan { table: make_packed(n / 2, true, prefer_tiles(n, cpu)), work: Vec.filled(binary_scratch(n), quad_zero()) }
 }
 
 pub fn PowerOfTwoPlan.len(p: PowerOfTwoPlan) -> u64 { 2 * p.table.size }

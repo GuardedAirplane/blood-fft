@@ -19,6 +19,8 @@ def specialize(source: str) -> str:
             result.append(line)
             continue
         line = line.replace("fft.real", "fft.real.single").replace("fft.parallel", "fft.parallel.single")
+        for module in ("fft.tune", "fft.cache"):
+            line = line.replace("namespace " + module, "namespace " + module + ".single")
         line = line.replace("f64", "f32").replace("@align(64)", "@align(32)")
         line = line.replace("64-byte boundary", "32-byte boundary").replace("32-byte vector", "16-byte vector")
         # Two f32 packets fit the 64-byte implicit copy budget.
@@ -36,8 +38,8 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power")]
-    for src in [*sources, ROOT / "parallel/tasks.blood"]:
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power", "planner")]
+    for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if args.check:

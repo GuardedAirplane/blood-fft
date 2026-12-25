@@ -1,0 +1,6 @@
+Package {
+    name: "fft.cache"
+    version: "0.1.0"
+    deps: [Dep { name: "fft" }]
+    caps: [.Fs]
+}

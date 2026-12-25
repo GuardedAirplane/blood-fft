@@ -13,20 +13,67 @@ from bench import ROOT, rust
 from consumer import workspace, build
 
 
-def blood(out, source, name):
+def adaptive(template, kind, module, bits):
+    profile = {"x86_64": "Avx2", "aarch64": "Neon", "arm64": "Neon"}.get(platform.machine(), "Portable")
+    if kind == "batch":
+        workload = "batch(n, shape[0], workers"
+    elif kind in ("grid", "parallel"):
+        workload = "grid(shape, workers"
+    else:
+        workload = "row(n, workers"
+    planner = f"{module}.Planner.{workload}, .{profile}) ?? {{ return 0 }}"
+    parallel = kind in ("quarters", "parallel", "batch")
+    tune = "fft.tune.single" if bits == 32 else "fft.tune"
+    search = tune + (".search_parallel" if parallel else ".search")
+    method = "parallel" if parallel else "plan" if kind == "row" else "serial"
+    # A cache hit rebuilds tables. Produce a valid record before starting the timer.
+    setup = f"""let key = fft.CacheKey {{ machine: 1, build: 1 }}
+        let data: Vec<u8> = []
+        if cfg[5] == 3 {{
+            let old = {planner}
+            let _ = {search}(mut old, .Measured) ?? {{ return 0 }}
+            data = old.save(key)
+        }}
+        let begin = std.perf.now_ns()
+        let p = {planner}
+        if cfg[5] == 3 {{
+            if !p.restore(key, data) {{ return 0 }}
+        }} else if cfg[5] > 0 {{
+            let mode: fft.tune.Mode = if cfg[5] == 1 {{ .Measured }} else {{ .Exhaustive }}
+            let _ = {search}(mut p, mode) ?? {{ return 0 }}
+        }}"""
+    return (template.replace("let begin = std.perf.now_ns()", setup)
+            .replace("CONSTRUCT", f"p.{method}() ?? {{ return 0 }}")
+            .replace("POOL", "fft.parallel.Pool, std.sys.Clock.Live"))
+
+
+def blood(out, source, name, planner=False):
     folder = out / (name + "-workspace")
-    workspace(folder, source, parallel=True)
+    adaptive_build = planner and name == "blood"
+    workspace(folder, source, parallel=True, tune=adaptive_build)
     template = (HERE / "measure.blood.in").read_text()
     code = "namespace probe\n\npub fn root() -> u64 { 1 }\n"
     for bits in (32, 64):
         module = "fft.real.single" if bits == 32 else "fft.real"
-        for kind, init in [
+        plans = [
             ("row", "Plan.new(n)"), ("quarters", "Plan.new(n)"),
             ("grid", "NdPlan.new(shape)"), ("parallel", "ParallelPlan.new(shape, workers)"),
             ("batch", "ParallelPlan.batch(n, shape[0], workers)"),
-        ]:
-            suffix = "_parallel" if kind == "quarters" else ""
-            code += (template.replace("KIND", kind).replace("BITS", str(bits))
+        ]
+        if planner:
+            plans.append(("power", "PowerOfTwoPlan.new(n)"))
+        for kind, init in plans:
+            trial = template
+            if adaptive_build and kind != "power":
+                trial = adaptive(template, kind, module, bits)
+                if kind == "row":
+                    code += (template.replace("KIND", "direct").replace("BITS", str(bits))
+                             .replace("REAL", f"f{bits}").replace("MODULE", module)
+                             .replace("POOL", "fft.parallel.Pool")
+                             .replace("CONSTRUCT", f"{module}.Plan.new(n) ?? {{ return 0 }}")
+                             .replace("FORWARD", "forward").replace("INVERSE", "inverse"))
+            suffix = "_parallel" if kind == "quarters" and not adaptive_build else ""
+            code += (trial.replace("KIND", kind).replace("BITS", str(bits))
                      .replace("REAL", f"f{bits}").replace("MODULE", module)
                      .replace("POOL", "fft.parallel.Pool")
                      .replace("CONSTRUCT", f"{module}.{init} ?? {{ return 0 }}")
@@ -49,6 +96,7 @@ COMMON = ["-O3", "-fPIC", "-mcpu=native" if platform.machine() in ("arm64", "aar
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("out", type=Path, help="new output directory")
+    cli.add_argument("--planner", action="store_true", help="use Instant and include offline search probes")
     cli.add_argument("--baseline", type=Path, help="compatible previous fft source tree")
     # Vendor compatibility APIs can have identical library and symbol names.
     fft = cli.add_mutually_exclusive_group()
@@ -64,9 +112,9 @@ def main():
     args = cli.parse_args()
     out = args.out.resolve()
     out.mkdir()
-    blood(out, ROOT, "blood")
+    blood(out, ROOT, "blood", args.planner)
     if args.baseline:
-        blood(out, args.baseline, "baseline")
+        blood(out, args.baseline, "baseline", args.planner)
     shutil.copyfile(rust(out), out / "rust.so")
     for name in ("fftw", "aocl", "fftz", "armpl"):
         prefix = getattr(args, name)

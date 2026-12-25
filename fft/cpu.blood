@@ -1,0 +1,25 @@
+/// Locality hints only. None of these profiles enables instructions.
+namespace fft
+
+@derive(Copy, Eq, Show)
+pub enum Cpu { Portable, Neon, Avx2, Avx512 }
+
+/// Applications with Env can pass std.os.host_arch(). Blood's native
+/// x86-64 targets assume v3. The v4 check includes OS support for ZMM.
+pub fn cpu_for(arch: Option<std.os.CpuArch>) -> Cpu {
+    if arch is .Some(cpu) {
+        if cpu is .Aarch64 { return .Neon }
+        if std.cpu.has_avx512_v4() { return .Avx512 }
+        return .Avx2
+    }
+    .Portable
+}
+
+pub fn Cpu.vector_bytes(cpu: Cpu) -> u64 {
+    match cpu { .Portable => 0, .Neon => 16, .Avx2 => 32, .Avx512 => 64 }
+}
+
+/// Nonzero application IDs. Include processor model, enabled features,
+/// cache topology and scheduling policy in machine, compiler and flags in build.
+@derive(Copy)
+pub struct CacheKey { pub machine: u64, pub build: u64 }

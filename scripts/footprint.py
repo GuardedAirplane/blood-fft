@@ -17,29 +17,54 @@ process.exitCode = wasi.start(new WebAssembly.Instance(module, wasi.getImportObj
 """
 
 
-def program(module, bits, kind):
+def program(module, bits, kind, wasm=False):
     namespace = module + (".single" if bits == 32 else "")
-    shape = {"Plan": "1024", "PowerOfTwoPlan": "1024", "NdPlan": "[4, 1024]",
-             "ParallelPlan": "[4, 1024], 2"}[kind]
-    # The unit impulse at (0, 1) has value -i at (0, 256) in either rank.
-    body = f"""let p = {namespace}.{kind}.new({shape}) ?? {{ return 1 }}
+    shapes = {"Plan": "1024", "PowerOfTwoPlan": "1024", "NdPlan": "[4, 1024]",
+              "ParallelPlan": "[4, 1024], 2"}
+    if kind in shapes:
+        setup = f"let p = {namespace}.{kind}.new({shapes[kind]}) ?? {{ return 1 }}"
+        quarter = 256
+    else:
+        # A multiple of four with a residual prime factor. Both the fused
+        # and general Bluestein implementations are candidates.
+        setup = f"let request = {namespace}.Planner.row(1540) ?? {{ return 1 }}\n"
+        if kind == "Search":
+            if wasm:
+                # Blood 0.0.22 cannot link Clock.Live on wasm32-wasip1.
+                # Exercise the deterministic fallback with an injected clock.
+                setup += """let initial = request.choice()
+provide { std.sys.Clock.Fixed } {
+    let tried = fft.tune.search(mut request, .Measured) ?? { return 1 }
+    if tried < 2 || request.choice() != initial { return 1 }
+}
+"""
+            else:
+                setup += "let _ = fft.tune.search(mut request, .Measured) ?? { return 1 }\n"
+        setup += """let key = fft.CacheKey { machine: 1, build: 1 }
+let bytes = request.save(key)
+if !request.restore(key, bytes) { return 1 }
+let p = request.plan() ?? { return 1 }"""
+        quarter = 385
+    # A unit impulse at offset one has value -i at a quarter of the row.
+    body = f"""{setup}
 let x = Vec.filled(p.len(), 0.0f{bits})
 x[1] = 1.0
 let z = Vec.filled(p.bins(), {namespace}.Complex {{ re: 0.0, im: 0.0 }})
 p.forward(x, mut z) ?? {{ return 2 }}
-if !((z[256].im + 1.0).abs() < 0.00001) {{ return 3 }}
+if !((z[{quarter}].im + 1.0).abs() < 0.00001) {{ return 3 }}
 p.inverse(z, mut x) ?? {{ return 4 }}
 if (x[1] - 1.0).abs() < 0.00001 {{ 0 }} else {{ 5 }}"""
     if kind == "ParallelPlan":
         pool = "std.tasks.PoolTasks" if module == "rfft" else "fft.parallel.Pool"
         body = f"provide {{ {pool} }} {{\n" + textwrap.indent(body, "    ") + "\n}"
-    return "namespace probe\n\npub fn main() -> u8 {\n" + textwrap.indent(body, "    ") + "\n}\n"
+    clock = " needs { std.sys.Clock }" if kind == "Search" and not wasm else ""
+    return f"namespace probe\n\npub fn main() -> u8{clock} {{\n" + textwrap.indent(body, "    ") + "\n}\n"
 
 
 def measure(folder, source, bits, kind, args):
-    module = workspace(folder, source, parallel=kind == "ParallelPlan", executable=True)
-    (folder / "probe/main.blood").write_text(program(module, bits, kind))
+    module = workspace(folder, source, parallel=kind == "ParallelPlan", executable=True, tune=kind == "Search")
     for wasm in ([False, True] if args.wasm else [False]):
+        (folder / "probe/main.blood").write_text(program(module, bits, kind, wasm))
         output = folder / ("app.wasm" if wasm else "app")
         flags = ["blood", "build", "probe.main", "--release", "--opt", args.opt]
         flags += ["--target", "wasm32-wasip1", "--lto", "thin"] if wasm else ["--lto", "full"]
@@ -62,14 +87,17 @@ def run(out, args):
         if source is None:
             continue
         cases = [(32, "Plan"), (64, "Plan"), (64, "NdPlan"), (64, "ParallelPlan")]
-        if label == "after":
+        if label == "after" or (args.planner and (source / "fft/package.blood").exists()):
             cases += [(32, "PowerOfTwoPlan"), (64, "PowerOfTwoPlan")]
+        if label == "after" and args.planner:
+            cases += [(64, "Planner"), (64, "Search")]
         for bits, kind in cases:
             measure(out / f"{label}-f{bits}-{kind}", source, bits, kind, args)
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--planner", action="store_true", help="compare compact clients and include f64 planning")
     cli.add_argument("--before", type=Path, help="Extracted rfft revision with parallel grids")
     cli.add_argument("--opt", choices=["3", "z"], default="3", help="Optimize for speed (3) or size (z)")
     cli.add_argument("--wasm", action="store_true", help="Also run WASI executables with Node")

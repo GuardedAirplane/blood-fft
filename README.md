@@ -2,14 +2,14 @@
 
 Real fast Fourier transforms in Blood 0.0.22. Both single and double precision support arbitrary positive lengths, row-major arrays of any rank and parallel batches. A plan owns its tables and workspace. You own the input and output buffers. The inverse includes normalization.
 
-**0.1.0 is in private development.** There is no public release tag. The library has no external dependencies or FFI. The `fft` package needs no capabilities. The optional `fft.parallel` package schedules work on Blood Tasks.
+**Version 0.1.0** is distributed as an MIT-licensed Git package. The library has no external dependencies or FFI. The `fft` package needs no capabilities. The optional `fft.parallel`, `fft.tune` and `fft.cache` packages add scheduling, offline timing and file storage independently.
 
 ## Try it
 
-From a Blood 0.0.22 project with read access, add the core and commit the resulting `package.lock`. Serial applications can set `caps: []`, including for multidimensional transforms.
+From a [Blood](https://blood-lang.org/) 0.0.22 project, add the core and commit the resulting `package.lock`. Serial applications can set `caps: []`, including for multidimensional transforms.
 
 ```sh
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --branch main --path fft --name fft
+blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path fft --name fft
 blood check
 ```
 
@@ -48,7 +48,7 @@ Each namespace provides the same constructors, `len()`, `bins()`, `forward(input
 | Constructor | Input layout | Execution |
 |---|---|---|
 | `Plan.new(n)` | One row of n real values | Serial by default. Optional `forward_parallel` and `inverse_parallel` |
-| `PowerOfTwoPlan.new(n)` | One row, power of two from 2 through 2³⁰ | Serial, [smaller executable](BENCHMARKS.md#release-executables) |
+| `PowerOfTwoPlan.new(n)` | One row, power of two from 2 through 2³⁰ | Serial, [smaller executable](docs/planning.md#stripped-executables) |
 | `NdPlan.new(shape)` | Flat row-major array, last dimension contiguous | Serial, separable along each axis |
 | `ParallelPlan.new(shape, workers)` | Same as NdPlan | Rows and then independent lines along outer axes |
 | `ParallelPlan.batch(n, count, workers)` | count independent contiguous rows of n values | Parallel across rows, with no transform between rows |
@@ -68,10 +68,10 @@ test "small audio block" {
 
 ## Parallel execution
 
-Keep the core dependency. Add `.Scheduler` to the application's `caps` and grant it only to the task adapter. Both dependencies must resolve to the same revision. When updating, run `blood pkg update` together for the two packages.
+Keep the core dependency. Add `.Scheduler` to the application's `caps` and grant it only to the task adapter. All FFT dependencies must resolve to the same revision. Update the tag for all installed FFT packages together, then run `blood pkg update`.
 
 ```sh
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --branch main --path parallel --name fft.parallel --caps Scheduler
+blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path parallel --name fft.parallel --caps Scheduler
 blood check
 ```
 
@@ -92,6 +92,78 @@ test "independent blocks" {
 
 Worker count is a positive upper bound on private workspaces, capped at the number of real rows. The runtime decides how many execute simultaneously. Use the serial plans for small grids. The parallel variants have extra scheduling, storage and data movement costs. A single large binary row can use the explicit parallel methods on `Plan`, which process four independent quarters at lengths of 65,536 or above. Other lengths and single-threaded runtimes fall back to serial processing.
 
+## Adaptive planning
+
+Use **Instant** for low setup cost. All existing constructors use deterministic policies. For more control, create a `Planner`, then build a plan once outside the processing loop. A planner stores choices and shape data. Only the resulting plan owns tables and scratch space.
+
+```blood
+test "reuse an Instant choice" {
+    let p = fft.real.Planner.row(1331)?
+    let plan = p.plan()?
+    assert plan.bins() == 666
+    let key = fft.CacheKey { machine: 7, build: 19 }
+    let bytes = p.save(key)
+    let next = fft.real.Planner.row(1331)?
+    assert next.restore(key, bytes)
+    assert p.choice() == next.choice()
+}
+```
+
+The default CPU profile is `.Portable`. Pass a known `.Neon`, `.Avx2` or `.Avx512` as the last argument to `Plan.new`, `PowerOfTwoPlan.new` or a planner constructor. Applications with Env can use `fft.cpu_for(std.os.host_arch())` on standard native builds. Use an explicit profile for generic builds, virtual machines and translated processes. The hint changes locality and scheduling choices only. Blood still determines the target instructions.
+
+The default now uses a portable tiling threshold on every OS. On the [tested Intel Linux system](docs/planning.md#sensitivity-to-worker-limits), both default row constructors slowed down for 262,144 and 524,288 f64 samples. Passing `.Avx2` restores the tiled opening at those lengths. Use a planner to pass a profile for grids and batches.
+
+| Request | Materialize | Behavior |
+|---|---|---|
+| `Planner.row(n)` | `p.plan()?` | Serial, uses the same kernels as Plan |
+| `Planner.grid(shape)` or `Planner.batch(n, count)` | `p.serial()?` | Serial, including independent batches |
+| Any of these with a worker limit, e.g. `Planner.row(n, 4, .Neon)` | `p.parallel()?` | Requires a Dispatch provider when executing, even if the choice uses one worker |
+
+`p.choice()` reports the row kernel, preferred tiling and grid block, and worker budget. `p.select(0)` resets to Instant. The planner considers up to 64 row workspaces, bounded by the requested workers and row count. Large binary rows can instead issue four quarter tasks with an untiled opening. If a smaller budget would be exceeded by the available pool, the plan executes serially. Grid blocks can shrink at stride boundaries. If the tile would exceed 64 KiB the plan processes one line at a time.
+
+**Instant may choose one worker at any size.** `.Portable` always does. `.Avx2` and `.Avx512` do so for all rows and grids. On those two profiles only Rader batches with at least 256 KiB of estimated convolution work can use more. `.Neon` uses the same batch rule and also considers parallel execution from 256 KiB of real input. Instant uses at most four workers. For large grids and batches, compare `ParallelPlan.new` or `ParallelPlan.batch` with `search_parallel` using the same provider and width as the processing loop.
+
+### Optional offline search and files
+
+Install only the adapters you need, at the same tag as the core. Add `.Clock` for timing and `.Fs` for files to the application's capabilities. Neither adapter depends on the other.
+
+```sh
+blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path tune --name fft.tune --caps Clock
+blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path cache --name fft.cache --caps Fs
+blood check
+```
+
+```blood
+test "measure and restore a single precision grid" {
+    provide { std.sys.Clock.Live, std.sys.MemFs } {
+        let p = fft.real.single.Planner.grid([17, 33])?
+        let tried = fft.tune.single.search(mut p, .Measured)?
+        assert tried <= 4
+        let key = fft.CacheKey { machine: 7, build: 19 }
+        assert fft.cache.single.save("/grid", p, key)?
+        let q = fft.real.single.Planner.grid([17, 33])?
+        assert fft.cache.single.load("/grid", mut q, key)?
+        let plan = q.serial()?
+        assert plan.len() == 561
+    }
+}
+```
+
+```blood
+test "compare worker counts" {
+    provide { fft.parallel.Pool, std.sys.Clock.Live } {
+        let p = fft.real.Planner.batch(480, 8, 4)?
+        let _ = fft.tune.search_parallel(mut p, .Exhaustive)?
+        let plan = p.parallel()?
+        assert plan.len() == 3840
+    }
+}
+```
+
+**Measured** tries at most four choices through 2²¹ real points. **Exhaustive** tries every enumerated choice regardless of size. Each trial builds one temporary plan, warms up and times three or seven groups of at most 32 normalized pairs on disposable data. These are work limits, with no wall-time guarantee. Search returns the number tried. A single choice, an oversized Measured request or a clock that fails to advance leaves Instant selected. Use `search` for a worker limit of one and `search_parallel` for other limits. Timing noise can select a slower alternative. Live-clock tuning was verified on Linux and macOS. With Blood 0.0.22 on WASI, use Instant or restore a compatible record. The live clock failed to link in our WASI test. See [planning measurements](docs/planning.md).
+
+Cache only choices. Replace the example IDs with nonzero application fingerprints of the architecture, CPU model, features, cache and pool configuration, and of your exact build including compiler options. Change them whenever those inputs change. With either ID set to zero, `p.save` returns an empty byte vector. In that case `p.restore`, `fft.cache.save` and `fft.cache.load` return false without accessing storage. A hit still constructs fresh tables and workspaces. The record also binds the library and format versions, target OS, CPU profile, precision, complete shape, row-major strides, layout, inverse scaling and requested worker limit. Incompatible data returns false without changing the selection. Treat file errors such as a missing or oversized file as a miss if appropriate. File saves use atomic replacement without a power-loss durability guarantee. Keep caches in an application-controlled directory. Records are validated choices, without authentication.
+
 ## Migrating from rfft
 
 1. Run `blood pkg remove rfft` and use the core installation command above. Remove the old scheduler grant if no other code needs it.
@@ -104,14 +176,14 @@ Worker count is a positive upper bound on private workspaces, capped at the numb
 - The forward convention is exp(−2πijk/N). Each row of length n produces floor(n/2) + 1 complex bins in natural order. For a grid, only the final dimension shortens. A real [3, 4, 5] grid has a [3, 4, 3] spectrum. Supply the original real shape to the plan in both directions.
 - Each inverse axis includes 1/n. Remove caller-side scaling when migrating from an unnormalized inverse. Inputs are preserved. The package does not expose a general complex-to-complex API.
 - A one-dimensional or batch inverse rejects nonzero imaginary DC and, for even lengths, Nyquist components. The last bin of an odd length can be complex. N-D boundary planes can contain complex values. N-D inverses use the real projection of row endpoints **after** the outer inverses, including when outer axes are singletons. This follows the real-output convention of `irfftn`.
-- `Error.UnsupportedLength` covers zero lengths, an empty shape, totals above 2³⁰ real elements and zero workers. `Error.WrongBufferLength` and `Error.NonRealEndpoint` report invalid calls before writing to the destination. Error types live in the selected precision namespace.
+- `Error.UnsupportedLength` covers zero lengths, an empty shape, totals above 2³⁰ real elements and zero workers. It also reports incompatible requests. `p.plan()` requires a row, both `p.plan()` and `p.serial()` require a one-worker choice, and `fft.tune.search` requires a one-worker limit. `Error.WrongBufferLength` and `Error.NonRealEndpoint` report invalid calls before writing to the destination. Error types live in the selected precision namespace.
 - The element cap is an arithmetic limit. Actual limits depend on address space and free memory. Tables, padded convolutions, staging and worker buffers can require several times the input size. The API assumes finite data in a representable range. It does not check for numerical overflow.
 
 ## Implementation
 
-[The one-dimensional planner](fft/real/plan.blood) chooses an algorithm at construction. All four paths return the same natural-order bins and normalized inverse.
+[The one-dimensional planner](fft/real/planner.blood) chooses an algorithm at construction. All four paths return the same natural-order bins and normalized inverse.
 
-- [Power-of-two transforms](fft/real/lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters. On Linux, serial real transforms from 131,072 points visit the opening permutation in tiles and combine the last forward stage with the real split. The other targets retain sequential stores and a separate split.
+- [Power-of-two transforms](fft/real/lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters. For large working sets the planner tiles the opening permutation and combines the last forward stage with the real split. It uses the CPU profile and scalar size to choose the crossover.
 - The mixed-radix SIMD path keeps groups of four complex values together from the opening pass through the real split. It handles the remaining multiples of eight with at least 32 real points and no prime factor above seven.
 - [Real Rader transforms](fft/real/prime.blood) use one real convolution for prime lengths of 37 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. When the period is a power of two, the convolution fits exactly. Other periods need padding.
 - [General transforms](fft/real/mixed.blood) handle the other lengths and complex axes. Even rows pack real samples in pairs. Unsupported factors use Bluestein's padded convolution or a cyclic convolution at complex lengths 257 and 65,537. [Grid plans](fft/real/grid.blood) share immutable tables while workers own disjoint storage.
@@ -120,7 +192,9 @@ Worker count is a positive upper bound on private workspaces, capped at the numb
 
 [Double-precision](fft/real/vectors.blood) and [single-precision](fft/real/single/vectors.blood) vector helpers differ in lane width. For real coefficients, all four real and four imaginary components fit into one eight-lane f32 vector. The f64 helpers use two four-lane vectors. The two files are maintained by hand.
 
-All other transform code is shared. [The generator](scripts/precision.py) derives the checked-in f32 files from f64 sources. The f32 planner evaluates sine and cosine in f64 and rounds the base rotations to f32. The packed radix-four stages derive their squared and cubed rotations with f32 multiplication. Run `python3 scripts/precision.py` after changing shared code.
+The implementation builds on the [Cooley–Tukey decomposition](https://doi.org/10.1090/S0025-5718-1965-0178586-1), [Rader’s prime-length transform](https://doi.org/10.1109/PROC.1968.6477) and [Bluestein’s chirp convolution](https://doi.org/10.1109/TAU.1970.1162132). The Blood kernels and adapters live in this repository. The [comparison libraries](bench/suite/README.md#adding-comparators) are external benchmark tools with their own licenses. No vendor source or binaries are bundled.
+
+Apart from the vector helpers, the transform code is shared across precisions. [The generator](scripts/precision.py) derives the checked-in f32 files from f64 sources. The f32 planner evaluates sine and cosine in f64 and rounds the base rotations to f32. The packed radix-four stages derive their squared and cubed rotations with f32 multiplication. Run `python3 scripts/precision.py` after changing shared code.
 
 ## Development
 
@@ -135,6 +209,6 @@ blood test --tsan
 blood profile --prove fft/real/mixed.blood --limit 2000
 ```
 
-The checks run the precision generator in verification mode, type checking, lint, release and sanitizer tests and a downstream numerical reference suite. The README examples run in isolated Git consumers with and without the task adapter. Tests include a direct DFT, independent inverse spectra, singleton axes, allocation budgets, invalid buffers, repeated use and serial versus parallel equivalence. [Benchmark methodology and commands](BENCHMARKS.md) cover the performance comparisons and current limitations.
+The checks run the precision generator in verification mode, type checking, lint, release and sanitizer tests and a downstream numerical reference suite. The README examples run in isolated Git consumers, including one without any capabilities. Tests include a direct DFT, independent inverse spectra, singleton axes, allocation budgets, invalid buffers, repeated use and serial versus parallel equivalence. [Benchmark methodology and commands](BENCHMARKS.md) cover the performance comparisons and current limitations.
 
 [MIT license](LICENSE)

@@ -4,7 +4,7 @@
 
 **Grids and batches diverged.** On each machine, FFTW ESTIMATE beat Blood on all ten serial grid cases. Blood beat FFTW on all six serial batches. The [worker comparisons](#worker-budgets) show how those results changed with parallelism.
 
-These are development results for the unchanged FFT implementation at `5f56e4a`. The [build and measurement guide](../bench/suite/README.md) reproduces the suite, raw JSONL files, CSV and plots. The reserved validation draw remains unused.
+These are development results for the unchanged FFT implementation at `5f56e4a`. The [build and measurement guide](../bench/suite/README.md) reproduces the suite, raw JSONL files, CSV and plots. The validation draw was kept separate and later used for the [0.1.0 planner](planning.md).
 
 ## Serial sweep
 

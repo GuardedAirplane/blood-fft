@@ -33,22 +33,25 @@ priv fn Workspace.new(quads: u64, width: u64) -> Workspace {
 }
 
 /// Accept any positive length through 2^30, subject to available memory.
-pub fn Plan.new(n: u64) -> Plan fails { Error } {
-    if n == 0 || n > (1u64 << 30) { fail .UnsupportedLength }
-    if n >= 2 && (n & (n - 1)) == 0 {
-        return Plan { n, engine: .Binary(make_packed(n / 2, true)), work: Workspace.new(binary_scratch(n), 0) }
+pub fn Plan.new(n: u64, cpu: fft.Cpu = .Portable) -> Plan fails { Error } {
+    let valid = Length.check(n) ?? { fail .UnsupportedLength }
+    make_plan(valid, instant_row(valid, cpu))
+}
+
+priv fn make_plan(n: u64, pick: Row) -> Plan {
+    if pick.kernel is .Binary {
+        return Plan { n, engine: .Binary(make_packed(n / 2, true, pick.tiled)), work: Workspace.new(binary_scratch(n), 0) }
     }
-    if n % 2 == 0 && can_pack(n / 2) {
+    if pick.kernel is .Packets {
         return Plan { n, engine: .Smooth(make_smooth(n / 2)), work: Workspace.new(n / 8, 0) }
     }
-    let generator = prime_generator(n)
-    if generator != 0 {
+    if pick.kernel is .Rader {
         let width = rader_width(n - 1)
         let work = Workspace.new(width / 8, 0)
         work.real = Vec.filled(width, 0.0f64)
-        return Plan { n, engine: .Prime(make_real_rader(n, generator)), work: move work }
+        return Plan { n, engine: .Prime(make_real_rader(n, pick.generator)), work: move work }
     }
-    let general = make_real_axis(n)
+    let general = make_real_axis(n, pick.kernel)
     let width = axis_width(general.axis)
     let work = Workspace { real: Vec.new(), quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
     Plan { n, engine: .General(move general), work: move work }

@@ -1,19 +1,19 @@
-namespace rfft
+namespace fft.parallel
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
-priv fn grid_roundtrip(mut p: NdPlan, x: [f64], mut z: [Complex], mut y: [f64]) fails { Error } {
+priv fn grid_roundtrip(mut p: fft.real.NdPlan, x: [f64], mut z: [fft.real.Complex], mut y: [f64]) fails { fft.real.Error } {
     p.forward(x, mut z)?
     p.inverse(z, mut y)?
 }
 
-priv fn compare_grid(shape: [u64], workers: u64) needs { std.tasks.Tasks } fails { Error } {
-    let plan = NdPlan.new(shape)?
-    let multi = ParallelPlan.new(shape, workers)?
+priv fn compare_grid(shape: [u64], workers: u64) needs { fft.real.Dispatch } fails { fft.real.Error } {
+    let plan = fft.real.NdPlan.new(shape)?
+    let multi = fft.real.ParallelPlan.new(shape, workers)?
     assert plan.bins() == multi.bins() && plan.len() == multi.len()
     let x = Vec.filled(plan.len(), 0.0f64)
     let y = Vec.filled(plan.len(), 0.0f64)
-    let z = Vec.filled(plan.bins(), Complex { re: 0.0, im: 0.0 })
-    let other = Vec.filled(plan.bins(), Complex { re: 0.0, im: 0.0 })
+    let z = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+    let other = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
     for block in 0..3u64 {
         for j in 0..plan.len() { x[j] = ((j * j + block * j + 11) % 47).to_f64() / 32.0 - 0.7 }
         grid_roundtrip(mut plan, x, mut z, mut y)?
@@ -27,7 +27,7 @@ priv fn compare_grid(shape: [u64], workers: u64) needs { std.tasks.Tasks } fails
 }
 
 test "uneven disjoint workers reproduce serial grids with singleton, prime and mixed axes" {
-    provide { std.tasks.PoolTasks } {
+    provide { fft.parallel.Pool } {
         compare_grid([1], 3)?
         compare_grid([1, 17], 1)?
         compare_grid([1, 3, 1], 4)?
@@ -44,10 +44,10 @@ test "uneven disjoint workers reproduce serial grids with singleton, prime and m
 }
 
 test "parallel batches have no mixing between rows and reject malformed final rows atomically" {
-    provide { std.tasks.PoolTasks } {
-        let plan = ParallelPlan.batch(22, 9, 4)?
+    provide { fft.parallel.Pool } {
+        let plan = fft.real.ParallelPlan.batch(22, 9, 4)?
         let x = Vec.filled(plan.len(), 0.0f64)
-        let z = Vec.filled(plan.bins(), Complex { re: 0.0, im: 0.0 })
+        let z = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
         let back = Vec.filled(plan.len(), 0.0f64)
         for j in 0..9u64 { x[j * 22] = (j + 1).to_f64() }
         plan.forward(x, mut z)?
@@ -59,7 +59,7 @@ test "parallel batches have no mixing between rows and reject malformed final ro
         }
         z[107].im = 1.0
         let rejected = try { plan.inverse(z, mut back)?; false } catch {
-            Error.NonRealEndpoint => true
+            fft.real.Error.NonRealEndpoint => true
             _ => ?
         }
         assert rejected
@@ -70,44 +70,13 @@ test "parallel batches have no mixing between rows and reject malformed final ro
     }
 }
 
-test "reject empty, zero, overflowed grids and zero workers before allocating" {
-    let shapes: Vec<Vec<u64>> = [[], [7, 0, 2], [1u64 << 30, 2], [2, 1u64 << 63]]
-    for shape in shapes {
-        let rejected = try { let _ = NdPlan.new(shape)?; false } catch {
-            Error.UnsupportedLength => true
-            _ => ?
-        }
-        assert rejected
-    }
-    let rejected = try { let _ = ParallelPlan.new([4096, 4096], 0)?; false } catch {
-        Error.UnsupportedLength => true
-        _ => ?
-    }
-    assert rejected
-}
-
-test "a real two-dimensional impulse has the expected joint phase" {
-    let plan = NdPlan.new([5, 7])?
-    let x = Vec.filled(35, 0.0f64)
-    x[2 * 7 + 3] = 1.0
-    let z = Vec.filled(plan.bins(), Complex { re: 0.0, im: 0.0 })
-    plan.forward(x, mut z)?
-    for a in 0..5u64 {
-        for b in 0..4u64 {
-            let phase = -2.0 * std.f64.PI * ((2 * a).to_f64() / 5.0 + (3 * b).to_f64() / 7.0)
-            assert (z[4 * a + b].re - phase.cos()).abs() < 1e-12
-            assert (z[4 * a + b].im - phase.sin()).abs() < 1e-12
-        }
-    }
-}
-
 test "singleton outer dimensions preserve N-D endpoint projection" {
-    provide { std.tasks.PoolTasks } {
+    provide { std.tasks.PoolTasks, fft.parallel.OnTasks } {
         let shape: Vec<u64> = [1, 4]
-        let grid = NdPlan.new(shape)?
-        let pool = ParallelPlan.new(shape, 3)?
-        let z = Vec.filled(3, Complex { re: 0.0, im: 0.0 })
-        z[0] = Complex { re: 4.0, im: 1e-17 }
+        let grid = fft.real.NdPlan.new(shape)?
+        let pool = fft.real.ParallelPlan.new(shape, 3)?
+        let z = Vec.filled(3, fft.real.Complex { re: 0.0, im: 0.0 })
+        z[0] = fft.real.Complex { re: 4.0, im: 1e-17 }
         z[2].im = 0.125
         let x = Vec.filled(4, 0.0f64)
         grid.inverse(z, mut x)?

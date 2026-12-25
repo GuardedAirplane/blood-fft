@@ -1,19 +1,19 @@
 /// Compare serial and parallel plans against a direct joint DFT, workers
 /// beyond the line count, input preservation, and reuse after non-finite data.
-namespace rfft
+namespace fft.parallel
 
-priv fn verify_shape(shape: [u64], workers: u64) needs { std.tasks.Tasks } fails { Error } {
+priv fn verify_shape(shape: [u64], workers: u64) needs { fft.real.Dispatch } fails { fft.real.Error } {
     let a = shape[0]
     let b = shape[1]
     let c = shape[2]
     let m = c / 2 + 1
-    let serial = NdPlan.new(shape)?
-    let multi = ParallelPlan.new(shape, workers)?
+    let serial = fft.real.NdPlan.new(shape)?
+    let multi = fft.real.ParallelPlan.new(shape, workers)?
     let n = serial.len()
     let x = Vec.filled(n, 0.0f64)
     let y = Vec.filled(n, 0.0f64)
-    let u = Vec.filled(serial.bins(), Complex { re: 0.0, im: 0.0 })
-    let v = Vec.filled(serial.bins(), Complex { re: 0.0, im: 0.0 })
+    let u = Vec.filled(serial.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+    let v = Vec.filled(serial.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
     // Poison every reusable buffer. The next transform must not see it.
     for j in 0..n { x[j] = std.f64.NAN }
     serial.forward(x, mut u)?
@@ -43,7 +43,7 @@ priv fn verify_shape(shape: [u64], workers: u64) needs { std.tasks.Tasks } fails
 }
 
 test "every small rank-three shape matches a joint DFT with any worker count" {
-    provide { std.tasks.PoolTasks } {
+    provide { fft.parallel.Pool } {
         for a in 1..6u64 { for b in 1..6u64 { for c in 1..8u64 {
             for workers in [1u64, 2, 3, 5, 64] { verify_shape([a, b, c], workers)? }
         } } }
@@ -54,12 +54,12 @@ test "every small rank-three shape matches a joint DFT with any worker count" {
 }
 
 test "parallel wrong lengths leave the destination alone" {
-    provide { std.tasks.PoolTasks } {
-        let p = ParallelPlan.new([3, 4], 2)?
-        let z = Vec.filled(p.bins(), Complex { re: 1.0, im: 0.0 })
+    provide { fft.parallel.Pool } {
+        let p = fft.real.ParallelPlan.new([3, 4], 2)?
+        let z = Vec.filled(p.bins(), fft.real.Complex { re: 1.0, im: 0.0 })
         let y = Vec.filled(p.len() - 1, 7.0f64)
         let rejected = try { p.inverse(z, mut y)?; false } catch {
-            Error.WrongBufferLength => true
+            fft.real.Error.WrongBufferLength => true
             _ => ?
         }
         assert rejected

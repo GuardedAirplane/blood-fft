@@ -11,7 +11,7 @@ from consumer import ROOT, build, consumer
 
 
 def measure(source, folder):
-    consumer(folder, ROOT / 'bench/grid.blood.in', source, [64])
+    consumer(folder, ROOT / 'bench/grid.blood.in', source, [64], parallel=True)
     lib = c.CDLL(str(build(folder)))
     lib.blood_thread_enter()
     run = lib.trial_grid

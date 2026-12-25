@@ -1,0 +1,36 @@
+namespace fft.parallel.single
+
+test "f32 parallel grids agree with serial execution through a prime axis" {
+    provide { fft.parallel.Pool } {
+        let dims: Vec<u64> = [3, 257, 11]
+        let serial = fft.real.single.NdPlan.new(dims)?
+        let pool = fft.real.single.ParallelPlan.new(dims, 4)?
+        let x = Vec.filled(pool.len(), 0.0f32)
+        for j in 0..x.len() { x[j] = (j % 127).to_f32() / 64.0 - 1.0 }
+        let a = Vec.filled(pool.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        let b = Vec.filled(pool.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        let y = Vec.filled(pool.len(), 0.0f32)
+        serial.forward(x, mut a)?
+        pool.forward(x, mut b)?
+        for j in 0..a.len() { assert a[j].re == b[j].re && a[j].im == b[j].im }
+        pool.inverse(b, mut y)?
+        for j in 0..x.len() { assert (x[j] - y[j]).abs() < 0.00002 }
+    }
+}
+
+test "f32 large parallel transforms and independent odd batches normalize once" {
+    provide { fft.parallel.Pool } {
+        let p = fft.real.single.Plan.new(65536)?
+        let x = Vec.filled(p.len(), 0.0f32)
+        x[31] = 1.0
+        let z = Vec.filled(p.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        let y = Vec.filled(p.len(), 0.0f32)
+        p.forward_parallel(x, mut z)?
+        p.inverse_parallel(z, mut y)?
+        for j in 0..x.len() { assert (x[j] - y[j]).abs() < 0.00002 }
+        let batch = fft.real.single.ParallelPlan.batch(17, 3, 2)?
+        batch.forward(x[..51], mut z[..27])?
+        batch.inverse(z[..27], mut y[..51])?
+        for j in 0..51u64 { assert (x[j] - y[j]).abs() < 0.00002 }
+    }
+}

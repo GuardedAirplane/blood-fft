@@ -1,4 +1,4 @@
-"""Build an isolated downstream Blood package with a test-only adapter."""
+"""Build isolated downstream Blood packages, including historical rfft fixtures."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,35 +7,60 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def consumer(folder, template_path, source_root=ROOT, precisions=(32, 64)):
+def workspace(folder, source_root, *, parallel=False, executable=False):
     folder.mkdir(exist_ok=True)
-    (folder / "workspace.blood").write_text(
-        'Workspace { members: ["probe", "rfft"], toolchain: "0.0.22" }\n'
-    )
-    project = folder / "rfft"
-    project.mkdir()
-    for source in source_root.glob("*.blood"):
-        if source.is_file() and source.name != "package.blood":
-            shutil.copy(source, project)
-    manifest = (source_root / "package.blood").read_text()
-    (project / "package.blood").write_text(
-        "\n".join(line for line in manifest.splitlines() if "toolchain:" not in line) + "\n"
-    )
     probe = folder / "probe"
     probe.mkdir()
-    (probe / "package.blood").write_text(
-        'Package { name: "probe", entry: "probe.root", deps: [Dep { name: "rfft", caps: [.Scheduler] }], '
-        'caps: [.Scheduler], ffi: Ffi { symbols: ["trial_*"] } }\n'
+    members = ['"probe"']
+    deps = []
+    if (source_root / "fft/package.blood").is_file():
+        module = "fft.real"
+        for name in (["fft", "parallel"] if parallel else ["fft"]):
+            shutil.copytree(source_root / name, folder / name, ignore=shutil.ignore_patterns(".blood"))
+            members.append(f'"{name}"')
+        deps.append('Dep { name: "fft" }')
+        if parallel:
+            deps.append('Dep { name: "fft.parallel", caps: [.Scheduler] }')
+    else:
+        # Earlier archives are single-package rfft trees. Keep their original
+        # namespace and grants, moving only the toolchain pin to the workspace.
+        module = "rfft"
+        project = folder / module
+        project.mkdir()
+        for source in source_root.glob("*.blood"):
+            if source.name != "package.blood":
+                shutil.copy(source, project)
+        manifest = (source_root / "package.blood").read_text()
+        (project / "package.blood").write_text(
+            "\n".join(line for line in manifest.splitlines() if "toolchain:" not in line) + "\n"
+        )
+        members.append('"rfft"')
+        parallel = ".Scheduler" in manifest
+        caps = ", caps: [.Scheduler]" if parallel else ""
+        deps.append('Dep { name: "rfft"' + caps + ' }')
+    (folder / "workspace.blood").write_text(
+        'Workspace { members: [' + ", ".join(members) + '], toolchain: "0.0.22" }\n'
     )
+    entry = "main" if executable else "root"
+    ffi = '' if executable else ', ffi: Ffi { symbols: ["trial_*"] }'
+    caps = ".Scheduler" if parallel else ""
+    (probe / "package.blood").write_text(
+        f'Package {{ name: "probe", entry: "probe.{entry}", deps: [{", ".join(deps)}], '
+        f'caps: [{caps}]{ffi} }}\n'
+    )
+    return module
+
+
+def consumer(folder, template_path, source_root=ROOT, precisions=(32, 64), *, parallel=False):
+    module = workspace(folder, source_root, parallel=parallel)
     template = template_path.read_text()
+    pool = "std.tasks.PoolTasks" if module == "rfft" else "fft.parallel.Pool"
     code = "namespace probe\n\npub fn root() -> u64 { 1 }\n"
-    for bits, namespace in [("32", "rfft.single"), ("64", "rfft")]:
-        if int(bits) not in precisions:
-            continue
-        source = template.replace("MODULE", namespace).replace("REAL", "f" + bits)
-        source = source.replace("BITS", bits).replace("WIDEN", ".to_f64()" if bits == "32" else "")
-        code += source
-    (probe / "main.blood").write_text(code)
+    for bits in precisions:
+        namespace = module + (".single" if bits == 32 else "")
+        source = template.replace("MODULE", namespace).replace("POOL", pool).replace("REAL", f"f{bits}")
+        code += source.replace("BITS", str(bits)).replace("WIDEN", ".to_f64()" if bits == 32 else "")
+    (folder / "probe/main.blood").write_text(code)
 
 
 def build(folder, wasm=False):

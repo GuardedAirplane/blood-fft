@@ -1,4 +1,4 @@
-"""Interleave native rfft and RealFFT loops, excluding plans and allocations."""
+"""Interleave native fft and RealFFT loops, excluding plans and allocations."""
 import argparse
 import ctypes as c
 import json
@@ -44,7 +44,7 @@ def run(lib, bits, n, count):
 
 
 def measure(args, tmp):
-    libs = {"rust": c.CDLL(str(rust(tmp))), "rfft": blood(tmp / "current", ROOT, [32, 64])}
+    libs = {"rust": c.CDLL(str(rust(tmp))), "fft": blood(tmp / "current", ROOT, [32, 64])}
     if args.baseline:
         libs["previous"] = blood(tmp / "baseline", args.baseline, [64])
     rng = random.Random(650011)
@@ -59,17 +59,18 @@ def measure(args, tmp):
             for i in range(-2, args.rounds):
                 order = order[1:] + order[:1]
                 timings = {name: run(libs[name], bits, n, count) for name in order}
-                a, b = timings["rust"][1], timings["rfft"][1]
                 # Drift grows with the number of normalized pairs. Independent
                 # per-bin accuracy is tested in reference.py before benchmarking.
-                if abs(a - b) > (5e-6 if bits == 64 else 0.001 * count * math.sqrt(n)):
-                    raise RuntimeError((bits, n, a, b))
+                tolerance = 5e-6 if bits == 64 else 0.001 * count * math.sqrt(n)
+                for name in timings:
+                    if abs(timings["rust"][1] - timings[name][1]) > tolerance:
+                        raise RuntimeError((bits, n, name, timings))
                 if i >= 0:
                     records.append(dict(bits=bits, n=n, count=count, round=i, times=timings))
             rows = records[-args.rounds:]
             medians = {k: statistics.median(r["times"][k][0] for r in rows) for k in order}
-            print(f'f{bits} {n:7}  rfft {medians["rfft"]:10.1f} ns  Rust {medians["rust"]:10.1f} ns'
-                  f'  ratio {medians["rfft"]/medians["rust"]:.3f}', flush=True)
+            print(f'f{bits} {n:7}  fft {medians["fft"]:10.1f} ns  Rust {medians["rust"]:10.1f} ns'
+                  f'  ratio {medians["fft"]/medians["rust"]:.3f}', flush=True)
     if args.json:
         args.json.write_text(json.dumps(records) + "\n")
 
@@ -82,5 +83,5 @@ if __name__ == "__main__":
     cli.add_argument("--sizes", type=int, nargs="+", default=SIZES)
     cli.add_argument("--json", type=Path, help="Write all measurements and checksums")
     args = cli.parse_args()
-    with tempfile.TemporaryDirectory(prefix="rfft-") as folder:
+    with tempfile.TemporaryDirectory(prefix="fft-") as folder:
         measure(args, Path(folder))

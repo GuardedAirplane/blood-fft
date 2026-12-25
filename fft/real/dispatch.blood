@@ -1,0 +1,12 @@
+/// Scheduling boundary. The core owns validation, storage and kernels.
+/// Each operation finishes all its chunks before returning to the plan.
+namespace fft.real
+
+pub service Dispatch {
+    /// A width of zero or one selects serial execution.
+    fn width() -> u64
+    fn quarters(p: Packed, mut work: [Quad])
+    fn lines(d: Dimension, mut data: [Complex], mut pool: [Worker], inverse: bool, lines: u64, chunk: u64, block: u64)
+    fn forward(row: Plan, mut pool: [Worker], input: [f64], mut out: [Complex])
+    fn inverse(row: Plan, mut pool: [Worker], bins: [Complex], mut out: [f64])
+}

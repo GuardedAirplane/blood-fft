@@ -1,7 +1,7 @@
 /// In single precision both halves of a packet fit in one eight-lane
 /// vector. Arithmetic with real coefficients can operate on all eight
 /// lanes at once. The complex product still uses separate halves.
-namespace rfft.single
+namespace fft.real.single
 
 @inline(always)
 priv fn together(r: simd<f32, 4>, i: simd<f32, 4>) -> simd<f32, 8> {

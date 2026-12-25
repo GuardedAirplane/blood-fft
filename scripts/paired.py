@@ -20,7 +20,7 @@ def compare(previous, seed, large):
     records = []
     with tempfile.TemporaryDirectory(prefix="paired-") as tmp:
         folder = Path(tmp)
-        builds = [("before", previous), ("rfft", ROOT)]
+        builds = [("before", previous), ("fft", ROOT)]
         rng.shuffle(builds)
         libraries = {name: blood(folder / name, source, [32, 64]) for name, source in builds}
         libraries["rust"] = ctypes.CDLL(str(rust(folder)))
@@ -34,7 +34,7 @@ def compare(previous, seed, large):
                 order = orders[i % len(orders)]
                 times = {key: run(libraries[key], bits, n, count) for key in order}
                 tolerance = 5e-6 if bits == 64 else 0.001 * count * n**0.5
-                for name in ("before", "rfft"):
+                for name in ("before", "fft"):
                     if abs(times[name][1] - times["rust"][1]) > tolerance:
                         raise RuntimeError((bits, n, name, times))
                 if i >= 0:

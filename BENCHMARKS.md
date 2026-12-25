@@ -13,11 +13,11 @@ The harness builds a clean consumer with full link-time optimization and the nat
 
 One iteration performs a forward transform, reads a changing bin, performs a normalized inverse, then perturbs one input sample. The plans, buffers and scratch space are ready before timing begins. Rust normalizes in a separate pass using its standard RealFFT API. The result measures the complete normalized pair under these conventions. It does not isolate the cost of a single direction or measure planning latency.
 
-The benchmark rotates implementation order and discards two warm-up batches. Each JSON entry records precision, size, pair count, round index, then elapsed nanoseconds per pair and a checksum by implementation. The aggregate checksum catches gross errors only. The [reference suite](scripts/reference.py) compares individual bins against NumPy using random data, impulses and independently generated spectra.
+The benchmark rotates implementation order and discards two warm-up batches. Each JSON entry records precision, size, pair count, round index, then elapsed nanoseconds per pair and a checksum by implementation. New runs use the JSON key `fft`. The pre-rename results use `rfft`. The consumer harness reads the old package in its original namespace, including the f64-only fixture and both full revisions. The aggregate checksum catches gross errors only. The [reference suite](scripts/reference.py) compares individual bins against NumPy using random data, impulses and independently generated spectra.
 
-### Development snapshot
+### Historical development snapshot at `82aa65a`
 
-On 24 December 2026, rfft took more than 3% less time than RealFFT in all 152 comparisons. This covers 21 original and 17 additional lengths in two precisions on two hosts. The same benchmark and Rust wrapper were used throughout tuning. These are development measurements on shared hosts. Both sets informed optimization, so neither is a blind test.
+On 24 December 2026, the original `rfft` package took more than 3% less time than RealFFT in all 152 comparisons. This covers 21 original and 17 additional lengths in two precisions on two hosts. The same benchmark and Rust wrapper were used throughout tuning. These are development measurements on shared hosts. Both sets informed optimization, so neither is a blind test.
 
 The tests used Blood 0.0.22, Clang 23.1.8, Rust 1.101.0 with LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. The Intel Core Ultra 9 275HX ran Arch Linux with the one-dimensional benchmark pinned to logical CPU 4. The Apple M4 Pro Mac mini ran macOS 27.2.1 with the macOS 27.2 SDK and default scheduling.
 
@@ -30,7 +30,7 @@ For each implementation we pool the measured batches for a given host, size and 
 | Apple M4 Pro | f32 | 21 | 0 | 17 | 0 | 0 |
 | Apple M4 Pro | f64 | 21 | 0 | 17 | 0 | 0 |
 
-The original suite ran five fresh processes with eight measured batches each. The extra suite ran three fresh processes with six measured batches each. Across both suites, all 624 per-process median comparisons also cleared the 3% margin. The following commands reproduce the suites from the repository root. Use a fresh directory for each host.
+The original suite ran five fresh processes with eight measured batches each. The extra suite ran three fresh processes with six measured batches each. Across both suites, all 624 per-process median comparisons also cleared the 3% margin. The following commands run the same suites against the checkout in use. To reproduce the historical code, run them at `82aa65a`. Use a fresh directory for each host.
 
 ```bash
 out=$(mktemp -d)
@@ -135,4 +135,74 @@ This benchmark runs five rounds per worker limit and checks that checksums agree
 | Apple M4 Pro | 1,024 × 1,024 | 2.327 | 1.714 | 0.688 |
 | Apple M4 Pro | 128 × 128 × 128 | 7.669 | 5.298 | 2.010 |
 
-Scheduling and copying can outweigh the savings at low worker counts. Measure the actual shape and target hardware before choosing a plan. These grid comparisons cover rfft only.
+Scheduling and copying can outweigh the savings at low worker counts. Measure the actual shape and target hardware before choosing a plan. These historical grid comparisons cover the original `rfft` package at `82aa65a` only.
+
+## Package migration checks
+
+The comparison here uses `82aa65a` as the baseline. The 152-case result above belongs to that revision. These targeted checks cover the close cases, the large Linux traversal and the sequential Apple path after changing the package boundary. The FFT kernels and Rust implementation are shared with the preceding measurements. Hardware, tools and CPU policy match the historical snapshot.
+
+Run the following in Bash. The harness copies the source of each revision into an isolated workspace, retaining its original package name. Use a disk-backed temporary directory for the builds.
+
+```bash
+out=$(mktemp -d)
+mkdir "$out/before"
+git archive 82aa65a | tar -x -C "$out/before"
+run=(python3 scripts/paired.py)
+if [[ $(uname -s) == Linux ]]; then
+    run=(taskset -c 4 python3 scripts/paired.py)
+fi
+for i in 1 2 3; do
+    "${run[@]}" "$out/before" "$out/close-$i.json" "$i"
+    "${run[@]}" "$out/before" "$out/large-$i.json" "$i" --large
+done
+python3 scripts/grid_bench.py --source "$out/before"
+python3 scripts/grid_bench.py
+```
+
+Each entry compares pooled median time per normalized pair, in microseconds. Each process ran the six possible orders twice after warm-up. We used three processes per set, with three additional Intel `--large` processes (seeds 4–6) to investigate variation. The 524,288-point f64 results below use the large set. The two sets have different pair counts.
+
+| Host | Precision | Points | Before | fft | RealFFT |
+|---|---|---:|---:|---:|---:|
+| Intel | f32 | 448 | 0.40 | 0.41 | 0.49 |
+| Intel | f32 | 3,528 | 3.87 | 3.94 | 4.64 |
+| Intel | f32 | 131,072 | 228.03 | 229.55 | 248.92 |
+| Intel | f64 | 131,072 | 347.59 | 358.32 | 439.04 |
+| Intel | f32 | 524,288 | 1,114.20 | 1,127.99 | 1,233.50 |
+| Intel | f64 | 524,288 | 2,090.26 | 2,076.90 | 2,793.64 |
+| M4 Pro | f32 | 448 | 0.42 | 0.42 | 0.86 |
+| M4 Pro | f32 | 3,528 | 4.36 | 4.30 | 12.37 |
+| M4 Pro | f32 | 131,072 | 217.91 | 217.37 | 359.01 |
+| M4 Pro | f64 | 131,072 | 406.79 | 407.21 | 649.94 |
+| M4 Pro | f32 | 524,288 | 943.25 | 943.23 | 1,770.05 |
+| M4 Pro | f64 | 524,288 | 1,795.28 | 1,800.54 | 2,881.03 |
+
+All ten comparisons in each host's two sets retained a greater than 3% advantage over RealFFT. The largest pooled slowdown relative to the old package was 3.1% at Intel f64 131,072. Per-process changes there ranged from −0.1% to +4.6%. Taking the median of the 72 within-round ratios instead gave +1.2%. The M4 Pro pooled changes were within 1.6%. These small samples cannot exclude smaller regressions or establish Linux performance on other CPUs.
+
+Grid latency was more sensitive to scheduling. Separate Intel runs initially showed up to 44% slower serial times. We rechecked the four grids above with both libraries loaded together, alternating execution order, two warm-ups and ten pairs in each of three processes. With CPUs 0–7 and eight pool threads, median paired changes across 2, 4 and 8 workers ranged from −13.4% to +2.8%. The serial 1,000² case was 6.2% slower in that run. With the serial tests pinned to CPU 4 in five processes, the changes were +0.3% at 1,000² and −1.1% at 1,024². These differences did not reproduce consistently under fixed affinity. On the M4 Pro, the medians of the original grid harness stayed within 3% on the slower side across worker counts and shapes. Scheduling noise limits the precision of these comparisons.
+
+## Release executables
+
+[The size harness](scripts/footprint.py) builds independent Blood programs without FFI, checks an impulse's quarter-frequency bin and normalized inverse, and runs every stripped executable. It uses a 1,024-sample row or four rows of that length and a two-worker limit for the parallel grid. The numbers include the entry point, runtime and safety checks. They exclude data files, Python and Rust. WebAssembly targets WASI preview 1 under Node and runs on one thread, even with the parallel adapter.
+
+```bash
+# Continue with the extracted baseline above.
+python3 scripts/footprint.py --before "$out/before" --out "$out/apps" --wasm --symbols
+python3 scripts/footprint.py --before "$out/before" --opt z --wasm
+```
+
+Omit `--wasm` for native only. Linux and WASM measurements require `llvm-strip` on the PATH in addition to the tools in the CI script. The default builds use Blood 0.0.22, Clang 23.1.8, `--release --opt 3`, full native LTO and thin WASM LTO. Linux and WASM use `llvm-strip --strip-all` (23.1.5). macOS uses `strip -x` followed by ad hoc signing. Sizes below are bytes on disk. A dash means the older package did not offer this plan.
+
+| Consumer | Linux before | Linux fft | macOS before | macOS fft | WASM before | WASM fft |
+|---|---:|---:|---:|---:|---:|---:|
+| f32 Plan | 183,968 | 172,128 | 183,536 | 183,520 | 125,905 | 128,710 |
+| f64 Plan | 176,544 | 187,936 | 199,936 | 199,936 | 153,830 | 155,480 |
+| f64 NdPlan | 205,792 | 233,760 | 216,368 | 232,800 | 188,545 | 188,398 |
+| f64 ParallelPlan | 565,224 | 544,616 | 464,400 | 447,968 | 317,199 | 315,735 |
+| f32 PowerOfTwoPlan | — | 97,824 | — | 134,224 | — | 24,491 |
+| f64 PowerOfTwoPlan | — | 98,592 | — | 134,224 | — | 29,199 |
+
+The serial package requires no capabilities. Blood checks all functions of a fetched package before linking. Leaving task calls in the same package and simply dropping the scheduler grant failed in a clean serial Git consumer. Only the separate `fft.parallel` dependency needs that grant.
+
+For inspection, `--symbols` builds additional, unmeasured copies. Inspect `nm "$out/apps/after-f32-Plan/app.symbols"` and `strings "$out/apps/after-f32-Plan/app.wasm.symbols"`. The 1-D probes had no named opposite-precision transforms, grid stages or task adapter. Native binaries still contained Blood runtime helpers such as `std.rt.pool_env_run_linux`. Missing symbols alone cannot rule out inlining. The general plans retained mixed-radix and prime code even at this constant input length. The narrower plan calls the same packed kernels directly and left out those engines.
+
+The largest savings come from choosing `PowerOfTwoPlan`. With general plans, Linux f64 grew by 11,392 bytes for one row and 27,968 bytes for the grid. The macOS f64 grid grew by 16,432 bytes. WASM one-row programs grew by 2,805 bytes for f32 and 1,650 bytes for f64. The Linux grid symbol builds show different inlining and separate planning routines after LTO. For size-sensitive builds, `--opt z` took the new Linux f32/f64 power-of-two programs to 70,112/70,496 bytes and the WASM equivalents to 20,798/23,931 bytes. The timing results above use the speed settings. Measure again with the actual entry point, CPU and compiler.

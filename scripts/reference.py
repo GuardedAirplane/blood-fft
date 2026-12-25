@@ -99,7 +99,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wasm", nargs="+", metavar="ENGINE", help="Also verify with node and/or bun")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="rfft-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="fft-") as tmp:
         folder = Path(tmp)
         consumer(folder, ROOT / "scripts/probe.blood.in")
         native(build(folder))

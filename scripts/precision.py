@@ -1,7 +1,7 @@
 """Derive single-precision sources from the f64 implementation.
 
 Blood 0.0.22's SIMD operations have concrete lane types. Keep the actual
-butterflies in one place, evaluating rotations in double before rounding.
+butterflies in one place, evaluating base rotations in double before rounding.
 Generated sources are checked in so a consumer only needs Blood.
 """
 from pathlib import Path
@@ -18,8 +18,7 @@ def specialize(source: str) -> str:
         if "std.f64.PI" in line or ".sin_cos()" in line:
             result.append(line)
             continue
-        if line.startswith("namespace rfft"):
-            line = line.replace("namespace rfft", "namespace rfft.single", 1)
+        line = line.replace("fft.real", "fft.real.single").replace("fft.parallel", "fft.parallel.single")
         line = line.replace("f64", "f32").replace("@align(64)", "@align(32)")
         line = line.replace("64-byte boundary", "32-byte boundary").replace("32-byte vector", "16-byte vector")
         # Two f32 packets fit the 64-byte implicit copy budget.
@@ -36,13 +35,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
-    for name in ["lib", "mixed", "prime", "plan", "grid"]:
-        src = ROOT / (name + ".blood")
-        dest = ROOT / ("single_" + src.name)
-        rendered = HEADER.format(src.name) + specialize(src.read_text())
+    real = ROOT / "fft/real"
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power")]
+    for src in [*sources, ROOT / "parallel/tasks.blood"]:
+        dest = src.parent / "single" / src.name
+        rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if args.check:
             if not dest.exists() or dest.read_text() != rendered:
-                raise SystemExit(f"Stale {dest.name}. Run python3 scripts/precision.py")
+                raise SystemExit(f"Stale {dest.relative_to(ROOT)}. Run python3 scripts/precision.py")
         else:
             dest.write_text(rendered)
 

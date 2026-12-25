@@ -1,4 +1,4 @@
-name: rfft
+name: fft
 on:
   push:
     branches: [main]
@@ -22,5 +22,5 @@ jobs:
         # This runner blocks the process inspection required by LeakSanitizer.
         # Run both guard directions here and the full ASan suite on the host.
         env:
-          RFFT_MEMORY_TEST: guard
+          FFT_MEMORY_TEST: guard
         run: bash scripts/ci-linux.sh

@@ -1,0 +1,97 @@
+/// Evaluate sum x[j] z[k]^(-j) along a logarithmic spiral.
+namespace fft.special
+
+@derive(Copy, Eq, Show)
+pub enum Error { Shape, Length, Contour, Coordinate, Tolerance }
+
+priv fn zero() -> fft.real.Complex { fft.real.Complex { re: 0.0, im: 0.0 } }
+
+priv fn times(a: fft.real.Complex, b: fft.real.Complex) -> fft.real.Complex {
+    fft.real.Complex { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+
+priv fn padded(n: u64) -> u64 requires n > 0 && n <= 1073741824 ensures { size => size >= n } {
+    let size = 1u64
+    while size < n { size *= 2 }
+    size
+}
+
+pub struct Czt {
+    priv plan: fft.real.ComplexPlan
+    priv before: Vec<fft.real.Complex>
+    priv after: Vec<fft.real.Complex>
+    priv kernel: Vec<fft.real.Complex>
+    priv work: Vec<fft.real.Complex>
+}
+
+// Recover low bits lost in the product before reducing to a single turn.
+// All squared indices are exact in f64 within the plan limit.
+priv fn phase(rate: f64, count: f64) -> f64 {
+    let p = rate * count
+    (p - p.round()) + rate.fma(count, -p)
+}
+
+priv fn polar(turns: f64, log_radius: f64) -> fft.real.Complex {
+    let (s, c) = (std.f64.TAU * turns).sin_cos()
+    let r = log_radius.exp()
+    fft.real.Complex { re: r * c, im: r * s }
+}
+
+/// z[k] = exp(log_start + k log_step + 2 pi i (start + k step)).
+/// Limit the size of intermediate chirps to avoid extreme amplification.
+pub fn Czt.new(n: u64, m: u64, start: f64, step: f64, log_start: f64 = 0.0, log_step: f64 = 0.0)
+    -> Czt fails { Error } {
+    if n == 0 || m == 0 || n > 67108864 || m > 67108864 { fail .Shape }
+    let last = (std.num.max(n, m) - 1).to_f64()
+    if !start.is_finite() || !step.is_finite() || start.abs() > 1.0 || step.abs() > 1.0 ||
+        !log_start.is_finite() || !log_step.is_finite() ||
+        log_start.abs() * (n - 1).to_f64() + log_step.abs() * last * last > 4.0 { fail .Contour }
+    let size = padded(n + m - 1)
+    let plan = fft.real.ComplexPlan.new(size) ?? { fail .Shape }
+    let before = Vec.filled(n, zero())
+    let after = Vec.filled(m, zero())
+    let kernel = Vec.filled(size, zero())
+    // 2jk = j² + k² - (j-k)². Negative lags wrap at the padded length.
+    for i in 0..std.num.max(n, m) {
+        let x = i.to_f64()
+        let half = 0.5 * x * x
+        let angle = phase(step, half)
+        let radial = half * log_step
+        let z = polar(angle, radial)
+        if i < n {
+            before[i] = polar(-angle - phase(start, x), -radial - log_start * x)
+            if i > 0 { kernel[size - i] = z }
+        }
+        if i < m {
+            after[i] = polar(-angle, -radial)
+            kernel[i] = z
+        }
+    }
+    plan.in_place(mut kernel) ?? { fail .Shape }
+    Czt { plan: move plan, before: move before, after: move after, kernel: move kernel, work: Vec.filled(size, zero()) }
+}
+
+/// Unit circle, cycles per sample. The stop frequency is excluded.
+pub fn Czt.zoom(n: u64, m: u64, start: f64, stop: f64) -> Czt fails { Error } {
+    if n == 0 || m == 0 { fail .Shape }
+    if !stop.is_finite() || stop.abs() > 1.0 { fail .Contour }
+    Czt.new(n, m, start, if m == 1 { 0.0 } else { (stop - start) / m.to_f64() })?
+}
+
+pub fn Czt.len(p: Czt) -> u64 { p.before.len() }
+pub fn Czt.bins(p: Czt) -> u64 { p.after.len() }
+
+priv fn multiply(a: [fft.real.Complex], b: [fft.real.Complex], mut out: [fft.real.Complex])
+    requires a.len() == b.len() && a.len() == out.len() {
+    for i in 0..a.len() { out[i] = times(a[i], b[i]) }
+}
+
+pub fn Czt.forward(mut p: Czt, x: [fft.real.Complex], mut out: [fft.real.Complex]) fails { Error } {
+    if x.len() != p.len() || out.len() != p.bins() { fail .Length }
+    multiply(x, p.before, mut p.work[..x.len()])
+    std.slice.fill(mut p.work[x.len()..], zero())
+    p.plan.in_place(mut p.work) ?? { fail .Length }
+    for i in 0..p.work.len() { p.work[i] = times(p.work[i], p.kernel[i]) }
+    p.plan.in_place(mut p.work, .Inverse) ?? { fail .Length }
+    multiply(p.work[..out.len()], p.after, mut out)
+}

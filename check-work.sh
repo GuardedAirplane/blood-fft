@@ -26,4 +26,5 @@ if [[ ${FFT_WIDE_TEST:-0} == 1 ]]; then
     examples+=(--wide)
 fi
 "${examples[@]}"
+python3 scripts/bindings.py
 python3 scripts/reference.py "$@"

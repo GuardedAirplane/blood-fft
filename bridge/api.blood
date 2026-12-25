@@ -1,0 +1,103 @@
+/// Synchronous native ABI. One plan per call, shared across complete rows.
+/// Success is 1 so a trapped export (0) cannot look like success.
+namespace fft.bridge
+
+pub const ABI: u32 = 1
+pub const VERSION: u32 = 0x000400
+
+@export("bfft_abi")
+pub fn abi() -> u32 { ABI }
+
+@export("bfft_version")
+pub fn version() -> u32 { VERSION }
+
+priv fn buffer(n: u64) -> Vec<fft.real.Complex> {
+    Vec.filled(n, fft.real.Complex { re: 0.0, im: 0.0 })
+}
+
+priv fn unpack(x: [f64], mut z: [fft.real.Complex]) requires x.len() == 2 * z.len() {
+    for i in 0..z.len() { z[i] = fft.real.Complex { re: x[2*i], im: x[2*i+1] } }
+}
+
+priv fn pack(z: [fft.real.Complex], mut x: [f64]) requires x.len() == 2 * z.len() {
+    for i in 0..z.len() { x[2*i] = z[i].re; x[2*i+1] = z[i].im }
+}
+
+/// In-place complex rows. Lengths count doubles, including both components.
+@export("bfft_rows")
+pub fn rows(n: u64, inverse: u32, mut data: [f64]) -> i32 {
+    if n == 0 || n > 1073741824 || inverse > 1 { return -1 }
+    let width = 2 * n
+    if data.is_empty() || data.len() % width != 0 { return -2 }
+    let plan = fft.real.ComplexPlan.new(n) ?? { return -1 }
+    let line = buffer(n)
+    let direction: fft.Direction = if inverse == 0 { .Forward } else { .Inverse }
+    for i in 0..data.len() / width {
+        let start = i * width
+        unpack(data[start..start + width], mut line)
+        plan.in_place(mut line, direction) ?? { return -2 }
+        pack(line, mut data[start..start + width])
+    }
+    1
+}
+
+@export("bfft_rfft")
+pub fn rfft(x: [f64], mut spectrum: [f64]) -> i32 {
+    if x.is_empty() || x.len() > 1073741824 { return -1 }
+    if spectrum.len() != 2 * (x.len() / 2 + 1) { return -2 }
+    let plan = fft.real.Plan.new(x.len()) ?? { return -1 }
+    let bins = buffer(plan.bins())
+    plan.forward(x, mut bins) ?? { return -2 }
+    pack(bins, mut spectrum)
+    1
+}
+
+@export("bfft_irfft")
+pub fn irfft(spectrum: [f64], mut x: [f64]) -> i32 {
+    if x.is_empty() || x.len() > 1073741824 { return -1 }
+    if spectrum.len() != 2 * (x.len() / 2 + 1) { return -2 }
+    let plan = fft.real.Plan.new(x.len()) ?? { return -1 }
+    let bins = buffer(plan.bins())
+    unpack(spectrum, mut bins)
+    plan.inverse(bins, mut x) ?? { return -3 }
+    1
+}
+
+priv fn status(error: fft.special.Error) -> i32 {
+    match error {
+        .Shape => -1
+        .Length => -2
+        .Contour => -4
+        .Coordinate => -5
+        .Tolerance => -6
+    }
+}
+
+@export("bfft_czt")
+pub fn czt(start: f64, step: f64, log_start: f64, log_step: f64, x: [f64], mut out: [f64]) -> i32 {
+    if x.len() % 2 != 0 || out.len() % 2 != 0 { return -2 }
+    let plan = fft.special.Czt.new(x.len()/2, out.len()/2, start, step, log_start, log_step) catch { e => { return status(e) } }
+    let input = buffer(plan.len())
+    let output = buffer(plan.bins())
+    unpack(x, mut input)
+    plan.forward(input, mut output) ?? { return -2 }
+    pack(output, mut out)
+    1
+}
+
+@export("bfft_nufft")
+pub fn nufft(kind: u32, tolerance: f64, positions: [f64], x: [f64], mut out: [f64]) -> i32 {
+    if kind != 1 && kind != 2 { return -1 }
+    if x.len() % 2 != 0 || out.len() % 2 != 0 { return -2 }
+    let modes = if kind == 1 { out.len()/2 } else { x.len()/2 }
+    let points = if kind == 1 { x.len()/2 } else { out.len()/2 }
+    if positions.len() != points { return -2 }
+    let plan = fft.special.Nufft.new(positions, modes, tolerance) catch { e => { return status(e) } }
+    let input = buffer(x.len()/2)
+    let output = buffer(out.len()/2)
+    unpack(x, mut input)
+    if kind == 1 { plan.type1(input, mut output) ?? { return -2 } }
+    else { plan.type2(input, mut output) ?? { return -2 } }
+    pack(output, mut out)
+    1
+}

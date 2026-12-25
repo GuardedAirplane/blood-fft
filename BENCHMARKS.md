@@ -225,3 +225,24 @@ The table gives the median over lengths of the paired median warm Instant time r
 Stripped 1024-point `PowerOfTwoPlan` clients had identical sizes on both versions. Intel Linux f32/f64 used 97,888/98,592 bytes, Apple arm64 used 134,224 bytes each and WASI used 24,584/29,278 bytes. The isolated clients import only the core. To repeat, extract v0.2.0 and run `python3 scripts/footprint.py --planner --before /path/to/v0.2.0`, adding `--wasm` on Linux. Blood 0.0.22 was used throughout with Clang 23.1.8. A separate Blood 0.0.23 Linux workspace check and release test run passed.
 
 Two additional stripped f32 clients used the same native optimization settings (O3, full LTO). A 1024-point STFT with a rectangular window, hop 512, synthesis and drain used 209,760 bytes on Linux and 216,448 on Apple. A 1024-point, two-row GPU forward/inverse client including transfers and automatic CPU fallback used 227,104 and 234,768 bytes respectively. Only the GPU executable linked OpenCL. Sizes exclude shared libraries and driver caches.
+
+## v0.4.0 regression checks
+
+The [specialist measurements](docs/advanced-results.md) cover end-to-end MPI and file transforms and nonuniform error. The existing CPU and GPU peer tables retain their original version labels. The CPU kernels and scheduling rules are unchanged. The cache marker now selects v0.4.0 records.
+
+We repeated the [v0.3.0 procedure](#v030-regression-checks) against that release with 128 new lengths, excluding all eleven previous draws. Both hosts used identical committed inputs, five shuffled processes per panel, single-worker rows and 16 four-worker grid diagnostics. The median of paired medians had to be ≤1.05 for each row panel. Grid timing was descriptive. The worst relative peak or L2 error across all forward, independent inverse and round-trip checks was below 1.33e−6 (f32) and 6.87e−15 (f64).
+
+| Host | Rows f32 | Rows f64 | Grids f32 | Grids f64 |
+|---|---:|---:|---:|---:|
+| Intel | 1.00020 [0.99984–1.00076] | 0.99990 [0.99881–1.00062] | 1.01147 [0.95737–1.03176] | 0.98934 [0.98315–1.00399] |
+| Apple | 0.99918 [0.99834–1.00063] | 0.99970 [0.99855–1.00123] | 0.99212 [0.98356–1.00516] | 0.99949 [0.99694–1.00341] |
+
+Ratios are current ÷ prior warm Instant time. Brackets span process medians. Stripped, speed-optimized 1024-point clients stayed the same size. Repeat with `python3 scripts/footprint.py --planner --before /path/to/v0.3.0`, adding `--wasm` on Linux.
+
+| Target | PowerOfTwoPlan f32 / f64 bytes | Plan f32 / f64 bytes |
+|---|---:|---:|
+| Intel Linux | 97,888 / 98,592 | 180,832 / 195,936 |
+| Apple arm64 | 134,224 / 134,224 | 199,952 / 199,952 |
+| WASI | 24,584 / 29,278 | 168,467 / 201,900 |
+
+The optional shared library with its runtime and all seven exports was 334,360 bytes on Linux and 317,034 bytes on Apple as built by the [native guide](docs/bindings.md). These shared library sizes are before separate stripping and exclude the Python interpreter, NumPy and MPI.

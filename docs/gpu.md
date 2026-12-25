@@ -3,7 +3,7 @@
 Install [the core](../README.md#quick-start) and grant FFI only to this optional package. Build on 64-bit Linux with OpenCL headers and a linkable OpenCL loader, or on macOS with the OpenCL framework. The core and DSP packages need neither.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.3.0 --path gpu --name fft.gpu --allow-ffi
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path gpu --name fft.gpu --allow-ffi
 ```
 
 ```blood

@@ -10,7 +10,7 @@ import tempfile
 from consumer import ROOT
 
 URL = "https://github.com/GuardedAirplane/blood-fft.git"
-TAG = "v0.3.0"
+TAG = "v0.4.0"
 
 
 def snapshot(repo, env):
@@ -19,7 +19,7 @@ def snapshot(repo, env):
 
     repo.mkdir()
     shutil.copy(ROOT / "workspace.blood", repo)
-    for member in ("fft", "parallel", "tune", "cache", "precision", "wide", "dsp", "gpu"):
+    for member in ("fft", "parallel", "tune", "cache", "precision", "wide", "dsp", "gpu", "special", "bridge"):
         shutil.copytree(ROOT / member, repo / member, ignore=shutil.ignore_patterns(".blood", "deps"))
     git("init", "-q", "-b", "main")
     git("add", ".")
@@ -41,11 +41,11 @@ def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
         env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         url, expected = snapshot(folder / "blood-fft", env)
     guides = ["README.md", "docs/real-plans.md", "docs/transforms.md", "docs/precision.md",
-              "docs/streaming.md", "docs/gpu.md"]
+              "docs/streaming.md", "docs/special.md", "docs/bindings.md", "docs/gpu.md"]
     readme = "\n".join((ROOT / path).read_text() for path in guides)
     blocks = re.findall(r"```blood\n(.*?)\n```", readme, re.S)
     grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None,
-              "dsp": None, "gpu": None}
+              "dsp": None, "special": None, "bridge": None, "gpu": None}
     groups = {}
     for block in blocks:
         extras = tuple(name for name in grants if f"fft.{name}." in block)
@@ -67,8 +67,11 @@ def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
             flags = ["--path", name, "--name", f"fft.{name}"]
             if grants[name]:
                 flags += ["--caps", grants[name]]
-            if name in ("wide", "gpu"):
+            if name in ("wide", "gpu", "bridge"):
                 flags.append("--allow-ffi")
+            if name == "bridge":
+                for export in ("abi", "czt", "irfft", "nufft", "rfft", "rows", "version"):
+                    flags += ["--allow-callback", "bfft_" + export]
             packages.append(flags)
         for flags in packages:
             args = ["blood", "pkg", "add", URL, "--tag", TAG, *flags]

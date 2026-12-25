@@ -7,6 +7,7 @@ Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.22.
 - [Precision options](docs/precision.md) include f32 and f64, mixed storage, Q15 and Q31, and double-double. Only the optional binary128 and wider package requires MPFR and GMP.
 - [Streaming DSP](docs/streaming.md) includes STFT and inverse, overlap-add, overlap-save, partitioned convolution and correlations.
 - [GPU batches](docs/gpu.md) keep complex f32 rows and filters resident on OpenCL devices, with explicit transfers and optional CPU fallback.
+- [Nonuniform FFTs, Chirp Z and Zoom FFTs](docs/special.md) provide reusable f64 plans. The optional [C and Python bindings](docs/bindings.md) also support distributed MPI slabs and out-of-core matrices through Python.
 - [CPU and WebAssembly builds](docs/portability.md) cover x86-64, Arm64 and SIMD128 with a scalar WebAssembly fallback. For older x86 CPUs, use `BLOOD_CPU=generic` and check the [cost of fused operations](docs/portability-results.md#generic-x86).
 
 ## Performance
@@ -28,14 +29,14 @@ The v0.2.0 CPU table shows **Blood time ÷ library time** for a warm real forwar
 
 These are median ratios from the Focus benchmarks on an Intel Core Ultra 9 275HX and Apple M4 Pro. A dash means no measurement. In an [earlier four-worker run](https://github.com/GuardedAirplane/blood-fft/commit/2554af6a7a253f98c88187133a46e90009d85a21) on Intel, Blood took 3.32× the time of oneMKL for f32 and 2.72× for f64 across 11 shapes. See [workloads, setup costs and timing ranges](docs/portability-results.md).
 
-On an RTX 5090 Laptop GPU, resident f32 complex forward transforms took **1.34× the time of both cuFFT and VkFFT** at the median over four shapes. Ratios ranged from 1.13× to 1.65× against cuFFT and 1.10× to 1.59× against VkFFT. With transfers the medians were **1.03× and 1.00×**, respectively. See [GPU timings](bench/gpu/README.md) and [v0.3.0 CPU regressions and client sizes](BENCHMARKS.md#v030-regression-checks).
+In v0.3.0 on an RTX 5090 Laptop GPU, resident f32 complex forward transforms took **1.34× the time of both cuFFT and VkFFT** at the median over four shapes. Ratios ranged from 1.13× to 1.65× against cuFFT and 1.10× to 1.59× against VkFFT. With transfers the medians were **1.03× and 1.00×**, respectively. See [GPU timings](bench/gpu/README.md) and [v0.4.0 results and limits](docs/advanced-results.md).
 
 ## Quick start
 
 Add the core to your project. Pin all FFT packages to the same tag and commit `package.lock`.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.3.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path fft --name fft
 blood check
 ```
 

@@ -9,7 +9,7 @@ import tempfile
 
 from consumer import ROOT
 
-URL = "https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git"
+URL = "https://github.com/GuardedAirplane/blood-fft.git"
 
 
 def snapshot(repo, env):

@@ -9,7 +9,7 @@ Real fast Fourier transforms in Blood 0.0.22. Both single and double precision s
 From a [Blood](https://blood-lang.org/) 0.0.22 project, add the core and commit the resulting `package.lock`. Serial applications can set `caps: []`, including for multidimensional transforms.
 
 ```sh
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.1.0 --path fft --name fft
 blood check
 ```
 
@@ -71,7 +71,7 @@ test "small audio block" {
 Keep the core dependency. Add `.Scheduler` to the application's `caps` and grant it only to the task adapter. All FFT dependencies must resolve to the same revision. Update the tag for all installed FFT packages together, then run `blood pkg update`.
 
 ```sh
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path parallel --name fft.parallel --caps Scheduler
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.1.0 --path parallel --name fft.parallel --caps Scheduler
 blood check
 ```
 
@@ -128,8 +128,8 @@ The default now uses a portable tiling threshold on every OS. On the [tested Int
 Install only the adapters you need, at the same tag as the core. Add `.Clock` for timing and `.Fs` for files to the application's capabilities. Neither adapter depends on the other.
 
 ```sh
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path tune --name fft.tune --caps Clock
-blood pkg add https://git.godfreyhendrix.com/GodfreyHendrix/blood-fft.git --tag v0.1.0 --path cache --name fft.cache --caps Fs
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.1.0 --path tune --name fft.tune --caps Clock
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.1.0 --path cache --name fft.cache --caps Fs
 blood check
 ```
 
@@ -200,7 +200,7 @@ Apart from the vector helpers, the transform code is shared across precisions. [
 
 Use Blood 0.0.22, Git, Clang and Python with NumPy. For reproducible testing we use LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. WebAssembly checks also need wasm-ld and either Node 26.15.1 or Bun 1.5.0. Rust 1.101.0 is only used for benchmark comparisons. The [Rust toolchain file](rust-toolchain.toml) selects this release when using rustup.
 
-On Linux x86-64, [the CI script](scripts/ci-linux.sh) downloads checksum-verified tools into a temporary directory. It expects Node, Bash, Git, curl, tar, unzip, zstd, and the system C development tools. The Forgejo container cannot run LeakSanitizer reliably. Its workflow sets `FFT_MEMORY_TEST=guard` to run Blood's overflow and underflow guards in place of AddressSanitizer. Both environments run UndefinedBehaviorSanitizer. Run the commands below on a host to include AddressSanitizer and, where supported, leak detection.
+On Linux x86-64, [the CI script](scripts/ci-linux.sh) downloads checksum-verified tools into a temporary directory. It expects Node, Bash, Git, curl, tar, unzip, zstd, and the system C development tools. The [GitHub Actions workflow](.github/workflows/test.yml) runs in a Node container and sets `FFT_MEMORY_TEST=guard` to run Blood's overflow and underflow guards in place of AddressSanitizer. Both environments run UndefinedBehaviorSanitizer. Run the commands below on a host to include AddressSanitizer and, where supported, leak detection.
 
 ```sh
 ./check-work.sh

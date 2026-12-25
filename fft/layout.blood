@@ -1,0 +1,197 @@
+/// Common to both precisions. Dimensions omitted from axes index independent
+/// transforms. The final selected axis is the reduced axis for a real FFT.
+namespace fft
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Forward, Inverse }
+
+@derive(Copy, Eq, Show)
+pub enum Norm { Backward, Forward, Ortho, None }
+
+@derive(Copy, Eq, Show)
+pub enum Trig { Dct1, Dct2, Dct3, Dct4, Dst1, Dst2, Dst3, Dst4, Hartley }
+
+@derive(Copy, Eq, Show)
+pub enum TransformError { Shape, Axes, Strides, Overlap, Length, Endpoint }
+
+struct Mapping {
+    count: u64
+    span: u64
+    offsets: Vec<u64>
+}
+
+struct Geometry {
+    input: Mapping
+    output: Mapping
+    dims: Vec<u64>
+    volume: u64
+}
+
+fn Mapping.dense(m: Mapping) -> bool { m.offsets.is_empty() }
+
+@inline(always)
+fn Mapping.at(m: Mapping, i: u64) -> u64 requires i < m.count {
+    if m.dense() { i } else { m.offsets[i] }
+}
+
+@derive(Copy)
+priv struct Step { size: u64, distance: u64, reverse: bool }
+
+/// Sorting by distance proves non-overlap for all ordinary pitched and
+/// interleaved views. Two non-nested strides collide iff their smallest
+/// common multiple fits in both extents. Check higher ranks exactly below.
+priv fn irregular(steps: [Step]) -> bool fails { TransformError } {
+    let sorted = steps.to_vec()
+    sorted.sort_by_key(|s: Step| -> u64 { s.distance })
+    let span = 1u64
+    let nested = true
+    for s in sorted {
+        if s.distance < span { nested = false }
+        span += s.distance * (s.size - 1)
+    }
+    if nested { return false }
+    for i in 0..steps.len() {
+        for j in 0..i {
+            let a = steps[i].distance
+            let b = steps[j].distance
+            while b != 0 {
+                let r = a % b
+                a = b
+                b = r
+            }
+            if steps[i].distance / a < steps[j].size && steps[j].distance / a < steps[i].size {
+                fail .Overlap
+            }
+        }
+    }
+    steps.len() > 2
+}
+
+priv struct ViewSpec {
+    count: u64
+    span: u64
+    steps: Vec<Step>
+    check: bool
+}
+
+priv fn describe(shape: [u64], order: [u64], strides: [i64]) -> ViewSpec fails { TransformError }
+    requires shape.len() == order.len() && (strides.is_empty() || strides.len() == shape.len()) {
+    let count = 1u64
+    let pitch = Vec.filled(shape.len(), 0u64)
+    for j in 0..shape.len() {
+        let i = shape.len() - 1 - j
+        pitch[i] = count
+        count *= shape[i]
+    }
+    let span = 1u64
+    let width = 1u64
+    let dense = true
+    let steps: Vec<Step> = Vec.new()
+    for j in 0..order.len() {
+        let i = order[order.len() - 1 - j]
+        let n = shape[i]
+        if n == 1 { continue }
+        let stride = if strides.is_empty() { pitch[i].to_i64() } else { strides[i] }
+        let d = stride.unsigned_abs()
+        // Even a double-complex view must fit a signed byte offset.
+        if d == 0 || d > ((1u64 << 59) - span) / (n - 1) { fail .Strides }
+        span += d * (n - 1)
+        if stride < 0 || d != width { dense = false }
+        steps.push(Step { size: n, distance: d, reverse: stride < 0 })
+        width *= n
+    }
+    if span < count { fail .Overlap }
+    if dense { steps.clear() }
+    let check = !dense && irregular(steps)?
+    ViewSpec { count, span, steps: move steps, check }
+}
+
+priv fn mapping(spec: ViewSpec) -> Mapping fails { TransformError } {
+    let count = spec.count
+    let offsets: Vec<u64> = Vec.new()
+    if !spec.steps.is_empty() {
+        // Expand one dimension at a time, fastest first. Negative strides
+        // begin at the high end of that dimension, never before the slice.
+        offsets.reserve(count)
+        offsets.push(0)
+        for s in spec.steps {
+            let block = offsets.len()
+            for k in 1..s.size {
+                let base = (if s.reverse { s.size - 1 - k } else { k }) * s.distance
+                for j in 0..block { offsets.push(base + offsets[j]) }
+            }
+            if s.reverse {
+                let end = (s.size - 1) * s.distance
+                for j in 0..block { offsets[j] += end }
+            }
+        }
+        if spec.check {
+            let addresses = offsets.clone()
+            std.slice.sort_u64(mut addresses)
+            for i in 1..count { if addresses[i] == addresses[i - 1] { fail .Overlap } }
+        }
+    }
+    Mapping { count, span: spec.span, offsets: move offsets }
+}
+
+fn geometry(shape: [u64], axes: [u64], input: [i64], output: [i64], real: bool)
+    -> Geometry fails { TransformError } {
+    if shape.is_empty() { fail .Shape }
+    let total = 1u64
+    for n in shape {
+        if n == 0 || n > (1u64 << 30) / total { fail .Shape }
+        total *= n
+    }
+    if axes.is_empty() || axes.len() > shape.len() { fail .Axes }
+    for n in [input.len(), output.len()] {
+        if n != 0 && n != shape.len() { fail .Strides }
+    }
+    let selected = Vec.filled(shape.len(), false)
+    let dims: Vec<u64> = Vec.new()
+    let volume = 1u64
+    for i in axes {
+        if i >= shape.len() || selected[i] { fail .Axes }
+        selected[i] = true
+        dims.push(shape[i])
+        volume *= shape[i]
+    }
+    let order: Vec<u64> = Vec.new()
+    for j in 0..shape.len() { if !selected[j] { order.push(j) } }
+    for i in axes { order.push(i) }
+    let bins = shape.to_vec()
+    if real {
+        let last = axes[axes.len() - 1]
+        bins[last] = shape[last] / 2 + 1
+    }
+    // Validate both spans and ordinary layout collisions before allocating
+    // either element index table.
+    let src = describe(shape, order, input)?
+    let dst = describe(bins, order, output)?
+    Geometry {
+        input: mapping(src)?
+        output: mapping(dst)?
+        dims: move dims, volume
+    }
+}
+
+fn Mapping.gather<T: Copy>(m: Mapping, source: [T], mut target: [T])
+    requires source.len() >= m.span && target.len() == m.count {
+    if m.dense() {
+        for i in 0..m.count { target[i] = source[i] }
+    } else {
+        for i in 0..m.count { target[i] = source[m.offsets[i]] }
+    }
+}
+
+fn Mapping.scatter<T: Copy>(m: Mapping, source: [T], mut target: [T])
+    requires source.len() == m.count && target.len() >= m.span {
+    if m.dense() {
+        for i in 0..m.count { target[i] = source[i] }
+    } else {
+        for i in 0..m.count { target[m.offsets[i]] = source[i] }
+    }
+}
+
+fn Geometry.direct(g: Geometry) -> bool { g.input.dense() && g.output.dense() }
+
+fn Geometry.stage_len(g: Geometry) -> u64 { if g.direct() { 0 } else { g.input.count } }

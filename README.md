@@ -1,8 +1,10 @@
 # <img src="docs/fft.png" width="56" height="56" alt=""> fft
 
-Real fast Fourier transforms in Blood 0.0.22. Both single and double precision support arbitrary positive lengths, row-major arrays of any rank and parallel batches. A plan owns its tables and workspace. You own the input and output buffers. The inverse includes normalization.
+Fast Fourier transforms in Blood 0.0.22. Both single and double precision support arbitrary positive lengths, row-major arrays of any rank and parallel batches. A plan owns its tables and workspace. You own the input and output buffers. The inverse includes normalization.
 
 **Version 0.1.0** is distributed as an MIT-licensed Git package. The library has no external dependencies or FFI. The `fft` package needs no capabilities. The optional `fft.parallel`, `fft.tune` and `fft.cache` packages add scheduling, offline timing and file storage independently.
+
+**New on main** — [Complex FFTs, real spectra, DCT and DST I–IV, and Hartley transforms](docs/transforms.md) support in-place use, signed strides, independent batch distances, selected axes and four normalization modes. Pin a development commit for these APIs. The installation and examples below use the stable real-input release.
 
 ## Try it
 
@@ -171,10 +173,10 @@ Cache only choices. Replace the example IDs with nonzero application fingerprint
 3. For parallel calls install the adapter and update the provider as above. Helpers that forward the effect need `needs { fft.real.Dispatch }` or `needs { fft.real.single.Dispatch }` for their precision. The [dispatch operations](fft/real/dispatch.blood) and their opaque workspace types are for the adapter. Applications use the plan methods.
 4. Check and test the application, then commit its updated manifest and lockfile.
 
-## Numerical contract
+## Numerical contract for v0.1.0 plans
 
 - The forward convention is exp(−2πijk/N). Each row of length n produces floor(n/2) + 1 complex bins in natural order. For a grid, only the final dimension shortens. A real [3, 4, 5] grid has a [3, 4, 3] spectrum. Supply the original real shape to the plan in both directions.
-- Each inverse axis includes 1/n. Remove caller-side scaling when migrating from an unnormalized inverse. Inputs are preserved. The package does not expose a general complex-to-complex API.
+- Each inverse axis includes 1/n. Remove caller-side scaling when migrating from an unnormalized inverse. Inputs are preserved.
 - A one-dimensional or batch inverse rejects nonzero imaginary DC and, for even lengths, Nyquist components. The last bin of an odd length can be complex. N-D boundary planes can contain complex values. N-D inverses use the real projection of row endpoints **after** the outer inverses, including when outer axes are singletons. This follows the real-output convention of `irfftn`.
 - `Error.UnsupportedLength` covers zero lengths, an empty shape, totals above 2³⁰ real elements and zero workers. It also reports incompatible requests. `p.plan()` requires a row, both `p.plan()` and `p.serial()` require a one-worker choice, and `fft.tune.search` requires a one-worker limit. `Error.WrongBufferLength` and `Error.NonRealEndpoint` report invalid calls before writing to the destination. Error types live in the selected precision namespace.
 - The element cap is an arithmetic limit. Actual limits depend on address space and free memory. Tables, padded convolutions, staging and worker buffers can require several times the input size. The API assumes finite data in a representable range. It does not check for numerical overflow.

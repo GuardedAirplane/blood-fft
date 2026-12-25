@@ -1,0 +1,106 @@
+/// Natural-order complex transforms. All mutable workspace belongs to the
+/// plan. An in-place call may change layout, including reversing a batch.
+namespace fft.real
+
+pub struct ComplexPlan {
+    priv layout: fft.Geometry
+    priv axes: Vec<Dimension>
+    priv line: Vec<Complex>
+    priv scratch: Scratch
+    priv stage: Vec<Complex>
+    priv norm: fft.Norm
+}
+
+pub fn ComplexPlan.new(n: u64, norm: fft.Norm = .Backward) -> ComplexPlan fails { fft.TransformError } {
+    Planner.complex([n], [0], [], [], norm)?
+}
+
+/// Strides in Complex elements. Omit either list for ordinary row-major order.
+pub fn Planner.complex(shape: [u64], axes: [u64],
+                       input: [i64], output: [i64], norm: fft.Norm = .Backward) -> ComplexPlan fails { fft.TransformError } {
+    let layout = fft.geometry(shape, axes, input, output, false)?
+    let transforms: Vec<Dimension> = Vec.new()
+    let needs = new_requirements()
+    let stride = 1u64
+    for j in 0..axes.len() {
+        let n = layout.dims[axes.len() - 1 - j]
+        if n == 1 { continue }
+        let axis = make_axis(n, .Chirp)
+        let old = needs.width
+        include_axis(mut needs, axis)
+        if stride == 1 && axis_width(axis) == n { needs.width = old }
+        transforms.push(Dimension { axis: move axis, stride, block: 1 })
+        stride *= n
+    }
+    ComplexPlan {
+        stage: Vec.filled(layout.stage_len(), zero()), layout: move layout, axes: move transforms
+        line: Vec.filled(needs.width, zero()), scratch: allocate_scratch(needs), norm
+    }
+}
+
+/// Minimum physical slice lengths, including holes.
+pub fn ComplexPlan.input_len(p: ComplexPlan) -> u64 { p.layout.input.span }
+pub fn ComplexPlan.output_len(p: ComplexPlan) -> u64 { p.layout.output.span }
+
+/// run_axis and real plans already divide by the volume on inverse.
+priv fn fft_scale(norm: fft.Norm, inverse: bool, volume: u64) -> f64 {
+    let n = volume.to_f64()
+    match norm {
+        .Backward => 1.0
+        .Forward => if inverse { n } else { 1.0 / n }
+        .None => if inverse { n } else { 1.0 }
+        .Ortho => if inverse { n.sqrt() } else { 1.0 / n.sqrt() }
+    }
+}
+
+priv fn scale_bins(mut data: [Complex], scale: f64) {
+    if scale != 1.0 { for v in mut data { v.re *= scale; v.im *= scale } }
+}
+
+priv fn transform_complex(axes: [Dimension], mut line: [Complex], mut work: Scratch,
+                          mut data: [Complex], inverse: bool, scale: f64) {
+    for d in axes {
+        let n = d.axis.n
+        if d.stride == 1 && axis_width(d.axis) == n {
+            // No gather/scatter on an unpadded contiguous row.
+            for i in 0..data.len() / n {
+                run_axis(d.axis, mut data[i * n..(i + 1) * n], mut work, inverse)
+            }
+        } else {
+            apply_lines(d, mut data, mut line, mut work, inverse)
+        }
+    }
+    scale_bins(mut data, scale)
+}
+
+priv fn ComplexPlan.execute(mut p: ComplexPlan, src: [Complex], mut dst: [Complex], inverse: bool, in_place: bool)
+    fails { fft.TransformError } {
+    let scale = fft_scale(p.norm, inverse, p.layout.volume)
+    let g = p.layout
+    let from: view fft.Mapping = if inverse { g.output } else { g.input }
+    let to: view fft.Mapping = if inverse { g.input } else { g.output }
+    let length = if in_place { dst.len() } else { src.len() }
+    if length < from.span || dst.len() < to.span { fail .Length }
+    if g.direct() {
+        if !in_place { from.gather(src, mut dst[..from.count]) }
+        transform_complex(p.axes, mut p.line, mut p.scratch, mut dst[..from.count], inverse, scale)
+    } else {
+        if in_place { from.gather(dst, mut p.stage) }
+        else { from.gather(src, mut p.stage) }
+        transform_complex(p.axes, mut p.line, mut p.scratch, mut p.stage, inverse, scale)
+        to.scatter(p.stage, mut dst)
+    }
+}
+
+pub fn ComplexPlan.forward(mut p: ComplexPlan, x: [Complex], mut y: [Complex]) fails { fft.TransformError } {
+    p.execute(x, mut y, false, false)?
+}
+
+pub fn ComplexPlan.inverse(mut p: ComplexPlan, y: [Complex], mut x: [Complex]) fails { fft.TransformError } {
+    p.execute(y, mut x, true, false)?
+}
+
+pub fn ComplexPlan.in_place(mut p: ComplexPlan, mut data: [Complex], direction: fft.Direction = .Forward)
+    fails { fft.TransformError } {
+    p.execute([], mut data, direction is .Inverse, true)?
+}

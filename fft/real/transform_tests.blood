@@ -1,0 +1,98 @@
+namespace fft.real
+
+test "reject shape, stride, axis and extension errors before execution" {
+    let errors = [
+        try Planner.complex([], [], [], []),
+        try Planner.complex([2, 0], [1], [], []),
+        try Planner.complex([2, 1u64 << 30], [0], [], []),
+        try Planner.complex([2], [], [], []),
+        try Planner.complex([2, 3], [0, 0], [], []),
+        try Planner.complex([2], [1], [], []),
+        try Planner.complex([2, 3], [1], [1], []),
+        try Planner.complex([3], [0], [], [0]),
+        try Planner.complex([2], [0], [std.i64.MIN], []),
+        try Planner.complex([3, 2], [1], [2, -4], []),
+        try Planner.complex([2, 2, 2], [2], [], [2, 3, 5]),
+    ]
+    let expected = [fft.TransformError.Shape, .Shape, .Shape, .Axes, .Axes, .Axes,
+                    .Strides, .Strides, .Strides, .Overlap, .Overlap]
+    for i in 0..errors.len() { assert errors[i] is .Err(e) && e == expected[i] }
+    let bad = try Planner.trig([3, 4], [0, 1], [.Dct3], [], [])
+    assert bad is .Err(.Axes)
+    let one = try TrigPlan.new(1, .Dct1)
+    assert one is .Err(.Shape)
+    let long = try TrigPlan.new(1u64 << 29, .Dst1)
+    assert long is .Err(.Shape)
+}
+
+test "reversed complex batches change layout without clobbering later rows" {
+    let p = Planner.complex([2, 3], [1], [1, -2], [5, 1])?
+    assert p.input_len() == 6 && p.output_len() == 8
+    let x = Vec.filled(9, zero())
+    x[4].re = 1.0
+    x[5].im = 2.0
+    x[8].re = 123.0
+    let bad = try p.in_place(mut x[..7])
+    assert bad is .Err(.Length) && x[4].re == 1.0
+    p.in_place(mut x)?
+    for j in 0..3u64 {
+        assert (x[j].re - 1.0).abs() < 1e-12 && x[j].im.abs() < 1e-12
+        assert (x[j + 5].im - 2.0).abs() < 1e-12 && x[j + 5].re.abs() < 1e-12
+    }
+    assert x[4].re == 1.0 && x[8].re == 123.0
+    p.in_place(mut x, .Inverse)?
+    assert (x[4].re - 1.0).abs() < 1e-12 && (x[5].im - 2.0).abs() < 1e-12
+}
+
+test "real packed batch validates every endpoint before writing" {
+    let p = Planner.real([2, 4], [1], [1, 2], [4, -1])?
+    let x = Vec.filled(p.packed_len(), 0.0f64)
+    x[0] = 3.0
+    x[1] = -1.0
+    p.in_place(mut x)?
+    assert x[0] == 3.0 && x[12] == -1.0
+    x[9] = 1.0
+    let before = x.clone()
+    let bad = try p.in_place(mut x, .Inverse)
+    assert bad is .Err(.Endpoint)
+    for i in 0..x.len() { assert x[i] == before[i] }
+    x[9] = 0.0
+    p.in_place(mut x, .Inverse)?
+    assert x[0] == 3.0 && x[1] == -1.0
+}
+
+test "mixed orthogonal axes and irregular injective pitches" {
+    let p = Planner.trig([2, 2, 2], [2, 0], [.Dct1, .Dst3], [-2, 3, 4], [1, 2, 5], .Ortho)?
+    let x = Vec.filled(p.input_len(), 0.0f64)
+    x[2] = 2.0
+    let y = Vec.filled(p.output_len(), 42.0f64)
+    p.forward(x, mut y)?
+    assert y[4] == 42.0
+    for i in [0u64, 1, 5, 6] { assert (y[i] - 1.0).abs() < 1e-12 }
+    p.inverse(y, mut x)?
+    assert (x[2] - 2.0).abs() < 1e-12
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn repeat_transforms(mut a: ComplexPlan, mut b: TrigPlan, mut c: RealPlan,
+                          mut x: [f64], mut z: [Complex]) fails { fft.TransformError } {
+    a.in_place(mut z)?
+    a.in_place(mut z, .Inverse)?
+    b.in_place(mut x)?
+    b.in_place(mut x, .Inverse)?
+    c.in_place(mut x)?
+    c.in_place(mut x, .Inverse)?
+}
+
+test "warm selected axes reuse scratch" {
+    let a = Planner.complex([4, 11, 3], [2, 1], [], [1, 12, 4])?
+    let b = Planner.trig([4, 11, 3], [2, 1], [.Dst4, .Hartley], [], [1, 12, 4])?
+    let c = Planner.real([4, 11, 3], [2, 1], [], [1, 12, 4])?
+    let x = Vec.filled(c.packed_len(), 1.0f64)
+    let z = Vec.filled(132, Complex { re: 2.0, im: -3.0 })
+    for _i in 0..3u64 { repeat_transforms(mut a, mut b, mut c, mut x, mut z)? }
+    for i in 0..132u64 {
+        assert (x[i] - 1.0).abs() < 1e-11
+        assert (z[i].im + 3.0).abs() < 1e-11 && (z[i].re - 2.0).abs() < 1e-11
+    }
+}

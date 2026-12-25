@@ -143,3 +143,20 @@ python3 bench/suite/cases.py "$vault/draw2.json" "$vault/draw1.json"
 Each draw uses fresh system randomness, a new input seed and 32 lengths in each of four disjoint ranges from 2,049 through 131,071. It excludes broad and reference-suite lengths and the previous draws supplied. Set `previous` to a compatible source tree with both packages. Baseline and candidate share inputs, CPU budget and repeat count. Keep raw validation records separate. The regular cost report refuses validation runs. With a matching `--validate` file it prints aggregate ratios, counts in both directions and worst peak-relative and relative L2 errors only. Release only aggregate validation results, retire the sample after use and draw afresh if the algorithm changes. The draw checks new 1-D lengths only.
 
 Before freezing acceptance criteria, estimate timing noise by comparing identical code on a separate disposable draw. Use the same host and worker budget. In a two-repeat control on Intel, 19 of 128 f64 lengths appeared slower by over 3% and 26 appeared faster by over 3%. The Mac control had zero in both directions. Treat these counts as diagnostics. If noise is large, increase `--repeats` and repeat the control before opening the validation draw.
+
+## Transform rows
+
+Use the FFTW prefix (both precisions) and pinned PocketFFT checkout described above. The row driver has separate symbols and a different timing protocol from the original real suite. Build it in a fresh directory. Verification works without SciPy.
+
+```bash
+python3 bench/suite/rows.py "$work/rows" --fftw /usr --pocket "$work/pocket"
+# To verify an existing build instead, omit both library paths.
+# Optional development panel, one process per seed. Requires SciPy.
+for seed in 0 1 2 3 4; do
+    python3 bench/suite/rows.py "$work/rows" --times "$seed" >"$work/rows-$seed.jsonl"
+done
+```
+
+On macOS use the local FFTW prefix in place of `/usr`. The default comparison covers both directions, precisions and all normalization modes, including singleton, odd and even lengths, against [direct matrices](../../scripts/direct.py). FFTW uses ESTIMATE and input preservation. Its orthogonalized adapters adjust endpoints on temporary input and on output as required. PocketFFT uses its native orthogonalization flag, `r2r_separable_fht` for cos + sin, one thread and an eight-entry plan cache.
+
+The timing panel uses backward normalization, a warm-up and then max(2, min(2048, floor(65536/n))) calls per direction. It reports the sum of forward and inverse average nanoseconds, with independent inputs. Plan construction, the warm-up, FFI conversion and verification against SciPy are outside the timer. All implementations include scaling. Case and backend order are shuffled. See [results and scope](../../docs/transform-results.md). Never pass a retired draw to the timing panel.

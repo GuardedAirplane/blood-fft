@@ -38,6 +38,8 @@ def run(folder, remote=False, rev=None):
         env.update(BLOOD_PKG_ALLOW_LOCAL="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         url = snapshot(folder / "blood-fft", env)
     readme = (ROOT / "README.md").read_text()
+    if not remote or rev:
+        readme += "\n" + (ROOT / "docs/transforms.md").read_text()
     blocks = re.findall(r"```blood\n(.*?)\n```", readme, re.S)
     grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs"}
     groups = {}

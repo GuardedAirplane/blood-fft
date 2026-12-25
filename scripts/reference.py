@@ -8,10 +8,13 @@ import tempfile
 
 import numpy as np
 
+from direct import cases as transform_cases
+
 from consumer import ROOT, build, consumer
 
 
 def cases():
+    yield from transform_cases()
     rng = np.random.default_rng(234973)
     sizes = sorted(set(range(1, 130)) | {2**k for k in range(1, 19)} |
                    {133, 175, 196, 224, 255, 257, 270, 343, 360, 400, 441, 448, 480, 509, 514, 600,
@@ -41,9 +44,9 @@ def cases():
             yield shape, bits, "inverse", z, expected
 
 
-def buffer(bits, direction, expected):
+def buffer(bits, expected):
     real, complex_dtype = (np.float32, np.complex64) if bits == 32 else (np.float64, np.complex128)
-    dtype = complex_dtype if direction == "forward" else real
+    dtype = complex_dtype if np.iscomplexobj(expected) else real
     return np.full(expected.shape, np.nan, dtype=dtype)
 
 
@@ -51,7 +54,7 @@ def compare(label, execute):
     worst = {32: 0.0, 64: 0.0}
     count = 0
     for shape, bits, direction, source, expected in cases():
-        dest = buffer(bits, direction, expected)
+        dest = buffer(bits, expected)
         before = source.copy()
         execute(shape, bits, direction, source, dest)
         assert np.array_equal(source, before), (label, shape, "input changed")
@@ -82,7 +85,7 @@ def wasm(path, engine):
     requests, results = path.parent / "inputs", path.parent / "outputs"
     with requests.open("wb") as stream:
         for shape, bits, direction, source, expected in cases():
-            dest = buffer(bits, direction, expected)
+            dest = buffer(bits, expected)
             stream.write(struct.pack("<5I", len(shape), bits, direction == "inverse", source.nbytes, dest.nbytes))
             stream.write(np.array(shape, dtype="<u8").tobytes())
             stream.write(source.tobytes())

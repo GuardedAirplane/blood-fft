@@ -1,0 +1,27 @@
+namespace fft.parallel
+
+priv struct Stream { plan: fft.real.TrigPlan, passed: bool }
+
+/// Parallel clients lend one plan per stream. Exercise their scratch more
+/// than once with different data while other workers are also active.
+test "independent transform streams reuse plans concurrently" {
+    let plans: Vec<Stream> = Vec.new()
+    for _i in 0..8u64 { plans.push(Stream { plan: fft.real.TrigPlan.new(257, .Dct3)?, passed: false }) }
+    provide { std.tasks.PoolTasks } {
+        std.tasks.par_for_chunks_mut(mut plans, 1, |i: u64, mut slot: [Stream]| -> () {
+            let x = Vec.filled(257, 0.0f64)
+            for j in 0..4u64 {
+                let k = i * 4 + j
+                x[k] = 1.0
+                slot[0].plan.in_place(mut x) ?? { return }
+                slot[0].plan.in_place(mut x, .Inverse) ?? { return }
+                for t in 0..x.len() {
+                    let expected = if t >= i * 4 && t <= k { 1.0f64 } else { 0.0f64 }
+                    if !((x[t] - expected).abs() < 1e-11) { return }
+                }
+            }
+            slot[0].passed = true
+        })
+    }
+    for stream in plans { assert stream.passed }
+}

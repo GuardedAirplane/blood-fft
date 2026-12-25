@@ -1,6 +1,6 @@
 Package {
     name: "fft.wide"
-    version: "0.3.0"
+    version: "0.4.0"
     caps: []
     ffi: Ffi {
         symbols: ["blood_fft_wide"]

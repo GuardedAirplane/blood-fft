@@ -45,7 +45,7 @@ test "small audio block" {
 Keep the core dependency. Add `.Scheduler` to the application's `caps` and grant it only to the task adapter. All FFT dependencies must resolve to the same revision. Update the tag for all installed FFT packages together, then run `blood pkg update`.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.3.0 --path parallel --name fft.parallel --caps Scheduler
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path parallel --name fft.parallel --caps Scheduler
 blood check
 ```
 
@@ -104,8 +104,8 @@ The default now uses a portable tiling threshold on every OS. On the [tested Int
 Install only the adapters you need, at the same tag as the core. Add `.Clock` for timing and `.Fs` for files to the application's capabilities. Neither adapter depends on the other.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.3.0 --path tune --name fft.tune --caps Clock
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.3.0 --path cache --name fft.cache --caps Fs
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path tune --name fft.tune --caps Clock
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path cache --name fft.cache --caps Fs
 blood check
 ```
 
@@ -138,7 +138,7 @@ test "compare worker counts" {
 
 **Measured** tries at most four choices through 2²¹ real points. **Exhaustive** tries every enumerated choice regardless of size. Each trial builds one temporary plan, warms up and times three or seven groups of at most 32 normalized pairs on disposable data. These are work limits, with no wall-time guarantee. Search returns the number tried. A single choice, an oversized Measured request or a clock that fails to advance leaves Instant selected. Use `search` for a worker limit of one and `search_parallel` for other limits. Timing noise can select a slower alternative. Live-clock tuning was verified on Linux and macOS. With Blood 0.0.22 on WASI, use Instant or restore a compatible record. The live clock failed to link in our WASI test. See [planning measurements](planning.md).
 
-Cache only choices. Rebuild saved choices after an upgrade. Records from v0.1.0 and v0.2.0 miss in v0.3.0. Replace the example IDs with nonzero application fingerprints of the architecture, CPU model, features, cache and pool configuration, and of your exact build including compiler options. Change them whenever those inputs change. With either ID set to zero, `p.save` returns an empty byte vector. In that case `p.restore`, `fft.cache.save` and `fft.cache.load` return false without accessing storage. A hit still constructs fresh tables and workspaces. The record also binds the library and format versions, target OS, CPU profile, precision, complete shape, row-major strides, layout, inverse scaling and requested worker limit. Incompatible data returns false without changing the selection. Treat file errors such as a missing or oversized file as a miss if appropriate. File saves use atomic replacement without a power-loss durability guarantee. Keep caches in an application-controlled directory. Records are validated choices, without authentication.
+Cache only choices. Rebuild saved choices after an upgrade. Records from v0.1.0, v0.2.0 and v0.3.0 miss in v0.4.0. Replace the example IDs with nonzero application fingerprints of the architecture, CPU model, features, cache and pool configuration, and of your exact build including compiler options. Change them whenever those inputs change. With either ID set to zero, `p.save` returns an empty byte vector. In that case `p.restore`, `fft.cache.save` and `fft.cache.load` return false without accessing storage. A hit still constructs fresh tables and workspaces. The record also binds the library and format versions, target OS, CPU profile, precision, complete shape, row-major strides, layout, inverse scaling and requested worker limit. Incompatible data returns false without changing the selection. Treat file errors such as a missing or oversized file as a miss if appropriate. File saves use atomic replacement without a power-loss durability guarantee. Keep caches in an application-controlled directory. Records are validated choices, without authentication.
 
 ## Migrating from rfft
 

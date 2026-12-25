@@ -1,0 +1,39 @@
+namespace fft.special
+
+test "reject invalid contours, positions and tolerances before execution" {
+    let large = try Czt.new(std.u64.MAX, 2, 0.0, 0.0)
+    assert large is .Err(.Shape)
+    let spiral = try Czt.new(100, 8, 0.0, 0.01, 0.0, -0.01)
+    assert spiral is .Err(.Contour)
+    let coordinate = try Nufft.new([0.51], 7, 1e-8)
+    assert coordinate is .Err(.Coordinate)
+    for bad in [std.f64.NAN, std.f64.INFINITY, -1.0, 0.0, 1e-13, 0.02] {
+        let r = try Nufft.new([0.0], 2, bad)
+        assert r is .Err(.Tolerance)
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn reuse(mut p: Nufft, mut q: Czt, x: [fft.real.Complex], mut y: [fft.real.Complex],
+              mut z: [fft.real.Complex]) fails { Error } {
+    p.type1(x, mut y)?
+    p.type2(y, mut z)?
+    q.forward(x, mut y)?
+}
+
+test "reuse nonuniform and zoom plans without allocations or stale sums" {
+    let p = Nufft.new([0.0, 0.125, -0.25], 8, 1e-12)?
+    let q = Czt.zoom(3, 8, 0.0, 1.0)?
+    let x = Vec.filled(3, zero())
+    let y = Vec.filled(8, zero())
+    let z = Vec.filled(3, zero())
+    x[1].im = 1.0
+    reuse(mut p, mut q, x, mut y, mut z)?
+    assert (y[2].re - 1.0).abs() < 1e-12 && (z[1].im - 8.0).abs() < 1e-12
+    let bad = try p.type1(x, mut y[..7])
+    assert bad is .Err(.Length) && (y[2].re - 1.0).abs() < 1e-12
+    x[1] = zero()
+    reuse(mut p, mut q, x, mut y, mut z)?
+    for v in y { assert v.re == 0.0 && v.im == 0.0 }
+    for v in z { assert v.re == 0.0 && v.im == 0.0 }
+}

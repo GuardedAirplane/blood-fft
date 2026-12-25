@@ -199,7 +199,7 @@ priv fn record(p: Planner, key: fft.CacheKey, index: u64) -> Vec<u8> requires in
     let c = p.choices[index]
     let b = std.bytes.Bytes.new()
     b.push_u64_le(index)
-    b.push_str("fft/0.3.0/1/real/interleaved/unit-stride/inverse-scaled")
+    b.push_str("fft/0.4.0/1/real/interleaved/unit-stride/inverse-scaled")
     b.push_u64_le(key.machine)
     b.push_u64_le(key.build)
     b.push_u64_le(std.os.target_os().to_u64())

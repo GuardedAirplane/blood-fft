@@ -3,7 +3,7 @@
 Install the core with Blood 0.0.22 and use the same tag for every FFT package.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.3.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path fft --name fft
 blood check
 blood test --release --frozen
 ```

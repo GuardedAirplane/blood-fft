@@ -4,7 +4,7 @@ Run from the repository root. The Blood packages do not import any benchmark cod
 
 ## Quick start
 
-Use Blood 0.0.22, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
+Use Blood 0.0.23, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
 
 ```bash
 work=$(mktemp -d)
@@ -112,7 +112,7 @@ python3 bench/suite/report.py "$work/rss"
 python3 scripts/footprint.py --before "$work/previous" --planner --wasm
 ```
 
-Apply the affinity settings above on Intel. Current probes use `fft.cpu_for(std.os.host_arch_raw(), v3)`. The build sets `v3` for Blood's default, `x86-64-v3` and `x86-64-v4`. Other x86 flags use the conservative probe. Arm64 uses Neon. The host query is included in planner setup. Earlier measurements used fixed Avx2 or Neon hints. See [target selection](../../docs/portability.md). The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
+Apply the affinity settings above on Intel. The planner probe uses the public constructor defaults, including [automatic host scheduling](../../docs/portability.md#automatic-scheduling) in setup. Older panels passed a profile explicitly. The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
 
 | Entry | Setup included |
 |---|---|
@@ -140,7 +140,7 @@ python3 bench/suite/report.py "$vault/results1" --validate "$vault/draw1.json"
 python3 bench/suite/cases.py "$vault/draw2.json" "$vault/draw1.json"
 ```
 
-Each draw uses fresh system randomness, a new input seed and 32 lengths in each of four disjoint ranges from 2,049 through 131,071. It excludes Broad, the numerical references, all [eight-lane diagnostic lengths](../../docs/performance-041.md#do-the-gains-extend-to-other-shapes), the 340 [folded real lengths](../../docs/performance-041.md#folded-real-rows) and the previous draws supplied. Set `previous` to a compatible source tree with both packages. Baseline and candidate share inputs, CPU budget and repeat count. Keep raw validation records separate. The regular cost report refuses validation runs. With a matching `--validate` file it prints aggregate ratios, counts in both directions and worst peak-relative and relative L2 errors only. Release only aggregate validation results, retire the sample after use and draw afresh if the algorithm changes. The draw checks new 1-D lengths only.
+Each draw uses fresh system randomness, a new input seed and 32 lengths in each of four disjoint ranges from 2,049 through 131,071. It excludes Broad, the numerical references, all [eight-lane diagnostic lengths](../../docs/performance-041.md#do-the-gains-extend-to-other-shapes), the 340 [folded real lengths](../../docs/performance-041.md#folded-real-rows), the [paired and cyclic families](cases.py) of 448 and 1,763 lengths, additional padded widths and grid sizes, and the previous draws supplied. Set `previous` to a compatible source tree with both packages. Baseline and candidate share inputs, CPU budget and repeat count. Keep raw validation records separate. The regular cost report refuses validation runs. With a matching `--validate` file it prints aggregate ratios, counts in both directions and worst peak-relative and relative L2 errors only. Release only aggregate validation results, retire the sample after use and draw afresh if the algorithm changes. The draw checks new 1-D lengths only.
 
 Before freezing acceptance criteria, estimate timing noise by comparing identical code on a separate disposable draw. Use the same host and worker budget. In a two-repeat control on Intel, 19 of 128 f64 lengths appeared slower by over 3% and 26 appeared faster by over 3%. The Mac control had zero in both directions. Treat these counts as diagnostics. If noise is large, increase `--repeats` and repeat the control before opening the validation draw.
 

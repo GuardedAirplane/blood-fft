@@ -42,10 +42,10 @@ priv fn element_count(shape: [u64]) -> u64 fails { Error } {
 
 /// A batch consists of independent rows. An N-D transform also transforms
 /// the axes above those rows. Singleton dimensions need no work.
-priv fn make_grid(shape: [u64], batch: bool) -> NdPlan fails { Error } {
+priv fn make_grid(shape: [u64], batch: bool, cpu: fft.Cpu) -> NdPlan fails { Error } {
     if shape.len() == 0 { fail .UnsupportedLength }
     let n = Length.check(shape[shape.len() - 1]) ?? { fail .UnsupportedLength }
-    build_grid(shape, batch, instant_row(n, .Portable), 1)?
+    build_grid(shape, batch, instant_row(n, cpu), 1)?
 }
 
 priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan fails { Error } {
@@ -85,7 +85,7 @@ priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan f
 }
 
 /// Supply the original real shape in row-major order, including odd lengths.
-pub fn NdPlan.new(shape: [u64]) -> NdPlan fails { Error } { make_grid(shape, false)? }
+pub fn NdPlan.new(shape: [u64], cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> NdPlan fails { Error } { make_grid(shape, false, cpu)? }
 pub fn NdPlan.len(p: NdPlan) -> u64 { p.rows * p.row.len() }
 pub fn NdPlan.bins(p: NdPlan) -> u64 { p.rows * p.row.bins() }
 
@@ -501,15 +501,15 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
 }
 
 /// Parallel row-major N-D transform. Worker count is a workspace limit.
-pub fn ParallelPlan.new(shape: [u64], workers: u64) -> ParallelPlan fails { Error } {
+pub fn ParallelPlan.new(shape: [u64], workers: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> ParallelPlan fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
-    allocate_workers(make_grid(shape, false)?, workers)
+    allocate_workers(make_grid(shape, false, cpu)?, workers)
 }
 
 /// Process count independent blocks of length n. No transform across blocks.
-pub fn ParallelPlan.batch(n: u64, count: u64, workers: u64) -> ParallelPlan fails { Error } {
+pub fn ParallelPlan.batch(n: u64, count: u64, workers: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> ParallelPlan fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
-    allocate_workers(make_grid([count, n], true)?, workers)
+    allocate_workers(make_grid([count, n], true, cpu)?, workers)
 }
 
 pub fn ParallelPlan.len(p: ParallelPlan) -> u64 { p.grid.len() }

@@ -28,13 +28,15 @@ test "choice data is exact, bounded and portable between compatible planners" {
 }
 
 test "every row choice reconstructs independent spectra including rectangular chirps" {
-    for n in [1u64, 11, 12, 15, 20, 22, 24, 25, 28, 30, 31, 33, 34, 35, 51, 55, 56, 65, 77, 85, 88, 95, 113, 115, 121, 141, 145, 155, 188, 201, 259, 286, 376, 402, 407, 1001, 1331, 4096] {
+    for n in [1u64, 11, 12, 15, 20, 22, 24, 25, 28, 30, 31, 33, 34, 35, 51, 55, 56, 65, 77, 85, 88, 95, 113, 115, 121, 141, 145, 155, 185, 188, 201, 259, 286, 335, 376, 402, 407, 1001, 1331, 2816, 3153, 4096, 4204, 5188, 6306] {
         let p = Planner.row(n)?
-        // Periods 46 and 66 have odd factors 23 and 11. A full packet
-        // pays for either, and three active lanes suffice for the smaller
-        // one. Odd real rows still need only a rectangular spectrum.
+        // The short DFT inside a period of 46 costs more per point
+        // than the one inside a period of 66 (radix 23 versus 11).
         if n == 141 || n == 201 { assert p.choice().kernel is .HalfChirp }
-        if n == 188 { assert p.choice().kernel is .Chirp }
+        // At four times a prime, the padded widths of 4,608 and
+        // 6,144 leave different margins for one folded convolution.
+        if n == 188 || n == 4204 { assert p.choice().kernel is .Chirp }
+        if n == 3153 || n == 5188 || n == 6306 { assert p.choice().kernel is .General }
         if n == 376 || n == 402 { assert p.choice().kernel is .General }
         for i in 0..p.count() {
             assert p.select(i)
@@ -81,7 +83,7 @@ test "Instant considers precision, layout and worker limit before splitting a gr
     assert split == !(std.os.target() is .Wasm)
     assert small_row.choice().workers == 1 && limited.choice().workers == 1
     let narrow = Planner.grid([4, 32768], 4, .Avx2)?
-    let portable = Planner.grid([256, 512], 4)?
+    let portable = Planner.grid([256, 512], 4, .Portable)?
     assert single.choice().workers == 1 && small.choice().workers == 1
     assert batch.choice().workers == 1 && narrow.choice().workers == 1
     assert portable.choice().workers == 1
@@ -98,8 +100,8 @@ test "Instant considers precision, layout and worker limit before splitting a gr
 test "wide single-precision rows preserve natural bin order and inverse scale" {
     // Folded openings with even and odd group counts, chirps, mixed radices
     // and both sides of the switch to cache-blocked binary transforms.
-    // The 12,451-point packed transform pads to 32,768 complex points.
-    for n in [15u64, 20, 24, 25, 28, 30, 35, 44, 55, 65, 78, 85, 95, 115, 141, 145, 148, 155, 188, 256, 320, 376, 384, 402, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 24902, 48000, 65536] {
+    // The 12,451-point packed transform fits a 25,600-point convolution.
+    for n in [15u64, 20, 24, 25, 28, 30, 35, 44, 55, 65, 78, 85, 95, 115, 141, 145, 148, 155, 185, 188, 256, 320, 376, 384, 402, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 4204, 5188, 5255, 5632, 6306, 7357, 8744, 24902, 48000, 65536] {
         let plan = fft.real.single.Plan.new(n, .Avx2)?
         let x = Vec.filled(n, 0.0f32)
         let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
@@ -125,4 +127,21 @@ test "wide single-precision rows preserve natural bin order and inverse scale" {
         plan.forward(x, mut z)?
         for bin in z { assert bin.re == 0.0 && bin.im == 0.0 }
     }
+}
+
+test "automatic scheduling records the same profile and choices as its explicit equivalent" {
+    let arch = std.os.host_arch_raw()
+    let profile = fft.host_profile(arch)
+    if std.os.target() is .Wasm || arch is .None { assert profile == .Portable }
+    else if arch is .Some(.Aarch64) { assert profile == .Neon }
+    else if arch is .Some(.X86_64) && !fft.split_products() {
+        assert profile == .Avx2 || profile == .Avx512
+    }
+    let key = fft.CacheKey { machine: 3, build: 4 }
+    let implicit = Planner.grid([256, 512], 4)?
+    let explicit = Planner.grid([256, 512], 4, profile)?
+    assert implicit.profile() == profile && implicit.choice() == explicit.choice()
+    assert explicit.restore(key, implicit.save(key))
+    let fixed = fft.real.single.Planner.batch(512, 256, 4, .Portable)?
+    assert fixed.profile() == .Portable && fixed.choice().workers == 1
 }

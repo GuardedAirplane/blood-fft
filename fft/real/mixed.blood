@@ -27,7 +27,7 @@ fn Complex.times(a: Complex, b: Complex) -> Complex {
 }
 
 @inline(always)
-priv fn Complex.scaled(a: Complex, scale: f64) -> Complex {
+fn Complex.scaled(a: Complex, scale: f64) -> Complex {
     Complex { re: a.re * scale, im: a.im * scale }
 }
 
@@ -75,7 +75,7 @@ priv fn packet_generator(n: u64) -> u64 {
 
 /// Reuse the paired butterfly for each additional small odd prime.
 /// The remaining factor opens the transform, either directly or by an
-/// exact cyclic convolution bounded to 1,024 scratch packets.
+/// exact cyclic convolution bounded to 8,192 scratch packets.
 priv fn paired_factor(n: u64) -> u64 {
     for r in [11u64, 13, 17, 19, 23, 29, 31] {
         if n % r == 0 { return r }
@@ -94,6 +94,25 @@ priv fn smooth_residual(n: u64) -> u64 requires n > 0 {
     p
 }
 
+/// A real opening of three through seven leaves at most four
+/// independent residues. One packet convolution then serves them all.
+/// Charge the full packet, including idle lanes, against the padded
+/// width of the alternative rectangular or packed complex chirp.
+priv fn folded_cycle(n: u64, p: u64) -> bool requires p > 0 && n > 0 && n <= 1073741824 {
+    if p <= 31 || p > 8192 || n / p < 3 || n / p > 7 { return false }
+    let extra = smooth_residual(p - 1)
+    let width = packet_width(if n % 2 == 0 { n - 1 } else { n + n / 2 })
+    if extra == 1 {
+        // Long convolutions need headroom for the two permutations.
+        if p > 1024 && 9 * 4 * (p - 1) > 8 * width { return false }
+    } else {
+        // The unweighted central butterfly adds work per point
+        // proportional to its radix. Both cost weights are empirical.
+        if paired_factor(extra) != extra || 2 * (16 + extra) * (p - 1) > 11 * width { return false }
+    }
+    prime_generator(p) != 0
+}
+
 priv fn odd_opening(n: u64, half_spectrum: bool) -> u64 requires n > 0 {
     let p = smooth_residual(n)
     while p > 31 {
@@ -101,8 +120,11 @@ priv fn odd_opening(n: u64, half_spectrum: bool) -> u64 requires n > 0 {
         if r == 0 { break }
         p /= r
     }
-    if p < 11 || p > 1024 || n / p < 2 { return 0 }
+    if p < 11 || p > 8192 || n / p < 2 { return 0 }
     if p <= 31 { return p }
+    // On long periods, two active lanes leave half the packet unused.
+    // Retain the whole-row convolution until at least three columns fit.
+    if p > 1024 && n / p < 3 { return 0 }
     // A short DFT at the center of the convolution costs quadratic
     // work. Keep the rectangular chirp for real odd rows. For a full
     // spectrum, charge the entire last packet even if it repeats lanes.
@@ -470,14 +492,20 @@ priv fn Network.run(fft: Network, mut line: [Complex], mut work: Scratch) {
     }
 }
 
-/// Keep a binary opening and a radix-four final join. In between we
-/// can use one radix three or five to reduce convolution padding.
+/// Keep a binary opening and radix-four join. Between successive
+/// powers of two, try short powers of three and five in increasing
+/// width. Repeated odd stages need room for an eight-point opening.
+/// Packed real convolutions use a different split and stay with one
+/// odd stage.
 priv fn packet_width(required: u64, packed_real: bool = false) -> u64 {
     let multiple = if packed_real { 32u64 } else { 16u64 }
     let size = 1u64
     while size < required { size *= 2 }
+    if !packed_real && size >= 16 * 32 && required <= 9 * (size / 16) { return 9 * (size / 16) }
     if size >= 8 * multiple && required <= 5 * (size / 8) { return 5 * (size / 8) }
     if size >= 4 * multiple && required <= 3 * (size / 4) { return 3 * (size / 4) }
+    if !packed_real && size >= 32 * 32 && required <= 25 * (size / 32) { return 25 * (size / 32) }
+    if !packed_real && size >= 32 * 64 && required <= 27 * (size / 32) { return 27 * (size / 32) }
     size
 }
 
@@ -764,14 +792,35 @@ priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [C
     for k in done + 1..m - done { z[k] = recover(line[k], line[m - k], phases[k]) }
 }
 
+/// On a native four-float vector, rotate four complex bins together.
+/// Double precision and split-product builds use the scalar loop throughout.
+@inline(always)
+priv fn chirp_blocks(n: u64) -> u64 ensures { blocks => blocks <= n / 4 } {
+    if std.mem.size_of<Complex>() == 8 && !fft.split_products() { n / 4 } else { 0 }
+}
+
 /// For odd real input only the positive half of the convolution is used.
 /// Fold the two chirp multiplications into the input and output moves.
 priv fn half_forward(a: Axis, x: [f64], mut line: [Complex], mut scratch: Scratch, mut z: [Complex])
     requires line.len() == a.kernel.len() && x.len() == a.chirp.len()
     requires x.len() > 0 && x.len() <= line.len() && z.len() == x.len() / 2 + 1 {
-    for j in 0..x.len() { line[j] = a.chirp[j].scaled(x[j]) }
+    let samples = chirp_blocks(x.len())
+    assert samples <= x.len() / 4
+    for block in 0..samples {
+        let j = block * 4
+        let t = std.simd.f64x4.load_slice(x, j)
+        lane_store(lane_load(a.chirp, j).scaled(t), mut line, j)
+    }
+    for j in 4 * samples..x.len() { line[j] = a.chirp[j].scaled(x[j]) }
     chirp_product(a, mut line, mut scratch, false, x.len(), z.len())
-    for j in 0..z.len() { z[j] = line[j].conj().times(a.chirp[j]) }
+    let bins = chirp_blocks(z.len())
+    assert bins <= z.len() / 4
+    for block in 0..bins {
+        let j = block * 4
+        let v = flip_phase(lane_load(line, j))
+        lane_store(v.times(lane_load(a.chirp, j)), mut z, j)
+    }
+    for j in 4 * bins..z.len() { z[j] = line[j].conj().times(a.chirp[j]) }
     z[0].im = 0.0
 }
 
@@ -783,9 +832,24 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
     requires x.len() > 0 && x.len() <= line.len() && z.len() == x.len() / 2 + 1 {
     let scale = 1.0 / x.len().to_f64()
     line[0] = z[0].scaled(scale)
-    for k in 1..z.len() { line[k] = z[k].scaled(2.0 * scale).times(a.chirp[k].conj()) }
+    let groups = chirp_blocks(z.len() - 1)
+    assert groups <= (z.len() - 1) / 4
+    let by = std.simd.f64x4.splat(2.0 * scale)
+    for block in 0..groups {
+        let j = block * 4 + 1
+        let w = flip_phase(lane_load(a.chirp, j))
+        lane_store(lane_load(z, j).scaled(by).times(w), mut line, j)
+    }
+    for k in 1 + groups * 4..z.len() { line[k] = z[k].scaled(2.0 * scale).times(a.chirp[k].conj()) }
     chirp_product(a, mut line, mut scratch, true, z.len(), x.len())
-    for k in 0..x.len() { x[k] = line[k].times(a.chirp[k]).re }
+    let samples = chirp_blocks(x.len())
+    assert samples <= x.len() / 4
+    for block in 0..samples {
+        let j = block * 4
+        let v = lane_load(line, j).times(lane_load(a.chirp, j))
+        std.simd.f64x4.store_slice(v.re, mut x, j)
+    }
+    for k in 4 * samples..x.len() { x[k] = line[k].times(a.chirp[k]).re }
 }
 
 priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f64], mut z: [Complex]) {

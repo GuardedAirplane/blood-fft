@@ -1,6 +1,6 @@
 # Complex, strided and real-to-real transforms
 
-Install the core with Blood 0.0.22 and use the same tag for every FFT package.
+Install the core with Blood 0.0.23 and use the same tag for every FFT package.
 
 ```sh
 blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path fft --name fft
@@ -30,7 +30,7 @@ test "unit impulse one sample after the origin" {
 | `RealPlan.new(n, norm, cpu)` | n real samples | floor(n/2) + 1 complex bins |
 | `TrigPlan.new(n, kind, norm, cpu)` | n real values | n real coefficients |
 
-Trailing `norm` and `cpu` default to `.Backward` and `.Portable`. The forward DFT uses exp(−2πijk/n) and natural frequency order. The inverse changes the sign. Call `forward(x, mut y)` or `inverse(y, mut x)` on disjoint buffers. The read side stays intact. Blood's exclusive borrow rules apply even to views of the same owner. For overlapping storage use one mutable slice with `in_place(mut data, .Forward)` or `in_place(mut data, .Inverse)`. Omitting the direction means forward.
+Trailing `norm` defaults to `.Backward`. Real and trigonometric plans use [automatic CPU scheduling](portability.md#automatic-scheduling) unless you pass a profile. The forward DFT uses exp(−2πijk/n) and natural frequency order. The inverse changes the sign. Call `forward(x, mut y)` or `inverse(y, mut x)` on disjoint buffers. The read side stays intact. Blood's exclusive borrow rules apply even to views of the same owner. For overlapping storage use one mutable slice with `in_place(mut data, .Forward)` or `in_place(mut data, .Inverse)`. Omitting the direction means forward.
 
 ## Axes and distances
 
@@ -127,7 +127,7 @@ DCT-I requires at least two samples. At length one, unscaled DCT-II, DST-I and D
 
 ## Limits and migration from v0.1.0
 
-Existing real plan constructors are unchanged. Rebuild saved choices after upgrading and [check the new x86 profile default](portability.md#native-applications). Keep `Plan` for compact real rows, `PowerOfTwoPlan` for the smallest binary-only client and the original planner for parallelism, offline tuning or saved choices. To opt in, change `Plan.new(n)` to `RealPlan.new(n)` or `NdPlan.new(shape)` to `Planner.real(shape, axes, [], [])`. For an N-D transform include all axes in order. A single selected axis uses strict endpoint checks even when replacing a rank-one `NdPlan`. Use the new length queries and handle `fft.TransformError`.
+Existing real plan calls can omit the CPU argument. Rebuild saved choices after upgrading and [check the new host scheduling defaults](portability.md#automatic-scheduling). Keep `Plan` for compact real rows, `PowerOfTwoPlan` for the smallest binary-only client and the original planner for parallelism, offline tuning or saved choices. To opt in, change `Plan.new(n)` to `RealPlan.new(n)` or `NdPlan.new(shape)` to `Planner.real(shape, axes, [], [])`. For an N-D transform include all axes in order. A single selected axis uses strict endpoint checks even when replacing a rank-one `NdPlan`. Use the new length queries and handle `fft.TransformError`.
 
 | Error | Meaning |
 |---|---|

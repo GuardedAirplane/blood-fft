@@ -135,6 +135,27 @@ fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
     z[k + 3] = Complex { re: q.re.lane(3), im: q.im.lane(3) }
 }
 
+@inline(always)
+priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
+
+/// A four-bin transfer exposes contiguous memory to the vectorizer.
+/// Wider gathers can read the two double-precision components directly.
+@inline(always)
+priv fn lane_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
+    if std.mem.size_of<Complex>() == 16 { return Quad.gather(z, k) }
+    let tmp = [zero(); 4]
+    let _ = std.slice.copy_from(mut tmp, z[k..k + 4])
+    Quad.gather(tmp, 0)
+}
+
+@inline(always)
+priv fn lane_store(t: Quad, mut z: [Complex], k: u64) requires k + 4 <= z.len() {
+    if std.mem.size_of<Complex>() == 16 { return t.scatter(mut z, k) }
+    let tmp = [zero(); 4]
+    t.scatter(mut tmp, 0)
+    let _ = std.slice.copy_from(mut z[k..k + 4], tmp)
+}
+
 /// Four-point transform in each lane.
 @inline(always)
 priv fn four(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
@@ -279,7 +300,9 @@ priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f32], bins: [Comple
         }
         return
     }
-    let e = to.len() / 2
+    // Each entry selects four consecutive inputs from each eighth.
+    let e = order.len() * 4
+    assert order.len() <= 268435456 && e == to.len() / 2
     for step in 0..order.len() {
         let i = if tiled { opening_index(step, order.len()) } else { step }
         let start = order[i]

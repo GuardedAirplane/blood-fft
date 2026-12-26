@@ -1,6 +1,6 @@
 """Derive single-precision sources from the f64 implementation.
 
-Blood 0.0.22's SIMD operations have concrete lane types. Keep the actual
+Blood 0.0.23's SIMD operations have concrete lane types. Keep the actual
 butterflies in one place, evaluating base rotations in double before rounding.
 Generated sources are checked in so a consumer only needs Blood.
 """
@@ -37,7 +37,7 @@ def single_plan(source: str) -> str:
     """Wire in the f32-only eight-lane engine beside the shared engines."""
     hooks = {
         "    Packet(PacketRow)": "    Packet(PacketRow)\n    Wide(Wide)",
-        "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 64 }
+        "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 256 }
     row.engine is .Packet(_)""",
         "input.len() / row.n * row.bins() == out.len() {": """input.len() / row.n * row.bins() == out.len() {
     if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }""",
@@ -133,7 +133,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "stockham", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
     sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name

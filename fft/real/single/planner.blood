@@ -38,6 +38,9 @@ priv fn instant_row(size: Length, cpu: fft.Cpu) -> Row {
     let count = if n % 2 == 0 { n / 2 } else { n }
     let m = convolution_size(count)
     if m > count && odd_opening(count, count == n) == 0 && (count > 31 || count % 2 == 0) && packet_generator(count) == 0 {
+        if folded_cycle(n, smooth_residual(n)) {
+            return Row { cpu, kernel: .General, tiled: false, generator: 0 }
+        }
         if count == n {
             return Row { cpu, kernel: .HalfChirp, tiled: false, generator: 0 }
         }
@@ -69,15 +72,18 @@ pub struct Planner {
     priv selected: u64
 }
 
-pub fn Planner.row(n: u64, workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+/// Resolved cost model, also part of the saved plan identity.
+pub fn Planner.profile(p: Planner) -> fft.Cpu { p.cpu }
+
+pub fn Planner.row(n: u64, workers: u64 = 1, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Planner fails { Error } {
     planner([n], .Row, workers, cpu)?
 }
 
-pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Planner fails { Error } {
     planner([count, n], .Batch, workers, cpu)?
 }
 
-pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Planner fails { Error } {
     planner(shape, .Grid, workers, cpu)?
 }
 

@@ -25,7 +25,7 @@ pub struct TrigPlan {
     priv stage: Vec<f64>
 }
 
-pub fn TrigPlan.new(n: u64, kind: fft.Trig, norm: fft.Norm = .Backward, cpu: fft.Cpu = .Portable)
+pub fn TrigPlan.new(n: u64, kind: fft.Trig, norm: fft.Norm = .Backward, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw()))
     -> TrigPlan fails { fft.TransformError } {
     Planner.trig([n], [0], [kind], [], [], norm, cpu)?
 }
@@ -40,7 +40,7 @@ priv fn extension(kind: fft.Trig, n: u64) -> u64 {
 
 /// Supply one kind for each axis in axes order.
 pub fn Planner.trig(shape: [u64], axes: [u64], kinds: [fft.Trig], input: [i64], output: [i64],
-                    norm: fft.Norm = .Backward, cpu: fft.Cpu = .Portable)
+                    norm: fft.Norm = .Backward, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw()))
     -> TrigPlan fails { fft.TransformError } {
     if shape.is_empty() { fail .Shape }
     if kinds.len() != axes.len() { fail .Axes }

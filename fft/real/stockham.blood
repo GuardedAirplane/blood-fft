@@ -1,0 +1,348 @@
+/// Real radix-four Stockham passes. Lane r follows samples x[4j + r].
+/// Each stage stores only nonnegative frequencies in natural order.
+/// Alternating source and destination removes the digit permutation and
+/// the separate complex-to-real unpacking pass.
+namespace fft.real
+
+@derive(Copy)
+priv struct Triplet { b: Complex, c: Complex, d: Complex }
+
+@inline(always)
+priv fn Triplet.broadcast(t: Triplet) -> Factors {
+    Factors { b: quad_splat(t.b), c: quad_splat(t.c), d: quad_splat(t.d) }
+}
+
+priv struct Stockham {
+    first: u64
+    factors: Vec<Triplet>
+    final_pass: Vec<Factors>
+}
+
+/// Two alternating buffers and the rotations take at most three rows.
+/// NEON keeps four independent sequences in flight for a larger range.
+/// On wide x86 profiles the packed path can also process eight floats at
+/// once. Switch back to it earlier as the cost of the transpose falls.
+priv fn prefer_stockham(n: u64, cpu: fft.Cpu) -> bool {
+    if n < 128 || fft.split_products() { return false }
+    if cpu is .Neon { return n * std.mem.size_of<f64>() <= 32768 }
+    if cpu.vector_bytes() >= 32 {
+        return n <= (if std.mem.size_of<f64>() == 4 { 512u64 } else { 1024u64 })
+    }
+    false
+}
+
+priv fn stockham_plan(n: u64) -> Plan
+    requires n >= 128 && n <= 8192 && (n & (n - 1)) == 0 {
+    let work = Workspace.new(n / 8, 0)
+    work.scratch.packets = Vec.filled(n / 8, quad_zero())
+    let factors: Vec<Triplet> = Vec.with_capacity(n / 24)
+    let final_pass: Vec<Factors> = Vec.with_capacity(n / 32)
+    let first = n / 4
+    while first > 8 { first /= 4 }
+    assert first == 4 || first == 8
+    let m = first
+    while m < n / 4 {
+        for i in 0..m / 2 {
+            factors.push(Triplet {
+                b: root_of_unity(i, 4 * m)
+                c: root_of_unity(2 * i, 4 * m)
+                d: root_of_unity(3 * i, 4 * m)
+            })
+        }
+        m *= 4
+    }
+    for i in 0..n / 32 {
+        final_pass.push(Factors {
+            b: Quad.powers(4 * i, 1, n)
+            c: Quad.powers(8 * i, 2, n)
+            d: Quad.powers(12 * i, 3, n)
+        })
+    }
+    Plan { n, engine: .Stockham(Stockham { first, factors: move factors, final_pass: move final_pass }), work: move work }
+}
+
+@inline(always)
+priv fn lane_forward4(a: simd<f64, 4>, b: simd<f64, 4>, c: simd<f64, 4>, d: simd<f64, 4>) -> (Quad, Quad) {
+    let ac = a + c
+    let bd = b + d
+    (Quad { re: ac + bd, im: ac - bd }, Quad { re: a - c, im: d - b })
+}
+
+@inline(always)
+priv fn lane_inverse4(a: Quad, b: Quad) -> (simd<f64, 4>, simd<f64, 4>, simd<f64, 4>, simd<f64, 4>) {
+    let ac = a.re + a.im
+    let bd = a.re - a.im
+    let re = b.re + b.re
+    let im = b.im + b.im
+    (ac + re, bd - im, ac - re, bd + im)
+}
+
+/// Packet zero holds DC and Nyquist as two real values. Their four-way
+/// join also produces the three interior multiples of the old half-size.
+@inline(always)
+priv fn lane_edge(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
+    let (x, z) = lane_forward4(a.re, b.re, c.re, d.re)
+    let by = std.simd.f64x4.splat(0.5f64.sqrt())
+    let t = (b.im - d.im) * by
+    let u = (b.im + d.im) * by
+    (x, Quad { re: a.im + t, im: -c.im - u }, z, Quad { re: a.im - t, im: c.im - u })
+}
+
+@inline(always)
+priv fn lane_unedge(x: Quad, y: Quad, z: Quad, t: Quad) -> (Quad, Quad, Quad, Quad) {
+    let (a, b, c, d) = lane_inverse4(x, z)
+    let by = std.simd.f64x4.splat(2.0f64.sqrt())
+    let p = y.re - t.re
+    let q = y.im + t.im
+    let u = y.re + t.re
+    let v = t.im - y.im
+    (Quad { re: a, im: u + u }, Quad { re: b, im: (p - q) * by },
+     Quad { re: c, im: v + v }, Quad { re: d, im: (-p - q) * by })
+}
+
+@inline(always)
+priv fn lane_pair(input: [f64], j: u64, half: u64) -> Quad
+    requires input.len() == 2 * half && j + 4 <= half {
+    let a = std.simd.f64x4.load_slice(input, j)
+    let b = std.simd.f64x4.load_slice(input, j + half)
+    Quad { re: a + b, im: a - b }
+}
+
+@inline(always)
+priv fn lane_open(input: [f64], mut dst: [Quad], first: u64)
+    requires input.len() == 8 * dst.len() {
+    if first == 4 {
+        let count = dst.len() / 2
+        assert dst.len() == 2 * count && input.len() == 16 * count
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b) = lane_forward4(std.simd.f64x4.load_slice(input, j), std.simd.f64x4.load_slice(input, h + j),
+                                        std.simd.f64x4.load_slice(input, 2 * h + j), std.simd.f64x4.load_slice(input, 3 * h + j))
+            dst[2 * i] = a
+            dst[2 * i + 1] = b
+        }
+    } else {
+        let count = dst.len() / 4
+        assert dst.len() == 4 * count && input.len() == 32 * count
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b, c, d) = lane_edge(
+                lane_pair(input, j, 4 * h), lane_pair(input, j + h, 4 * h),
+                lane_pair(input, j + 2 * h, 4 * h), lane_pair(input, j + 3 * h, 4 * h))
+            dst[j] = a
+            dst[j + 1] = b
+            dst[j + 2] = c
+            dst[j + 3] = d
+        }
+    }
+}
+
+@inline(always)
+priv fn lane_close(src: [Quad], mut out: [f64], first: u64)
+    requires out.len() == 8 * src.len() {
+    if first == 4 {
+        let count = src.len() / 2
+        assert src.len() == 2 * count && out.len() == 16 * count
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b, c, d) = lane_inverse4(src[2 * i], src[2 * i + 1])
+            std.simd.f64x4.store_slice(a, mut out, j)
+            std.simd.f64x4.store_slice(b, mut out, h + j)
+            std.simd.f64x4.store_slice(c, mut out, 2 * h + j)
+            std.simd.f64x4.store_slice(d, mut out, 3 * h + j)
+        }
+    } else {
+        let count = src.len() / 4
+        assert src.len() == 4 * count && out.len() == 32 * count
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b, c, d) = lane_unedge(src[j], src[j + 1], src[j + 2], src[j + 3])
+            std.simd.f64x4.store_slice((a.re + a.im), mut out, j)
+            std.simd.f64x4.store_slice((b.re + b.im), mut out, h + j)
+            std.simd.f64x4.store_slice((c.re + c.im), mut out, 2 * h + j)
+            std.simd.f64x4.store_slice((d.re + d.im), mut out, 3 * h + j)
+            std.simd.f64x4.store_slice((a.re - a.im), mut out, 4 * h + j)
+            std.simd.f64x4.store_slice((b.re - b.im), mut out, 5 * h + j)
+            std.simd.f64x4.store_slice((c.re - c.im), mut out, 6 * h + j)
+            std.simd.f64x4.store_slice((d.re - d.im), mut out, 7 * h + j)
+        }
+    }
+}
+
+@inline(always)
+priv fn lane_butterfly(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
+    four(a, b.times(w.b), c.times(w.c), d.times(w.d))
+}
+
+@inline(always)
+priv fn lane_reverse(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
+    let (p, q, r, s) = four(a, flip_phase(d), flip_phase(c), b)
+    (p, q.times(flip_phase(w.b)), r.times(flip_phase(w.c)), s.times(flip_phase(w.d)))
+}
+
+/// Join four length-2q spectra spaced h packets apart into one contiguous
+/// length-8q spectrum. Frequencies above Nyquist return as conjugates in
+/// reverse order. The inverse reads that layout and undoes each rotation.
+@inline(always)
+priv fn lane_merge(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
+    requires w.len() == q && q > 0 && src.len() == 3 * h + q && dst.len() == 4 * q {
+    let d0 = src.len() - q
+    let c0 = d0 - h
+    let b0 = c0 - h
+    let high = dst.len() - q
+    let mid = high - q
+    let (a, b, c, d) = lane_edge(src[0], src[b0], src[c0], src[d0])
+    dst[0] = a
+    dst[q] = b
+    dst[mid] = c
+    dst[high] = d
+    for k in 1..q {
+        let (x, y, z, u) = lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k], w[k].broadcast())
+        dst[k] = x
+        dst[mid + k] = y
+        dst[dst.len() - k] = flip_phase(z)
+        dst[q + (q - k)] = flip_phase(u)
+    }
+}
+
+@inline(always)
+priv fn lane_split(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
+    requires w.len() == q && q > 0 && dst.len() == 3 * h + q && src.len() == 4 * q {
+    let d0 = dst.len() - q
+    let c0 = d0 - h
+    let b0 = c0 - h
+    let high = src.len() - q
+    let mid = high - q
+    let (a, b, c, d) = lane_unedge(src[0], src[q], src[mid], src[high])
+    dst[0] = a
+    dst[b0] = b
+    dst[c0] = c
+    dst[d0] = d
+    for k in 1..q {
+        let (x, y, z, u) = lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)], w[k].broadcast())
+        dst[k] = x
+        dst[b0 + k] = y
+        dst[c0 + k] = z
+        dst[d0 + k] = u
+    }
+}
+
+@inline(always)
+priv fn lane_pass(src: [Quad], mut dst: [Quad], w: [Triplet], reverse: bool)
+    requires src.len() == dst.len() && w.len() > 0 {
+    let h = src.len() / 4
+    let q = w.len()
+    assert h <= 256 && src.len() == 4 * h && q <= h
+    let i = 0u64
+    while i < h {
+        let j = 4 * i
+        if !reverse { lane_merge(src[i..i + 3 * h + q], mut dst[j..j + 4 * q], w, h, q) }
+        else { lane_split(src[j..j + 4 * q], mut dst[i..i + 3 * h + q], w, h, q) }
+        i += q
+    }
+}
+
+/// Only the final radix crosses lanes. The first group includes a
+/// placeholder at k = 0. Replace its results and the two omitted bins
+/// from the DC and Nyquist components after the vector loop.
+@inline(never)
+priv fn lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
+    requires src.len() == 4 * w.len() && bins.len() == 4 * src.len() + 1 && src.len() > 0 {
+    let q = src.len()
+    for i in 0..w.len() {
+        let k = 4 * i
+        let rev = w.len() - 1 - i
+        let other = 4 * rev + 1
+        let (a, b, c, d) = rows(src[k], src[k + 1], src[k + 2], src[k + 3])
+        let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i])
+        lane_store(x, mut bins, k)
+        lane_store(y, mut bins, 2 * q + k)
+        lane_store(flip_phase(z.reversed()), mut bins, 3 * q + other)
+        lane_store(flip_phase(t.reversed()), mut bins, q + other)
+    }
+    let a = src[0].re
+    let b = src[0].im
+    let ac = a.lane(0) + a.lane(2)
+    let bd = a.lane(1) + a.lane(3)
+    bins[0] = Complex { re: ac + bd, im: 0.0 }
+    bins[4 * q] = Complex { re: ac - bd, im: 0.0 }
+    bins[2 * q] = Complex { re: a.lane(0) - a.lane(2), im: a.lane(3) - a.lane(1) }
+    let t = (b.lane(1) - b.lane(3)) * 0.5f64.sqrt()
+    let u = (b.lane(1) + b.lane(3)) * 0.5f64.sqrt()
+    bins[q] = Complex { re: b.lane(0) + t, im: -b.lane(2) - u }
+    bins[3 * q] = Complex { re: b.lane(0) - t, im: b.lane(2) - u }
+}
+
+@inline(never)
+priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
+    requires dst.len() == 4 * w.len() && bins.len() == 4 * dst.len() + 1 && dst.len() > 0 {
+    let q = dst.len()
+    // Normalize before adding bins. A finite average can have an
+    // unrepresentable unscaled sum, even at DC and Nyquist alone.
+    let scale = 1.0f64 / (8 * q).to_f64()
+    let by = std.simd.f64x4.splat(scale)
+    for i in 0..w.len() {
+        let k = 4 * i
+        let rev = w.len() - 1 - i
+        let other = 4 * rev + 1
+        let (a, b, c, d) = lane_reverse(
+            lane_load(bins, k).scaled(by), lane_load(bins, 2 * q + k).scaled(by),
+            lane_load(bins, 3 * q + other).reversed().scaled(by),
+            lane_load(bins, q + other).reversed().scaled(by), w[i])
+        let (x, y, z, t) = rows(a, b, c, d)
+        dst[k] = x
+        dst[k + 1] = y
+        dst[k + 2] = z
+        dst[k + 3] = t
+    }
+    let dc = bins[0].re * scale
+    let ny = bins[4 * q].re * scale
+    let a = bins[q].scaled(scale)
+    let b = bins[2 * q].scaled(2.0 * scale)
+    let c = bins[3 * q].scaled(scale)
+    let p = a.re - c.re
+    let v = a.im + c.im
+    let root = 2.0f64.sqrt()
+    dst[0] = Quad {
+        re: pick(dc + ny + b.re, dc - ny - b.im, dc + ny - b.re, dc - ny + b.im)
+        im: pick(2.0 * (a.re + c.re), (p - v) * root, 2.0 * (c.im - a.im), (-p - v) * root)
+    }
+}
+
+priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f64], mut bins: [Complex])
+    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    lane_open(input, mut a, p.first)
+    assert p.first == 4 || p.first == 8
+    let q = p.first / 2
+    let offset = 0u64
+    let in_a = true
+    while offset < p.factors.len() {
+        let w = p.factors[offset..offset + q]
+        if in_a { lane_pass(a, mut b, w, false) } else { lane_pass(b, mut a, w, false) }
+        in_a = !in_a
+        offset += q
+        q *= 4
+    }
+    if in_a { lane_finish(a, p.final_pass, mut bins) } else { lane_finish(b, p.final_pass, mut bins) }
+}
+
+priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f64])
+    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    lane_start(bins, p.final_pass, mut a)
+    let q = a.len() / 4
+    let offset = p.factors.len()
+    let in_a = true
+    while offset > 0 {
+        assert q > 0
+        let w = p.factors[offset - q..offset]
+        if in_a { lane_pass(a, mut b, w, true) } else { lane_pass(b, mut a, w, true) }
+        in_a = !in_a
+        offset -= q
+        q /= 4
+    }
+    if in_a { lane_close(a, mut output, p.first) } else { lane_close(b, mut output, p.first) }
+}

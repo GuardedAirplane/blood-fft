@@ -46,7 +46,6 @@ pub fn main() -> u8 {{
         setup = f"let request = {namespace}.Planner.row({4 * quarter}) ?? {{ return 1 }}\n"
         if kind == "Search":
             if wasm:
-                # Blood 0.0.22 cannot link Clock.Live on wasm32-wasip1.
                 # Exercise the deterministic fallback with an injected clock.
                 setup += """let initial = request.choice()
 provide { std.sys.Clock.Fixed } {

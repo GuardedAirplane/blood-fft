@@ -1,0 +1,18 @@
+
+/// Only in the benchmark workspace. Zero input keeps all repetitions
+/// finite. Plan construction and the final observation are outside timing.
+pub fn panel(span: u64, loops: u64, wide: bool, mut time: [u64]) {
+    assert span > 0 && span <= 262144 && loops > 0
+    WIDE
+    let data = Vec.filled(4 * span, quad_zero())
+    let w: Vec<Factors> = Vec.with_capacity(span)
+    for i in 0..span {
+        let t = Quad.powers(4 * i, 1, 16 * span)
+        let tt = t.times(t)
+        w.push(Factors { b: t, c: tt, d: tt.times(t) })
+    }
+    let start = std.perf.now_ns()
+    for _i in 0..loops { join(mut data, w) }
+    time[0] = std.perf.now_ns() - start
+    assert data[span].re.lane(0) == 0.0
+}

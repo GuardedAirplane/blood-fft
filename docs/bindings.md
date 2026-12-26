@@ -4,7 +4,7 @@ The native interface is an optional, synchronous f64 subset. Only Blood clients 
 
 ## Build and use the C library
 
-From a v0.4.1 checkout with Blood 0.0.22 and Clang, choose a directory that will hold both the library and its generated C header.
+From a v0.4.1 checkout with Blood 0.0.23 and Clang, choose a directory that will hold both the library and its generated C header.
 
 ```sh
 out=$(mktemp -d)
@@ -15,6 +15,8 @@ blood build fft.bridge.abi --release --opt 3 --lto full --emit cdylib \
 clang -std=c11 -I"$out" bindings/example.c -L"$out" -lbfft -Wl,-rpath,"$out" -o "$out/example"
 "$out/example"
 ```
+
+The C and Python real row transforms use the portable scheduling profile. Native Blood applications can also use [automatic scheduling](portability.md#automatic-scheduling).
 
 Use the matching header with the library. [The example](../bindings/example.c) demonstrates a real round trip. On each calling thread, check that `bfft_rt_thread_enter()` returns 0 and call `bfft_rt_thread_leave()` after the last use. Check `bfft_abi() == 1` before calling any transforms. `bfft_version()` packs major, minor and patch into three bytes, high to low (0x000401). An incompatible calling convention or layout requires a new ABI number. Tested on x86-64 Linux and arm64 macOS. Use `BLOOD_CPU=generic` when building for [older x86 processors](portability.md).
 

@@ -402,22 +402,40 @@ priv fn wide_product(p: Wide, kernel: [Complex], mut work: [Oct], mut line: [Com
 }
 
 /// Two four-lane packets per Oct, with the same storage bound per task.
-priv fn wide_forward_rows(p: Wide, n: u64, input: [f32], mut out: [Complex])
-    requires n >= 256 && n <= 1024 && n % 64 == 0 {
-    let work = [oct(quad_zero(), quad_zero()); 64]
+priv fn wide_forward_tile(p: Wide, n: u64, mut work: [Oct], input: [f32], mut out: [Complex])
+    requires n >= 256 && n <= 4096 && n % 64 == 0 && work.len() >= n / 16 {
     let m = n / 2 + 1
     for j in 0..input.len() / n {
         wide_forward(p, mut work[..n / 16], input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
     }
 }
 
-priv fn wide_inverse_rows(p: Wide, n: u64, bins: [Complex], mut output: [f32])
-    requires n >= 256 && n <= 1024 && n % 64 == 0 {
-    let work = [oct(quad_zero(), quad_zero()); 64]
+priv fn wide_forward_rows(p: Wide, n: u64, input: [f32], mut out: [Complex])
+    requires n >= 256 && n <= 4096 && n % 64 == 0 {
+    if n <= 1024 {
+        let work = [oct(quad_zero(), quad_zero()); 64]
+        return wide_forward_tile(p, n, mut work, input, mut out)
+    }
+    let work = [oct(quad_zero(), quad_zero()); 256]
+    wide_forward_tile(p, n, mut work, input, mut out)
+}
+
+priv fn wide_inverse_tile(p: Wide, n: u64, mut work: [Oct], bins: [Complex], mut output: [f32])
+    requires n >= 256 && n <= 4096 && n % 64 == 0 && work.len() >= n / 16 {
     let m = n / 2 + 1
     for j in 0..output.len() / n {
         wide_inverse(p, mut work[..n / 16], bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
     }
+}
+
+priv fn wide_inverse_rows(p: Wide, n: u64, bins: [Complex], mut output: [f32])
+    requires n >= 256 && n <= 4096 && n % 64 == 0 {
+    if n <= 1024 {
+        let work = [oct(quad_zero(), quad_zero()); 64]
+        return wide_inverse_tile(p, n, mut work, bins, mut output)
+    }
+    let work = [oct(quad_zero(), quad_zero()); 256]
+    wide_inverse_tile(p, n, mut work, bins, mut output)
 }
 
 /// Each twiddle for a grid column is constant across lanes. Reuse the

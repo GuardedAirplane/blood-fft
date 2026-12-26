@@ -38,7 +38,7 @@ test "uneven disjoint workers reproduce serial grids with singleton, prime and m
         compare_grid([2, 3, 11, 5], 4)?
         compare_grid([8, 32, 64], 3)?
         compare_grid([7, 21, 20], 3)?
-        compare_grid([4, 128, 11], 4)?
+        compare_grid([4, 128, 55], 4)?
         compare_grid([16, 17], 2)?
         compare_grid([15, 3, 16], 3)?
         compare_grid([42, 17], 4)?
@@ -121,7 +121,7 @@ test "partial single-precision strips agree with serial transforms in both direc
         // and four-lane strips plus a short tail in each tile.
         // Compare both openings and mixed axes with the portable plan.
         for outer in [16u64, 32, 42, 64, 128, 256] {
-            let serial = fft.real.single.NdPlan.new([outer, 53])?
+            let serial = fft.real.single.NdPlan.new([outer, 53], .Portable)?
             let planner = fft.real.single.Planner.grid([outer, 53], 2, .Avx2)?
             let x = Vec.filled(serial.len(), 0.0f32)
             for j in 0..x.len() { x[j] = ((j * j + 11) % 47).to_f32() / 32.0 - 0.7 }
@@ -154,7 +154,7 @@ test "partial single-precision strips agree with serial transforms in both direc
 
 test "inverse grids read independent boundary spectra on either side of the row scratch limit" {
     provide { fft.parallel.Pool } {
-        for n in [1024u64, 2048] {
+        for n in [997u64, 1024, 4096, 8192] {
             let serial = fft.real.NdPlan.new([4, n])?
             let multi = fft.real.ParallelPlan.new([4, n], 3)?
             let m = n / 2 + 1

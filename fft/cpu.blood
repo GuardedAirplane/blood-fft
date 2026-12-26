@@ -5,7 +5,7 @@ namespace fft
 pub enum Cpu { Portable, Neon, Avx2, Avx512 }
 
 // For a vendored build without hardware FMA, set this to false to
-// avoid scalar libm calls. Blood 0.0.22 has no FMA feature query.
+// avoid scalar libm calls. Blood 0.0.23 has no FMA feature query.
 const NATIVE_FMA: bool = true
 
 @inline(always)
@@ -22,6 +22,19 @@ pub fn cpu_for(arch: Option<std.os.CpuArch>, x86_v3: bool = false) -> Cpu {
         if x86_v3 { return .Avx2 }
     }
     .Portable
+}
+
+/// Constructor defaults read the architecture at the application call site.
+/// This package only maps that value to a scheduling profile. This is
+/// a cost model only. Never use its result to authorize ISA instructions.
+/// Blood exposes an OS-aware v4 probe but no v3 probe. On other x86-64
+/// hosts use the 32-byte schedule for fused builds. The compiler still
+/// lowers each operation to the executable's selected baseline.
+pub fn host_profile(arch: Option<std.os.CpuArch>) -> Cpu {
+    if std.os.target() is .Wasm { return .Portable }
+    let profile = cpu_for(arch)
+    if profile is .Portable && arch is .Some(.X86_64) && !split_products() { return .Avx2 }
+    profile
 }
 
 pub fn Cpu.vector_bytes(cpu: Cpu) -> u64 {

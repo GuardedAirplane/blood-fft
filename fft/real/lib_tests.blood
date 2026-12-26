@@ -108,7 +108,7 @@ test "shape and endpoint errors preserve destinations" {
 }
 
 test "the packed path rejects malformed slices without a partial write" {
-    let p = Plan.new(4096)?
+    let p = Plan.new(4096, .Portable)?
     let x = Vec.filled(p.len(), 17.0f64)
     let z = Vec.filled(p.bins(), Complex { re: 29.0, im: 0.0 })
     let rejected_bins = try { p.forward(x, mut z[0..2048])?; false } catch {
@@ -188,7 +188,7 @@ test "the center of an odd number of four-bin packets is its own mirror" {
     }
 }
 
-test "power-of-two plans share the binary kernel and reject invalid inputs before writing" {
+test "portable power-of-two plans share the binary kernel and reject invalid inputs before writing" {
     for n in [0u64, 1, 3, 48, 1u64 << 31] {
         let rejected = try { let _ = PowerOfTwoPlan.new(n)?; false } catch {
             Error.UnsupportedLength => true
@@ -197,8 +197,8 @@ test "power-of-two plans share the binary kernel and reject invalid inputs befor
         assert rejected
     }
     for n in [2u64, 4, 8, 16, 32, 64, 128, 1024, 131072] {
-        let p = PowerOfTwoPlan.new(n)?
-        let full = Plan.new(n)?
+        let p = PowerOfTwoPlan.new(n, .Portable)?
+        let full = Plan.new(n, .Portable)?
         assert p.len() == n && p.bins() == full.bins()
         let x = Vec.filled(n, 0.0f64)
         x[1] = 1.0
@@ -224,4 +224,33 @@ test "power-of-two plans share the binary kernel and reject invalid inputs befor
             assert (x[j] - sample).abs() < 1e-11
         }
     }
+}
+
+test "binary schedules agree on the four lanes and normalize large endpoints before summation" {
+    for n in [128u64, 256, 1024, 2048, 4096, 8192] {
+        let x = Vec.filled(n, 0.0f64)
+        for j in 0..n { x[j] = (j % 13).to_f64() - 5.0 }
+        let reference = Plan.new(n, .Portable)?
+        let expected = empty_bins(reference)
+        reference.forward(x, mut expected)?
+        for cpu in [fft.Cpu.Neon, fft.Cpu.Avx2] {
+            let plan = Plan.new(n, cpu)?
+            let actual = empty_bins(plan)
+            plan.forward(x, mut actual)?
+            for j in 0..actual.len() {
+                assert (actual[j].re - expected[j].re).abs() < 1e-9
+                assert (actual[j].im - expected[j].im).abs() < 1e-9
+            }
+            let out = Vec.filled(n, 0.0f64)
+            plan.inverse(expected, mut out)?
+            for j in 0..n { assert (out[j] - x[j]).abs() < 1e-11 }
+        }
+    }
+    let p = Plan.new(256, .Neon)?
+    let z = empty_bins(p)
+    z[0].re = 1.0e308
+    z[128].re = 1.0e308
+    let out = Vec.filled(256, 0.0f64)
+    p.inverse(z, mut out)?
+    assert out[0] == 1.0e308 / 128.0 && out[1] == 0.0
 }

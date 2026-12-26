@@ -21,6 +21,7 @@ priv enum PacketRow {
     Binary(Packed)
     Smooth(SmoothPlan)
     Folded(Opening)
+    Paired(RealPairs)
 }
 
 priv struct Workspace {
@@ -46,7 +47,7 @@ pub fn Plan.new(n: u64, cpu: fft.Cpu = .Portable) -> Plan fails { Error } {
 }
 
 priv fn make_plan(n: u64, pick: Row) -> Plan {
-    if (pick.kernel is .Binary || pick.kernel is .Packets) && use_wide(n / 2, pick.cpu) {
+    if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
     }
     if pick.kernel is .Binary {
@@ -61,9 +62,16 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
         work.real = Vec.filled(width, 0.0f32)
         return Plan { n, engine: .Prime(make_real_rader(n, pick.generator)), work: move work }
     }
-    // A folded packet needs a smooth transform and four independent
-    // butterflies. Prefer the largest opening that fits in four lanes.
-    if n >= 12 && smooth_residual(n) == 1 {
+    // Fold the real opening when at least four butterflies can share
+    // each rotation and the remaining passes have only smooth factors.
+    // A residual from 11 through 31 must itself be prime.
+    let residual = smooth_residual(n)
+    if residual >= 11 && residual <= 31 && n / residual >= 4 {
+        let count = packet_count(.Folded, n, residual)
+        let pairs = RealPairs { opening: make_opening(n, residual, .Folded), roots: paired_roots(residual) }
+        return Plan { n, engine: .Packet(.Paired(move pairs)), work: Workspace.new(count, 0) }
+    }
+    if n >= 12 && residual == 1 {
         let r = if n >= 28 && n % 7 == 0 { 7u64 }
                 else if n >= 24 && n % 6 == 0 { 6u64 }
                 else if n >= 20 && n % 5 == 0 { 5u64 }
@@ -109,6 +117,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins
             separate(work, p.turns, mut bins)
         }
         .Folded(p) => folded_forward(p, mut work, input, mut bins)
+        .Paired(p) => pairs_forward(p, mut work, input, mut bins)
     }
 }
 
@@ -120,6 +129,7 @@ priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut o
         }
         .Smooth(p) => smooth_inverse(p, mut work, bins, mut output)
         .Folded(p) => folded_inverse(p, mut work, bins, mut output)
+        .Paired(p) => pairs_inverse(p, mut work, bins, mut output)
     }
 }
 

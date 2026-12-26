@@ -12,27 +12,27 @@ Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.22.
 
 ## Performance
 
-Across **2,323 lengths**, the median reduction in warm time from v0.4.0 to v0.4.1 was **51% / 46%** on the Intel Core Ultra 9 275HX and **47% / 43%** on the Apple M4 Pro (f32 / f64). Against RealFFT, Blood took 0.75× / 0.64× the time on Intel and 0.35× / 0.47× the time on Apple.
+Across **2,323 lengths**, the median reduction in warm time from v0.4.0 to v0.4.1 was **52% / 47%** on the Intel Core Ultra 9 275HX and **48% / 44%** on the Apple M4 Pro (f32 / f64). Against RealFFT, Blood took 0.71× / 0.60× the time on Intel and 0.34× / 0.45× the time on Apple.
 
 The **32-shape Focus panel** also includes batches and grids. Ratios are median **Blood time ÷ library time** for a real forward and normalized inverse with a reused plan and one worker. **Below 1× favors Blood.** Counts show matched shapes per precision. A dash means no measurement.
 
 | Library | Shapes | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
 |---|---:|---:|---:|---:|---:|
-| RealFFT / RustFFT | 27 | 0.66× | 0.64× | 0.42× | 0.55× |
-| PFFFT | 19 | 0.95× | 0.93× | 1.04× | 0.98× |
-| PocketFFT | 32 | 0.30× | 0.32× | 0.28× | 0.43× |
-| FFTW ESTIMATE | 32 | 0.47× | 0.68× | 0.66× | 0.83× |
-| FFTW MEASURE | 7 | 0.72× | 0.88× | 0.84× | 0.91× |
-| oneMKL | 32 | 1.06× | 0.85× | — | — |
-| AOCL-FFTZ | 32 | 0.82× | 0.69× | — | — |
-| CMSIS-DSP | 7 | — | — | 1.14× | 0.44× |
-| Accelerate vDSP | 17 | — | — | 0.82× | 0.51× |
+| RealFFT / RustFFT | 27 | 0.68× | 0.63× | 0.43× | 0.55× |
+| PFFFT | 19 | 0.93× | 0.93× | 1.04× | 0.97× |
+| PocketFFT | 32 | 0.31× | 0.33× | 0.28× | 0.43× |
+| FFTW ESTIMATE | 32 | 0.48× | 0.68× | 0.66× | 0.85× |
+| FFTW MEASURE | 7 | 0.69× | 0.86× | 0.85× | 0.92× |
+| oneMKL | 32 | 1.05× | 0.88× | — | — |
+| AOCL-FFTZ | 32 | 0.83× | 0.69× | — | — |
+| CMSIS-DSP | 7 | — | — | 1.15× | 0.45× |
+| Accelerate vDSP | 17 | — | — | 0.85× | 0.51× |
 
-With **four workers available** on Intel, the planner ran eight of 11 shapes serially. Across all 11, Blood took 2.11× (f32) and 2.32× (f64) the time of oneMKL. Taking the median across shapes first gave ranges of 2.06–2.22× and 1.87–2.32× across the three runs. Against FFTW ESTIMATE the ratios were 0.45× and 0.53×. The Intel cores were shared with other work during these tests.
+With **four workers available** on Intel, the planner ran eight of 11 shapes serially. Across all 11, Blood took 1.79× (f32) and 2.06× (f64) the time of oneMKL. Taking the median across shapes first gave ranges of 0.84–2.17× and 1.38–2.24× across the three runs. Against FFTW ESTIMATE the ratios were 0.47× and 0.50×. The Intel cores were shared with other work during these tests.
 
 On an RTX 5090 Laptop GPU, resident complex f32 forward transforms took **1.04× the time of cuFFT and 1.03× that of VkFFT** across four shapes. With transfers those ratios were 1.02× and 1.00×. See [per-shape timings, uncertainty and nonuniform FFTs](docs/performance-041.md) and [MPI and file workloads](docs/advanced-results.md#mpi-and-file-throughput).
 
-**Code size** depends on the plan. On Intel Linux, a stripped f32 client grew from 181 to 277 kB for arbitrary lengths. The f64 multidimensional client grew from 220 to 326 kB. The f32 power-of-two client stayed near 98 kB. See [native and WASI sizes](BENCHMARKS.md#footprint-and-setup).
+**Code size** depends on the plan. On Intel Linux, a stripped f32 client grew from 181 to 287 kB for arbitrary lengths. The f64 multidimensional client grew from 220 to 339 kB. The f32 power-of-two client stayed near 98 kB. See [native and WASI sizes](BENCHMARKS.md#footprint-and-setup).
 
 ## Quick start
 

@@ -36,17 +36,18 @@ priv fn rotations8(k: u64, step: u64, size: u64) -> Oct {
 }
 
 /// Both callers supply a smooth complex length. The opening needs a
-/// multiple of 32. Larger rows retain the tiled and parallel kernels.
+/// multiple of 32. Only real rows compete with the parallel row kernels.
+/// A padded convolution can keep its product in eight-lane packet order.
 priv fn use_wide(m: u64, cpu: fft.Cpu) -> bool {
-    cpu.vector_bytes() >= 32 && !fft.split_products() && m >= 128 && m < 32768 && m % 32 == 0 && m % 7 != 0
+    cpu.vector_bytes() >= 32 && !fft.split_products() && m >= 128 && m % 32 == 0 && m % 7 != 0
 }
 
-/// The packed length is n/2. Reserve radix 8 for the opening and radix
-/// 4 for the final join, then factor the n/64 groups between those ends.
-priv fn make_wide(n: u64, real: bool) -> Wide requires n >= 256 && n < 65536 && n % 64 == 0 {
-    let groups = n / 64
+/// Reserve radix 8 for the opening and radix 4 for the final join.
+/// A chirp can pad a public transform of at most 2^30 points to 2^31.
+priv fn make_wide(m: u64, real: bool) -> Wide requires m >= 128 && m <= 2147483648 && m % 32 == 0 {
+    let groups = m / 32
     let order = Vec.filled(groups, 0u64)
-    let factors: Vec<Oct> = Vec.with_capacity(n / 16)
+    let factors: Vec<Oct> = Vec.with_capacity(m / 8)
     let steps: Vec<Step> = Vec.new()
     let span = 1u64
     while span < 4 * groups {
@@ -64,14 +65,14 @@ priv fn make_wide(n: u64, real: bool) -> Wide requires n >= 256 && n < 65536 && 
         }
         span *= r
     }
-    let count = if real { n / 16 } else { 0u64 }
+    let count = if real { m / 8 } else { 0u64 }
     let turns: Vec<Quad> = Vec.with_capacity(count)
-    for i in 0..count { turns.push(Quad.powers(4 * i, 1, n)) }
+    for i in 0..count { turns.push(Quad.powers(4 * i, 1, 2 * m)) }
     Wide { order: move order, factors: move factors, turns: move turns, steps: move steps }
 }
 
 priv fn wide_plan(n: u64) -> Plan {
-    let w = make_wide(n, true)
+    let w = make_wide(n / 2, true)
     let work = Workspace.new(0, 0)
     work.scratch.octs = Vec.filled(n / 16, oct(quad_zero(), quad_zero()))
     Plan { n, engine: .Wide(move w), work: move work }

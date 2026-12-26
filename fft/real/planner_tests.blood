@@ -28,7 +28,7 @@ test "choice data is exact, bounded and portable between compatible planners" {
 }
 
 test "every row choice reconstructs independent spectra including rectangular chirps" {
-    for n in [1u64, 11, 12, 15, 20, 22, 24, 25, 28, 30, 31, 33, 34, 35, 51, 55, 56, 77, 88, 113, 121, 141, 188, 201, 259, 286, 376, 402, 407, 1001, 1331, 4096] {
+    for n in [1u64, 11, 12, 15, 20, 22, 24, 25, 28, 30, 31, 33, 34, 35, 51, 55, 56, 65, 77, 85, 88, 95, 113, 115, 121, 141, 145, 155, 188, 201, 259, 286, 376, 402, 407, 1001, 1331, 4096] {
         let p = Planner.row(n)?
         // Periods 46 and 66 have odd factors 23 and 11. A full packet
         // pays for either, and three active lanes suffice for the smaller
@@ -98,7 +98,8 @@ test "Instant considers precision, layout and worker limit before splitting a gr
 test "wide single-precision rows preserve natural bin order and inverse scale" {
     // Folded openings with even and odd group counts, chirps, mixed radices
     // and both sides of the switch to cache-blocked binary transforms.
-    for n in [15u64, 20, 24, 25, 28, 30, 35, 44, 78, 141, 148, 188, 256, 320, 376, 384, 402, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 48000, 65536] {
+    // The 12,451-point packed transform pads to 32,768 complex points.
+    for n in [15u64, 20, 24, 25, 28, 30, 35, 44, 55, 65, 78, 85, 95, 115, 141, 145, 148, 155, 188, 256, 320, 376, 384, 402, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 24902, 48000, 65536] {
         let plan = fft.real.single.Plan.new(n, .Avx2)?
         let x = Vec.filled(n, 0.0f32)
         let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })

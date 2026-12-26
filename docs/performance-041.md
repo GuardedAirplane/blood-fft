@@ -1,13 +1,13 @@
 # Blood FFT v0.4.1 performance
 
-Across [2,323 lengths](#broad-one-dimensional-panel), the median reduction in warm time from v0.4.0 to v0.4.1 was **51% / 46%** on the Intel Core Ultra 9 275HX and **47% / 43%** on the Apple M4 Pro (f32 / f64). Against RealFFT, Blood took 0.75× / 0.64× the time on Intel and 0.35× / 0.47× the time on Apple. On Intel, 345 f32 lengths still took over 3% longer than RealFFT. See the [shape breakdown](#cpu-results-by-shape), [GPU timings](#gpu-batches) and [nonuniform results](#nonuniform-transforms).
+Across [2,323 lengths](#broad-one-dimensional-panel), the median reduction in warm time from v0.4.0 to v0.4.1 was **52% / 47%** on the Intel Core Ultra 9 275HX and **48% / 44%** on the Apple M4 Pro (f32 / f64). Against RealFFT, Blood took 0.71× / 0.60× the time on Intel and 0.34× / 0.45× the time on Apple. On Intel, 255 f32 lengths still took over 3% longer than RealFFT. See the [oneMKL and RealFFT investigation](fft-costs.md), [shape breakdown](#cpu-results-by-shape), [GPU timings](#gpu-batches) and [nonuniform results](#nonuniform-transforms).
 
 The [planner](real-plans.md) selects paths using factorization, working-set size, layout, worker budget and CPU capabilities.
 
 - Real prime rows of length 37 and above use a Rader convolution. If the period is smooth and divisible by 32 the transform needs no padding. Otherwise the plan chooses a width compatible with the vector kernel that covers all lags.
 - Bluestein convolution now uses the number of lags actually required by the real transform. A shorter mixed-radix convolution fits many lengths between powers of two. The opening and closing passes [skip unused halves of the line](#skipping-padding-in-chirp-convolutions) when the input and output extents allow it. For small working sets, the second FFT takes the product directly from the packet workspace. A shared permutation writes either real samples or complex convolution results.
 - Short odd axes use paired samples and a shared sine and cosine table. For longer composites the planner strips factors through seven first and handles further factors through 31 with paired stages. For a small prime or a prime with a suitable period, the [opening pass](../fft/real/factor.blood) runs four columns together. The Rader convolution keeps the response in the order produced by decimation in frequency. Decimation in time then consumes the product without a separate permutation.
-- [Folded real rows](#folded-real-rows) keep one copy of each conjugate pair through the transform. This reduces the work on many smooth lengths that cannot use complete groups of four complex samples.
+- [Folded real rows](#folded-real-rows) keep one copy of each conjugate pair through the transform. This reduces the work on many smooth lengths that cannot use complete groups of four complex samples. The [paired opening](fft-costs.md#keep-only-the-independent-frequencies) extends the idea to lengths with one additional prime from 11 through 31.
 - Smooth outer axes process four adjacent columns in each vector. On wide x86 profiles, single-precision binary axes can [process eight](#wider-grid-strips-and-fused-stores). Short tails use narrower groups or single columns. When there are enough independent planes, each task processes whole planes in place on eligible axes through 128. Dense complex rows feed the packet workspace directly from the input and apply inverse scaling during the store.
 - For short packed real inverses the butterflies can run in reverse stage order and write through the final permutation, avoiding a full extra pass. The existing traversal keeps better locality as the data grow. On wide-vector profiles the f32 path also processes eight complex samples per packet for eligible factorizations.
 - With four workers available on Intel, Instant chose serial execution for eight of the 11 Focus shapes in both precisions. Only the 16 × 997 batch and the 512 × 512 and 32 × 64 × 128 grids used tasks. Ordinary batches stayed serial even when a row could write directly to its destination. Other limits include the serial opening and closing passes for an explicitly split binary row and the second dispatch needed to copy private tiles for rows outside the [direct-write path](#direct-row-writes-and-inverse-input). For repeated use, measure both serial and parallel choices with the intended pool.
@@ -30,24 +30,24 @@ To reproduce, build each revision with `bench/suite/build.py --planner` and copy
 
 | Against | Shapes | f32 ratio [spread] | Faster | f64 ratio [spread] | Faster |
 |---|---:|---:|---:|---:|---:|
-| v0.4.0 | 32 | 0.822 [0.817–0.823] | 32 | 0.893 [0.892–0.897] | 30 |
-| RealFFT | 27 | 0.659 [0.659–0.665] | 27 | 0.640 [0.622–0.643] | 27 |
-| PFFFT | 19 | 0.947 [0.936–0.962] | 13 | 0.932 [0.928–0.932] | 12 |
-| FFTW ESTIMATE | 32 | 0.472 [0.472–0.476] | 31 | 0.681 [0.680–0.684] | 31 |
-| FFTW MEASURE | 7 | 0.724 [0.715–0.725] | 7 | 0.879 [0.857–0.879] | 7 |
-| oneMKL | 32 | 1.062 [1.004–1.050] | 15 | 0.850 [0.836–0.852] | 28 |
-| AOCL-FFTZ | 32 | 0.825 [0.824–0.827] | 26 | 0.693 [0.651–0.702] | 31 |
-| PocketFFT | 32 | 0.304 [0.303–0.305] | 32 | 0.318 [0.317–0.320] | 32 |
+| v0.4.0 | 32 | 0.815 [0.810–0.827] | 27 | 0.901 [0.889–0.904] | 30 |
+| RealFFT | 27 | 0.680 [0.660–0.683] | 27 | 0.634 [0.622–0.645] | 27 |
+| PFFFT | 19 | 0.934 [0.898–0.937] | 13 | 0.931 [0.916–0.942] | 13 |
+| FFTW ESTIMATE | 32 | 0.480 [0.477–0.484] | 32 | 0.680 [0.660–0.695] | 30 |
+| FFTW MEASURE | 7 | 0.691 [0.687–0.717] | 7 | 0.857 [0.834–0.861] | 7 |
+| oneMKL | 32 | 1.053 [1.011–1.036] | 15 | 0.879 [0.867–0.883] | 27 |
+| AOCL-FFTZ | 32 | 0.826 [0.802–0.832] | 26 | 0.689 [0.680–0.722] | 31 |
+| PocketFFT | 32 | 0.305 [0.299–0.310] | 32 | 0.326 [0.321–0.327] | 32 |
 
 ### Intel, four workers
 
 | Against | Shapes | f32 ratio [spread] | Faster | f64 ratio [spread] | Faster |
 |---|---:|---:|---:|---:|---:|
-| v0.4.0 | 11 | 0.775 [0.762–0.775] | 8 | 0.896 [0.893–0.931] | 11 |
-| FFTW ESTIMATE | 11 | 0.447 [0.419–0.463] | 10 | 0.528 [0.510–0.574] | 11 |
-| FFTW MEASURE | 3 | 0.552 [0.510–0.617] | 3 | 0.783 [0.713–0.805] | 3 |
-| oneMKL | 11 | 2.111 [2.063–2.216] | 1 | 2.317 [1.873–2.324] | 1 |
-| PocketFFT | 8 | 0.628 [0.469–0.672] | 8 | 0.495 [0.499–0.622] | 8 |
+| v0.4.0 | 11 | 0.761 [0.759–0.789] | 9 | 0.903 [0.818–0.931] | 9 |
+| FFTW ESTIMATE | 11 | 0.470 [0.442–0.483] | 11 | 0.505 [0.439–0.528] | 11 |
+| FFTW MEASURE | 3 | 0.561 [0.352–0.604] | 3 | 0.593 [0.573–0.593] | 3 |
+| oneMKL | 11 | 1.794 [0.840–2.167] | 2 | 2.060 [1.378–2.236] | 1 |
+| PocketFFT | 8 | 0.378 [0.356–0.433] | 8 | 0.355 [0.233–0.597] | 7 |
 
 Timings can vary substantially across processes. On the [folded revision](https://github.com/GuardedAirplane/blood-fft/commit/41adcddac9b721fb42217a3d18dcf89fc16cc06a), oneMKL took 154–11,421 µs for the f32 512 × 512 pair in three processes. The ratio for that grid changed from 0.186× to 5.176× when we repeated the comparison with the same binaries in 11 new processes. Across all 11 shapes, the longer run gave 2.240× and 2.414× in f32 and f64. That repeat used the same Focus settings and isolated processes for Blood, oneMKL and the Rust probe. The tables here use the current build and three processes per library.
 
@@ -55,23 +55,23 @@ Timings can vary substantially across processes. On the [folded revision](https:
 
 | Against | Shapes | f32 ratio [spread] | Faster | f64 ratio [spread] | Faster |
 |---|---:|---:|---:|---:|---:|
-| v0.4.0 | 32 | 0.914 [0.913–0.915] | 31 | 0.911 [0.902–0.911] | 31 |
-| RealFFT | 27 | 0.425 [0.423–0.440] | 27 | 0.548 [0.548–0.549] | 27 |
-| PFFFT | 19 | 1.035 [1.012–1.035] | 8 | 0.978 [0.964–0.976] | 13 |
-| FFTW ESTIMATE | 32 | 0.658 [0.629–0.665] | 30 | 0.832 [0.829–0.841] | 30 |
-| FFTW MEASURE | 7 | 0.841 [0.784–0.841] | 7 | 0.906 [0.901–0.926] | 7 |
-| PocketFFT | 32 | 0.275 [0.273–0.277] | 32 | 0.431 [0.424–0.430] | 32 |
-| CMSIS-DSP | 7 | 1.137 [1.137–1.174] | 0 | 0.441 [0.439–0.443] | 7 |
-| vDSP | 17 | 0.820 [0.747–0.842] | 11 | 0.507 [0.507–0.518] | 17 |
+| v0.4.0 | 32 | 0.910 [0.904–0.910] | 31 | 0.910 [0.908–0.914] | 30 |
+| RealFFT | 27 | 0.431 [0.428–0.434] | 27 | 0.549 [0.544–0.550] | 27 |
+| PFFFT | 19 | 1.044 [1.027–1.044] | 7 | 0.972 [0.969–0.975] | 13 |
+| FFTW ESTIMATE | 32 | 0.658 [0.650–0.661] | 31 | 0.851 [0.844–0.858] | 30 |
+| FFTW MEASURE | 7 | 0.855 [0.840–0.857] | 7 | 0.920 [0.899–0.926] | 6 |
+| PocketFFT | 32 | 0.276 [0.274–0.276] | 32 | 0.427 [0.427–0.428] | 32 |
+| CMSIS-DSP | 7 | 1.148 [1.129–1.148] | 0 | 0.447 [0.441–0.447] | 7 |
+| vDSP | 17 | 0.851 [0.783–0.896] | 11 | 0.508 [0.512–0.519] | 17 |
 
 ### Apple, four workers
 
 | Against | Shapes | f32 ratio [spread] | Faster | f64 ratio [spread] | Faster |
 |---|---:|---:|---:|---:|---:|
-| v0.4.0 | 11 | 0.757 [0.571–0.773] | 10 | 0.725 [0.663–0.901] | 10 |
-| FFTW ESTIMATE | 11 | 0.466 [0.466–0.532] | 11 | 0.749 [0.735–0.757] | 10 |
-| FFTW MEASURE | 3 | 0.809 [0.736–0.836] | 3 | 0.904 [0.894–1.006] | 2 |
-| PocketFFT | 8 | 0.606 [0.547–0.607] | 8 | 0.638 [0.584–0.638] | 8 |
+| v0.4.0 | 11 | 0.914 [0.861–0.914] | 8 | 0.792 [0.792–0.918] | 8 |
+| FFTW ESTIMATE | 11 | 0.529 [0.473–0.547] | 11 | 0.739 [0.700–0.762] | 10 |
+| FFTW MEASURE | 3 | 0.864 [0.797–0.940] | 3 | 0.877 [0.841–0.937] | 3 |
+| PocketFFT | 8 | 0.580 [0.551–0.665] | 8 | 0.641 [0.611–0.708] | 8 |
 
 ## Broad one-dimensional panel
 
@@ -79,27 +79,27 @@ The public Broad panel gives equal weight to 2,323 lengths. It includes **every 
 
 | CPU | Against | Shapes f32 / f64 | f32 [spread] | Faster / slower | f64 [spread] | Faster / slower |
 |---|---|---:|---:|---:|---:|---:|
-| Intel | v0.4.0 | 2323 / 2323 | 0.486 [0.487–0.489] | 2221 / 21 | 0.542 [0.539–0.541] | 2210 / 17 |
-| Intel | RealFFT | 2323 / 2323 | 0.749 [0.732–0.757] | 1859 / 345 | 0.636 [0.630–0.639] | 2099 / 171 |
-| Intel | oneMKL | 2323 / 2323 | 0.756 [0.746–0.769] | 1727 / 514 | 0.591 [0.583–0.603] | 2033 / 219 |
-| Intel | FFTW ESTIMATE | 2323 / 2323 | 0.467 [0.465–0.468] | 2225 / 70 | 0.476 [0.476–0.478] | 2117 / 151 |
-| Intel | PFFFT | 37 / 37 | 0.969 [0.957–0.969] | 19 / 12 | 0.987 [0.955–0.977] | 17 / 16 |
-| Intel | PocketFFT | 2323 / 2323 | 0.331 [0.324–0.332] | 2124 / 170 | 0.361 [0.362–0.363] | 2063 / 214 |
-| Apple | v0.4.0 | 2323 / 2323 | 0.530 [0.529–0.530] | 2270 / 10 | 0.567 [0.565–0.569] | 2259 / 11 |
-| Apple | RealFFT | 2323 / 2323 | 0.354 [0.356–0.358] | 2168 / 124 | 0.472 [0.470–0.476] | 2140 / 151 |
-| Apple | PFFFT | 37 / 37 | 1.006 [0.982–1.039] | 13 / 16 | 0.952 [0.920–0.959] | 20 / 7 |
-| Apple | CMSIS-DSP | 8 / 8 | 1.153 [1.143–1.160] | 1 / 6 | 0.440 [0.437–0.453] | 8 / 0 |
-| Apple | vDSP | 38 / 35 | 0.752 [0.736–0.779] | 28 / 8 | 0.510 [0.506–0.512] | 34 / 1 |
-| Apple | PocketFFT | 2323 / 2323 | 0.334 [0.333–0.334] | 2205 / 64 | 0.487 [0.485–0.487] | 1940 / 350 |
+| Intel | v0.4.0 | 2323 / 2323 | 0.479 [0.477–0.483] | 2225 / 22 | 0.532 [0.533–0.533] | 2212 / 16 |
+| Intel | RealFFT | 2323 / 2323 | 0.708 [0.691–0.714] | 1969 / 255 | 0.603 [0.602–0.610] | 2149 / 140 |
+| Intel | oneMKL | 2323 / 2323 | 0.740 [0.736–0.746] | 1793 / 458 | 0.566 [0.558–0.572] | 2074 / 196 |
+| Intel | FFTW ESTIMATE | 2323 / 2323 | 0.429 [0.428–0.431] | 2263 / 45 | 0.444 [0.441–0.445] | 2188 / 100 |
+| Intel | PFFFT | 37 / 37 | 0.944 [0.938–0.951] | 20 / 12 | 0.997 [0.966–1.010] | 18 / 16 |
+| Intel | PocketFFT | 2323 / 2323 | 0.314 [0.314–0.316] | 2187 / 118 | 0.353 [0.349–0.354] | 2144 / 148 |
+| Apple | v0.4.0 | 2323 / 2323 | 0.523 [0.517–0.523] | 2275 / 8 | 0.560 [0.558–0.560] | 2265 / 8 |
+| Apple | RealFFT | 2323 / 2323 | 0.343 [0.342–0.345] | 2241 / 59 | 0.454 [0.454–0.456] | 2210 / 94 |
+| Apple | PFFFT | 37 / 37 | 1.030 [1.019–1.032] | 14 / 18 | 0.974 [0.955–0.978] | 17 / 8 |
+| Apple | CMSIS-DSP | 8 / 8 | 1.161 [1.146–1.174] | 1 / 7 | 0.441 [0.427–0.454] | 8 / 0 |
+| Apple | vDSP | 38 / 35 | 0.740 [0.740–0.752] | 27 / 9 | 0.508 [0.508–0.516] | 34 / 1 |
+| Apple | PocketFFT | 2323 / 2323 | 0.304 [0.302–0.304] | 2253 / 48 | 0.468 [0.465–0.469] | 2036 / 261 |
 
 
-**Where the time went.** On 1,006 even composite lengths with a prime factor above seven, Intel f32 took 0.425× the v0.4.0 time, 0.801× RealFFT time and 0.906× oneMKL time. The opening pass isolates difficult factors that previously required padding the entire row. On the 772 odd composites with such factors, Blood used 0.466× its previous time. On the 330 primes of length 37 and above, it took 0.612× RealFFT time. For the 20 powers of two it took 1.110× oneMKL time. A different mixture of lengths can change the ranking.
+**Where the time went.** On 1,006 even composite lengths with a prime factor above seven, Intel f32 took 0.426× the v0.4.0 time, 0.766× RealFFT time and 0.888× oneMKL time. The opening pass isolates difficult factors that previously required padding the entire row. On the 772 odd composites with such factors, Blood used 0.444× its previous time. On the 330 primes of length 37 and above, it took 0.619× RealFFT time. For the 20 powers of two it took 1.142× oneMKL time. A different mixture of lengths can change the ranking.
 
 ### Skipping padding in chirp convolutions
 
 Bluestein’s algorithm pads the input and uses only a prefix of the convolution output. Each opening butterfly draws one element from every fourth or eighth of the line. If the input fits in the first half, the remaining butterfly inputs are known zeros. The plan skips those loads and stops clearing the buffer at the midpoint. On the reverse traversal it can also skip the upper stores if the result fits in the lower half. The two tests are independent because a rectangular DFT and its adjoint exchange the input and output lengths. Large transforms that use a second forward traversal still write the entire convolution.
 
-The following comparison uses every Broad length for which Instant chose `.Chirp` or `.HalfChirp`. The former transforms the packed pairs of an even real row and the latter takes only the independent frequencies of an odd row. Ratios compare warm time to the [direct-write revision](https://github.com/GuardedAirplane/blood-fft/commit/643ee234df57f7665bb0d4ce7fc02b07bef4c22f). Each entry shows the median of per-length paired medians, the range of the five seed medians and counts over 3% faster or slower.
+The following comparison at [28cfb13](https://github.com/GuardedAirplane/blood-fft/commit/28cfb136b15579955744d46ddd116be3b3a73494) uses every Broad length for which Instant chose `.Chirp` or `.HalfChirp`. The former transforms the packed pairs of an even real row and the latter takes only the independent frequencies of an odd row. Ratios compare warm time to the [direct-write revision](https://github.com/GuardedAirplane/blood-fft/commit/643ee234df57f7665bb0d4ce7fc02b07bef4c22f). Each entry shows the median of per-length paired medians, the range of the five seed medians and counts over 3% faster or slower.
 
 | Host | Chirp | Lengths | f32 ratio [spread] | Faster / slower | f64 ratio [spread] | Faster / slower |
 |---|---|---:|---:|---:|---:|---:|
@@ -150,17 +150,17 @@ The table compares v0.4.1 with v0.4.0 across complete families of applicable siz
 
 | Family | Shapes | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
 |---|---:|---:|---:|---:|---:|
-| Odd, non-smooth through 31 | 7 | 0.176 (7/0) | 0.150 (7/0) | 0.152 (7/0) | 0.170 (7/0) |
-| Same outer lengths with even rows | 7 | 0.446 (7/0) | 0.381 (7/0) | 0.360 (7/0) | 0.344 (7/0) |
-| Binary outer lengths, 16–1,024 | 7 | 0.517 (7/0) | 0.623 (7/0) | 0.514 (7/0) | 0.685 (7/0) |
-| Other smooth outer lengths, 12–1,024 | 126 | 0.536 (126/0) | 0.619 (126/0) | 0.543 (126/0) | 0.709 (126/0) |
-| All direct eight-lane lengths | 83 | 0.797 (82/0) | 0.917 (48/0) | 0.920 (64/0) | 0.938 (54/0) |
-| 481–544 excluding 512 | 63 | 0.518 (61/0) | 0.538 (62/0) | 0.514 (61/0) | 0.596 (60/0) |
-| Long batches, four workers | 14 | 0.789 (13/0) | 0.904 (14/0) | 0.940 (9/2) | 0.897 (11/0) |
+| Odd, non-smooth through 31 | 7 | 0.171 (7/0) | 0.152 (7/0) | 0.162 (7/0) | 0.171 (7/0) |
+| Same outer lengths with even rows | 7 | 0.441 (7/0) | 0.385 (7/0) | 0.352 (7/0) | 0.344 (7/0) |
+| Binary outer lengths, 16–1,024 | 7 | 0.512 (7/0) | 0.625 (7/0) | 0.520 (7/0) | 0.692 (7/0) |
+| Other smooth outer lengths, 12–1,024 | 126 | 0.534 (126/0) | 0.627 (126/0) | 0.546 (126/0) | 0.713 (126/0) |
+| All direct eight-lane lengths | 83 | 0.797 (83/0) | 0.920 (48/3) | 0.921 (64/0) | 0.936 (52/0) |
+| 481–544 excluding 512 | 63 | 0.495 (61/0) | 0.530 (61/1) | 0.500 (61/0) | 0.600 (61/0) |
+| Long batches, four workers | 14 | 0.793 (14/0) | 0.900 (12/1) | 0.944 (8/3) | 0.963 (7/2) |
 
 For each odd outer length n use 16 + 2(n mod 4) real samples per row. The smooth grids have 64 samples per row. Their 33 bins include a short final strip. The direct eight-lane lengths are the multiples of 64 in [256, 65536) with only factors 2, 3 and 5. Only the Intel f32 column uses eight lanes. The same engine runs inside eligible padded convolutions, so neighboring lengths can benefit too. Batches use 8, 16, 32, 64 or 128 rows at lengths 1,024, 1,440, 2,048, 3,072 and 4,096, keeping products of at least 65,536.
 
-Use the same two planner probes with the suite's `inputs` and `measure` functions, five shuffled processes with seeds 78411–78415, no eviction or latency samples, and clamp(262144 ÷ real points, 2, 4096) calls. Use one worker except on batches. Both revisions shared a process, Intel affinity was 4–7 throughout and Apple used default scheduling. For the 126 mixed grids the five process medians ranged from 0.534–0.539 and 0.617–0.636 on Intel and from 0.526–0.539 and 0.702–0.720 on Apple, f32 then f64. Intel f32 batch medians spanned 0.778–0.806. Parallel measurements varied more than serial measurements.
+Use the same two planner probes with the suite's `inputs` and `measure` functions, five shuffled processes with seeds 78411–78415, no eviction or latency samples, and clamp(262144 ÷ real points, 2, 4096) calls. Use one worker except on batches. Both revisions shared a process, Intel affinity was 4–7 throughout and Apple used default scheduling. For the 126 mixed grids the five process medians ranged from 0.534–0.542 and 0.619–0.639 on Intel and from 0.532–0.548 and 0.705–0.714 on Apple, f32 then f64. Intel f32 batch medians spanned 0.774–0.802. Parallel measurements varied more than serial measurements.
 
 ### Direct row writes and inverse input
 
@@ -187,9 +187,9 @@ To repeat, use the Focus CPUs and builds with the suite’s `inputs` and `measur
 
 ### Wider grid strips and fused stores
 
-We compared the new column kernel to the [direct-write revision](https://github.com/GuardedAirplane/blood-fft/commit/643ee234df57f7665bb0d4ce7fc02b07bef4c22f). On binary outer axes from 32 to 1,024, groups of four or eight columns now write their final butterfly straight to the destination. This saves one write and read of the workspace per strip. On Intel the f32 kernel also carries eight columns at a time when the current row and worker tile both have room. It reuses the four-column rotations. Shorter strips, mixed axes and in-place tasks on whole planes keep the existing lane width.
+We compared the column kernel at [28cfb13](https://github.com/GuardedAirplane/blood-fft/commit/28cfb136b15579955744d46ddd116be3b3a73494) to the [direct-write revision](https://github.com/GuardedAirplane/blood-fft/commit/643ee234df57f7665bb0d4ce7fc02b07bef4c22f). On binary outer axes from 32 to 1,024, groups of four or eight columns now write their final butterfly straight to the destination. This saves one write and read of the workspace per strip. On Intel the f32 kernel also carries eight columns at a time when the current row and worker tile both have room. It reuses the four-column rotations. Shorter strips, mixed axes and in-place tasks on whole planes keep the existing lane width.
 
-Both builds used Instant. The one-worker panel includes 28 grids. The four-worker panel uses the 17 with at least 65,536 samples. The budget allows serial choices. Ratios are current ÷ previous time for warm pairs. Each cell shows the median of per-grid medians, the range of the five seed medians and counts more than 3% faster or slower. These are development measurements. Background CPU load was high on Intel, especially during the four-worker tests.
+Both builds used Instant. The one-worker panel includes 28 grids. The four-worker panel uses the 17 with at least 65,536 samples. The budget allows serial choices. Ratios are time at 28cfb13 divided by time at 643ee23 for warm pairs. Each cell shows the median of per-grid medians, the range of the five seed medians and counts more than 3% faster or slower. These are development measurements. Background CPU load was high on Intel, especially during the four-worker tests.
 
 | Host | Budget | Grids | f32 ratio [spread] | Faster / slower | f64 ratio [spread] | Faster / slower |
 |---|---:|---:|---:|---:|---:|---:|
@@ -204,7 +204,7 @@ The largest single-worker slowdown was Intel f64 at 512 × 1,024 (1.124×). Four
 
 At four workers the largest Intel ratios were 1.070× for 16 × 32 × 512 in f32 and 1.041× for 8 × 256 × 64 in f64. On Apple they were 1.046× for 512 × 512 in f32 and 1.076× for 512 × 256 in f64. Each of those four-worker cases lost more than 3% in three of five seeds.
 
-An earlier build of the same strip algorithm also showed larger four-worker losses against the same baseline. Intel f64 at 8 × 256 × 64 reached 1.375× and 384 × 512 reached 1.133×. Apple f32 at 256 × 1,024 reached 1.089×. The latter two ratios fell to 0.954× and 0.982× in the current run. The variation limits conclusions about individual parallel shapes.
+An earlier build of the same strip algorithm also showed larger four-worker losses against the same baseline. Intel f64 at 8 × 256 × 64 reached 1.375× and 384 × 512 reached 1.133×. Apple f32 at 256 × 1,024 reached 1.089×. The latter two ratios fell to 0.954× and 0.982× in the run at 28cfb13. The variation limits conclusions about individual parallel shapes.
 
 To repeat the comparison, use the Focus builds in one process on CPUs 4–7 on Intel or the default scheduler on Apple. Give the pool four threads and set the planner’s worker limit separately. Shuffle cases and precisions for each seed from 85225 through 85229 and randomize build order per case. Use the suite’s `inputs` and `measure` with clamp(524288 ÷ real points, 3, 128) warm pairs and no latency or eviction samples.
 
@@ -244,28 +244,28 @@ Use the [row driver](../bench/suite/README.md#transform-rows) with seeds 0–4. 
 
 | Host | Row | f32 / FFTW | f32 / PocketFFT | f64 / FFTW | f64 / PocketFFT |
 |---|---|---:|---:|---:|---:|
-| Intel | Complex | 0.887 [0.819–0.915] (5) | 0.31 [0.305–0.323] (7) | 0.685 [0.649–0.807] (5) | 0.442 [0.432–0.473] (7) |
-| Intel | Real | 0.569 [0.545–0.58] (7) | 0.285 [0.266–0.307] (7) | 0.697 [0.685–0.725] (7) | 0.278 [0.266–0.291] (7) |
-| Intel | DCT-I | 0.593 [0.589–0.613] (7) | 0.763 [0.737–0.831] (7) | 0.484 [0.451–0.547] (7) | 0.611 [0.555–0.627] (7) |
-| Intel | DCT-II | 0.357 [0.346–0.38] (6) | 0.539 [0.513–0.557] (7) | 0.438 [0.433–0.441] (6) | 0.493 [0.482–0.511] (7) |
-| Intel | DCT-III | 0.359 [0.349–0.379] (6) | 0.54 [0.53–0.553] (7) | 0.437 [0.357–0.445] (6) | 0.495 [0.483–0.511] (7) |
-| Intel | DCT-IV | 0.423 [0.402–0.429] (7) | 0.43 [0.424–0.442] (7) | 0.48 [0.466–0.513] (6) | 0.574 [0.526–0.598] (7) |
-| Intel | DST-I | 0.457 [0.451–0.477] (7) | 0.528 [0.522–0.54] (7) | 0.44 [0.432–0.471] (6) | 0.629 [0.594–0.638] (7) |
-| Intel | DST-II | 0.358 [0.352–0.38] (7) | 0.516 [0.503–0.531] (7) | 0.445 [0.435–0.481] (7) | 0.471 [0.384–0.484] (7) |
-| Intel | DST-III | 0.365 [0.361–0.391] (7) | 0.509 [0.489–0.526] (7) | 0.442 [0.395–0.446] (7) | 0.495 [0.447–0.503] (7) |
-| Intel | DST-IV | 0.414 [0.414–0.421] (6) | 0.407 [0.398–0.412] (7) | 0.482 [0.478–0.491] (7) | 0.512 [0.498–0.52] (7) |
-| Intel | Hartley | 0.317 [0.309–0.345] (6) | 0.407 [0.39–0.43] (7) | 0.433 [0.428–0.445] (6) | 0.402 [0.387–0.435] (7) |
-| Apple | Complex | 0.914 [0.9–0.919] (5) | 0.336 [0.33–0.391] (7) | 0.985 [0.918–1.049] (4) | 0.55 [0.537–0.567] (7) |
-| Apple | Real | 0.706 [0.701–0.71] (7) | 0.247 [0.232–0.252] (7) | 0.858 [0.811–0.86] (6) | 0.355 [0.339–0.366] (7) |
-| Apple | DCT-I | 0.445 [0.438–0.453] (7) | 0.612 [0.562–0.63] (7) | 0.449 [0.437–0.497] (7) | 0.61 [0.594–0.631] (6) |
-| Apple | DCT-II | 0.524 [0.51–0.527] (6) | 0.367 [0.363–0.386] (7) | 0.667 [0.624–0.694] (6) | 0.479 [0.474–0.502] (7) |
-| Apple | DCT-III | 0.525 [0.515–0.536] (6) | 0.373 [0.345–0.39] (7) | 0.689 [0.664–0.692] (6) | 0.465 [0.414–0.484] (7) |
-| Apple | DCT-IV | 0.572 [0.526–0.593] (6) | 0.55 [0.535–0.556] (7) | 0.767 [0.759–0.841] (6) | 0.615 [0.396–0.623] (7) |
-| Apple | DST-I | 0.281 [0.275–0.285] (6) | 0.45 [0.441–0.472] (7) | 0.411 [0.406–0.429] (6) | 0.54 [0.525–0.573] (7) |
-| Apple | DST-II | 0.517 [0.484–0.539] (6) | 0.344 [0.314–0.349] (7) | 0.705 [0.654–0.714] (6) | 0.491 [0.453–0.516] (7) |
-| Apple | DST-III | 0.526 [0.524–0.546] (6) | 0.352 [0.349–0.356] (7) | 0.728 [0.688–0.739] (6) | 0.496 [0.426–0.51] (7) |
-| Apple | DST-IV | 0.584 [0.558–0.611] (6) | 0.49 [0.394–0.504] (7) | 0.766 [0.751–0.851] (6) | 0.531 [0.433–0.56] (7) |
-| Apple | Hartley | 0.523 [0.518–0.541] (6) | 0.334 [0.333–0.34] (7) | 0.732 [0.726–0.8] (6) | 0.45 [0.417–0.483] (7) |
+| Intel | Complex | 0.854 [0.83–0.894] (5) | 0.311 [0.309–0.317] (7) | 0.688 [0.663–0.776] (4) | 0.443 [0.433–0.494] (7) |
+| Intel | Real | 0.558 [0.524–0.558] (7) | 0.268 [0.25–0.301] (7) | 0.702 [0.654–0.73] (7) | 0.288 [0.281–0.296] (7) |
+| Intel | DCT-I | 0.599 [0.566–0.609] (7) | 0.629 [0.62–0.647] (7) | 0.486 [0.477–0.498] (7) | 0.599 [0.588–0.646] (7) |
+| Intel | DCT-II | 0.39 [0.349–0.39] (6) | 0.556 [0.528–0.628] (7) | 0.426 [0.38–0.467] (7) | 0.508 [0.494–0.541] (7) |
+| Intel | DCT-III | 0.362 [0.351–0.371] (6) | 0.546 [0.521–0.559] (7) | 0.436 [0.391–0.452] (6) | 0.515 [0.494–0.53] (7) |
+| Intel | DCT-IV | 0.42 [0.417–0.432] (7) | 0.448 [0.431–0.448] (7) | 0.48 [0.456–0.497] (6) | 0.537 [0.496–0.555] (7) |
+| Intel | DST-I | 0.47 [0.461–0.483] (7) | 0.551 [0.531–0.552] (7) | 0.435 [0.42–0.468] (6) | 0.577 [0.555–0.598] (7) |
+| Intel | DST-II | 0.362 [0.355–0.377] (7) | 0.511 [0.5–0.521] (7) | 0.467 [0.376–0.492] (7) | 0.469 [0.404–0.49] (7) |
+| Intel | DST-III | 0.36 [0.354–0.373] (7) | 0.521 [0.505–0.53] (7) | 0.436 [0.391–0.438] (7) | 0.479 [0.423–0.488] (7) |
+| Intel | DST-IV | 0.427 [0.409–0.449] (7) | 0.404 [0.401–0.414] (7) | 0.477 [0.475–0.497] (7) | 0.502 [0.493–0.508] (7) |
+| Intel | Hartley | 0.322 [0.317–0.328] (6) | 0.413 [0.398–0.418] (7) | 0.439 [0.431–0.472] (6) | 0.415 [0.376–0.426] (7) |
+| Apple | Complex | 0.928 [0.897–0.966] (5) | 0.327 [0.324–0.347] (7) | 0.998 [0.983–1.012] (4) | 0.551 [0.546–0.561] (7) |
+| Apple | Real | 0.704 [0.703–0.711] (7) | 0.241 [0.237–0.263] (7) | 0.861 [0.844–0.885] (7) | 0.357 [0.351–0.362] (7) |
+| Apple | DCT-I | 0.441 [0.423–0.442] (7) | 0.623 [0.604–0.631] (7) | 0.453 [0.439–0.471] (7) | 0.602 [0.587–0.604] (6) |
+| Apple | DCT-II | 0.519 [0.514–0.536] (6) | 0.368 [0.366–0.374] (7) | 0.664 [0.638–0.694] (6) | 0.475 [0.383–0.483] (7) |
+| Apple | DCT-III | 0.518 [0.515–0.538] (6) | 0.369 [0.343–0.397] (7) | 0.688 [0.667–0.698] (6) | 0.48 [0.476–0.483] (7) |
+| Apple | DCT-IV | 0.569 [0.569–0.586] (6) | 0.542 [0.52–0.542] (7) | 0.766 [0.763–0.779] (6) | 0.602 [0.582–0.605] (7) |
+| Apple | DST-I | 0.283 [0.278–0.285] (6) | 0.458 [0.454–0.47] (7) | 0.388 [0.377–0.434] (6) | 0.492 [0.485–0.511] (7) |
+| Apple | DST-II | 0.53 [0.512–0.544] (6) | 0.353 [0.339–0.358] (7) | 0.72 [0.719–0.723] (6) | 0.506 [0.485–0.511] (7) |
+| Apple | DST-III | 0.522 [0.491–0.529] (6) | 0.35 [0.344–0.355] (7) | 0.727 [0.72–0.758] (6) | 0.493 [0.477–0.511] (7) |
+| Apple | DST-IV | 0.563 [0.56–0.596] (6) | 0.491 [0.481–0.504] (7) | 0.77 [0.765–0.805] (6) | 0.542 [0.467–0.559] (7) |
+| Apple | Hartley | 0.522 [0.501–0.535] (6) | 0.337 [0.323–0.347] (7) | 0.734 [0.72–0.742] (6) | 0.452 [0.431–0.464] (7) |
 
 ## Fixed-point transforms
 
@@ -298,15 +298,15 @@ Use the [precision build](precision-results.md#procedure) and [CMSIS-DSP adapter
 
 ## Nonuniform transforms
 
-The [Gaussian plan](special.md#error-bound) uses one FFT at all supported tolerances. It stores a short stencil per point. At 1,024 f64 complex inputs and outputs and tolerance 1e−12 on Apple, type 1 fell from 117.1 µs in the [v0.4.0 measurements](advanced-results.md#warm-specialist-plans) to **16.9 µs**. Type 2 fell from 151.0 to **14.2 µs**. Both now beat a precomputed dense complex matrix at this size. The direct reference needs 16 MiB for the matrix. The [setup measurements](../BENCHMARKS.md#footprint-and-setup) show the extra cost of storing weights at tighter tolerances. No other NUFFT or Zoom FFT library was timed.
+The [Gaussian plan](special.md#error-bound) uses one FFT at all supported tolerances. It stores a short stencil per point. At 1,024 f64 complex inputs and outputs and tolerance 1e−12 on Apple, type 1 fell from 117.1 µs in the [v0.4.0 measurements](advanced-results.md#warm-specialist-plans) to **16.6 µs**. Type 2 fell from 151.0 to **14.0 µs**. Both now beat a precomputed dense complex matrix at this size. The direct reference needs 16 MiB for the matrix. The [setup measurements](../BENCHMARKS.md#footprint-and-setup) show the extra cost of storing weights at tighter tolerances. No other NUFFT or Zoom FFT library was timed.
 
 | Transform | Intel Blood µs | Intel direct µs | Apple Blood µs | Apple direct µs |
 |---|---:|---:|---:|---:|
-| Type 1, 1e−2 | 6.5 [6.0–6.9] | 359.1 [356.3–440.3] | 8.9 [8.6–9.4] | 85.8 [82.7–102.5] |
-| Type 1, 1e−12 | 11.1 [11.1–11.6] | 365.1 [354.7–369.4] | 16.9 [16.7–19.4] | 92.0 [84.3–94.6] |
-| Type 2, 1e−2 | 5.9 [5.4–7.0] | 381.8 [345.5–388.3] | 7.8 [7.7–8.9] | 100.8 [92.7–107.7] |
-| Type 2, 1e−12 | 11.3 [11.0–11.9] | 362.5 [355.2–379.5] | 14.2 [13.2–14.5] | 112.1 [84.8–128.4] |
-| Zoom [−0.125, 0.125) | 7.3 [6.9–8.4] | 361.2 [355.8–410.8] | 9.9 [9.5–10.1] | 93.4 [91.5–104.1] |
+| Type 1, 1e−2 | 6.3 [6.0–6.9] | 462.8 [384.0–581.2] | 8.5 [8.4–8.6] | 86.3 [83.1–93.4] |
+| Type 1, 1e−12 | 12.4 [11.8–14.3] | 466.4 [404.4–665.0] | 16.6 [16.5–16.7] | 85.8 [80.9–94.2] |
+| Type 2, 1e−2 | 6.3 [6.0–6.7] | 424.8 [417.5–659.2] | 7.7 [7.6–8.0] | 89.8 [86.1–111.5] |
+| Type 2, 1e−12 | 12.6 [11.9–12.7] | 448.3 [389.6–626.4] | 14.0 [13.7–14.2] | 90.4 [83.6–115.0] |
+| Zoom [−0.125, 0.125) | 7.4 [7.4–23.9] | 415.0 [400.0–484.5] | 9.7 [9.6–10.1] | 90.3 [86.8–94.1] |
 
 These are medians [minimum–maximum] of five process means, 100 calls after warm-up, using the [previous protocol](advanced-results.md#warm-specialist-plans). Timing covers reused Blood plans without setup or foreign calls and NumPy complex128 `matmul` including Python dispatch. No Blood heap allocations occurred during the timed loops. The C and Python convenience calls build a plan on every call.
 
@@ -400,210 +400,210 @@ Plan and pair columns give the v0.4.1 median construction time and warm normaliz
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | RealFFT | PFFFT | FFTW ESTIMATE | FFTW MEASURE | oneMKL | AOCL-FFTZ | PocketFFT |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 32 | 3.67 | 0.029 [0.028–0.030] | 0.980 | 0.602 | 0.641 | 0.543 | — | 0.776 | 0.476 | 0.131 |
-| 96 | 5.36 | 0.084 [0.083–0.087] | 0.957 | 0.899 | 1.083 | 0.382 | — | 0.914 | 0.267 | 0.231 |
-| 256 | 5.76 | 0.182 [0.182–0.187] | 0.835 | 0.739 | 1.088 | 0.491 | — | 1.229 | 1.076 | 0.242 |
-| 441 | 7.61 | 0.384 [0.377–0.391] | 0.394 | 0.432 | — | 0.236 | — | 0.353 | 0.744 | 0.240 |
-| 480 | 8.62 | 0.414 [0.412–0.417] | 0.960 | 0.830 | 1.158 | 0.577 | 0.795 | 1.115 | 1.338 | 0.302 |
-| 512 | 7.37 | 0.373 [0.372–0.376] | 0.837 | 0.742 | 1.059 | 0.489 | — | 1.303 | 1.091 | 0.276 |
-| 960 | 10.12 | 0.726 [0.722–0.753] | 0.798 | 0.653 | 0.994 | 0.442 | — | 0.908 | 0.820 | 0.287 |
-| 997 | 23.84 | 4.547 [4.527–4.598] | 0.965 | 0.641 | — | 0.127 | 0.145 | 0.801 | 0.551 | 0.226 |
-| 1024 | 11.68 | 0.732 [0.731–0.735] | 0.755 | 0.694 | 1.012 | 0.471 | 0.673 | 1.271 | 0.981 | 0.290 |
-| 1152 | 10.27 | 0.889 [0.888–0.889] | 0.803 | 0.723 | 0.988 | 0.594 | — | 0.933 | 0.860 | 0.287 |
-| 1536 | 13.75 | 1.162 [1.157–1.175] | 0.784 | 0.677 | 0.968 | 0.430 | — | 0.932 | 0.792 | 0.294 |
-| 1920 | 16.27 | 1.526 [1.518–1.548] | 0.809 | 0.659 | 0.940 | 0.449 | — | 0.928 | 0.851 | 0.311 |
-| 2048 | 16.98 | 1.552 [1.541–1.571] | 0.772 | 0.646 | 0.941 | 0.473 | — | 1.257 | 0.890 | 0.306 |
-| 3528 | 27.82 | 3.772 [3.764–3.822] | 0.994 | 0.805 | — | 0.478 | — | 1.161 | 0.927 | 0.354 |
-| 4093 | 66.86 | 21.944 [21.896–22.142] | 0.970 | 0.379 | — | 0.147 | — | 0.729 | 0.438 | 0.131 |
-| 4096 | 28.90 | 3.285 [3.216–3.300] | 0.744 | 0.648 | 0.868 | 0.471 | 0.698 | 1.106 | 0.839 | 0.314 |
-| 8192 | 51.82 | 7.377 [7.005–7.390] | 0.794 | 0.636 | 0.467 | 0.470 | — | 1.097 | 0.829 | 0.241 |
-| 11025 | 57.19 | 14.415 [14.370–14.441] | 0.392 | 0.364 | — | 0.218 | — | 0.300 | 0.720 | 0.306 |
-| 44100 | 117.37 | 68.587 [68.183–68.813] | 0.911 | 0.628 | — | 0.551 | — | 0.936 | 0.885 | 0.302 |
-| 48000 | 285.12 | 53.332 [53.195–54.596] | 0.834 | 0.619 | 0.467 | 0.456 | — | 0.846 | 0.725 | 0.300 |
-| 65536 | 214.96 | 91.297 [91.243–91.301] | 0.989 | 0.804 | 0.483 | 0.526 | 0.745 | 1.285 | 0.899 | 0.323 |
-| 65537 | 713.57 | 325.628 [324.683–327.511] | 0.965 | 0.579 | — | 0.143 | — | 0.177 | 0.265 | 0.170 |
-| 262144 | 852.47 | 466.264 [462.336–469.594] | 0.995 | 0.790 | 0.504 | 0.537 | — | 1.172 | 0.754 | 0.354 |
-| 1048576 | 3558.98 | 2965.452 [2647.066–3066.894] | 0.957 | 0.814 | 0.483 | 0.547 | — | 1.065 | 0.779 | 0.386 |
-| 17 × 31 | 8.59 | 2.523 [2.495–2.531] | 0.269 | — | — | 0.916 | — | 0.676 | 0.336 | 0.794 |
-| 256 × 256 | 17.61 | 92.406 [92.296–96.330] | 0.507 | — | — | 0.560 | 0.746 | 1.058 | 0.808 | 0.764 |
-| 512 × 512 | 40.95 | 459.836 [456.474–462.758] | 0.585 | — | — | 0.610 | — | 1.126 | 0.740 | 0.676 |
-| Batch 8 × 480 | 9.34 | 3.372 [3.344–3.373] | 0.967 | 0.801 | 1.116 | 0.466 | 0.724 | 1.102 | 1.282 | 0.863 |
-| Batch 16 × 997 | 23.58 | 74.701 [74.385–75.550] | 0.957 | 0.665 | — | 0.131 | — | 0.811 | 0.561 | 0.479 |
-| Batch 64 × 1024 | 12.34 | 48.469 [48.406–49.222] | 0.774 | 0.652 | 0.947 | 0.435 | — | 1.162 | 0.848 | 0.402 |
-| 16 × 15 × 32 | 11.09 | 17.271 [16.818–17.483] | 0.295 | — | — | 1.007 | — | 1.277 | 1.962 | 0.837 |
-| 32 × 64 × 128 | 35.67 | 506.118 [493.558–524.861] | 0.396 | — | — | 0.686 | — | 1.486 | 1.158 | 0.884 |
+| 32 | 3.89 | 0.031 [0.030–0.031] | 1.018 | 0.609 | 0.623 | 0.550 | — | 0.768 | 0.510 | 0.129 |
+| 96 | 6.74 | 0.087 [0.084–0.090] | 0.926 | 0.895 | 1.078 | 0.365 | — | 0.918 | 0.260 | 0.218 |
+| 256 | 6.32 | 0.195 [0.195–0.196] | 0.862 | 0.743 | 1.084 | 0.500 | — | 1.260 | 1.081 | 0.231 |
+| 441 | 8.97 | 0.417 [0.396–0.437] | 0.401 | 0.415 | — | 0.235 | — | 0.349 | 0.761 | 0.245 |
+| 480 | 9.41 | 0.434 [0.430–0.453] | 0.968 | 0.857 | 1.162 | 0.591 | 0.843 | 1.129 | 1.337 | 0.301 |
+| 512 | 8.14 | 0.384 [0.379–0.390] | 0.825 | 0.750 | 1.057 | 0.482 | — | 1.330 | 1.085 | 0.269 |
+| 960 | 10.54 | 0.777 [0.740–0.799] | 0.805 | 0.652 | 0.994 | 0.449 | — | 0.908 | 0.833 | 0.293 |
+| 997 | 25.83 | 4.816 [4.705–4.907] | 0.947 | 0.653 | — | 0.126 | 0.145 | 0.795 | 0.542 | 0.232 |
+| 1024 | 12.38 | 0.794 [0.786–0.808] | 0.753 | 0.705 | 1.028 | 0.478 | 0.683 | 1.287 | 0.975 | 0.288 |
+| 1152 | 11.43 | 0.957 [0.926–0.972] | 0.793 | 0.712 | 0.950 | 0.584 | — | 0.923 | 0.859 | 0.282 |
+| 1536 | 14.87 | 1.234 [1.204–1.276] | 0.799 | 0.710 | 0.982 | 0.442 | — | 0.962 | 0.793 | 0.279 |
+| 1920 | 16.95 | 1.657 [1.615–1.690] | 0.800 | 0.656 | 0.930 | 0.443 | — | 0.929 | 0.840 | 0.308 |
+| 2048 | 17.34 | 1.653 [1.590–1.674] | 0.764 | 0.660 | 0.909 | 0.483 | — | 1.304 | 0.894 | 0.312 |
+| 3528 | 29.43 | 4.071 [3.870–4.140] | 1.010 | 0.820 | — | 0.494 | — | 1.204 | 0.909 | 0.350 |
+| 4093 | 70.12 | 22.790 [22.142–23.042] | 0.942 | 0.384 | — | 0.148 | — | 0.729 | 0.429 | 0.130 |
+| 4096 | 29.39 | 3.492 [3.267–3.503] | 0.724 | 0.658 | 0.872 | 0.467 | 0.714 | 1.126 | 0.822 | 0.316 |
+| 8192 | 51.91 | 7.496 [7.472–7.508] | 0.785 | 0.680 | 0.466 | 0.464 | — | 1.087 | 0.830 | 0.243 |
+| 11025 | 58.19 | 14.719 [14.582–15.200] | 0.381 | 0.383 | — | 0.208 | — | 0.293 | 0.705 | 0.292 |
+| 44100 | 122.27 | 73.390 [71.288–73.774] | 0.932 | 0.652 | — | 0.548 | — | 0.920 | 0.888 | 0.302 |
+| 48000 | 295.44 | 57.021 [57.006–59.284] | 0.843 | 0.615 | 0.500 | 0.455 | — | 0.888 | 0.742 | 0.315 |
+| 65536 | 231.63 | 95.089 [93.770–99.464] | 1.006 | 0.833 | 0.490 | 0.542 | 0.769 | 1.296 | 0.832 | 0.326 |
+| 65537 | 740.55 | 347.672 [331.179–348.485] | 0.989 | 0.579 | — | 0.147 | — | 0.172 | 0.273 | 0.175 |
+| 262144 | 918.82 | 486.688 [485.113–532.156] | 1.012 | 0.781 | 0.501 | 0.534 | — | 1.096 | 0.709 | 0.333 |
+| 1048576 | 3914.70 | 3352.564 [2848.037–3573.956] | 1.000 | 0.793 | 0.506 | 0.604 | — | 1.051 | 0.781 | 0.393 |
+| 17 × 31 | 13.51 | 2.592 [2.589–2.663] | 0.266 | — | — | 0.935 | — | 0.666 | 0.347 | 0.781 |
+| 256 × 256 | 22.09 | 92.568 [91.817–94.825] | 0.497 | — | — | 0.529 | 0.691 | 1.055 | 0.794 | 0.752 |
+| 512 × 512 | 45.06 | 486.755 [472.652–503.222] | 0.582 | — | — | 0.608 | — | 1.114 | 0.708 | 0.658 |
+| Batch 8 × 480 | 9.22 | 3.452 [3.412–3.586] | 0.955 | 0.797 | 1.091 | 0.452 | 0.687 | 1.119 | 1.284 | 0.856 |
+| Batch 16 × 997 | 26.70 | 78.517 [78.329–80.656] | 0.992 | 0.669 | — | 0.132 | — | 0.819 | 0.563 | 0.500 |
+| Batch 64 × 1024 | 13.05 | 49.487 [48.983–54.119] | 0.768 | 0.681 | 0.934 | 0.428 | — | 1.171 | 0.858 | 0.396 |
+| 16 × 15 × 32 | 13.94 | 18.164 [18.082–18.455] | 0.296 | — | — | 0.975 | — | 1.274 | 2.062 | 0.855 |
+| 32 × 64 × 128 | 64.88 | 533.479 [505.610–542.890] | 0.379 | — | — | 0.684 | — | 1.492 | 1.199 | 0.878 |
 
 ### Intel f64, one worker
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | RealFFT | PFFFT | FFTW ESTIMATE | FFTW MEASURE | oneMKL | AOCL-FFTZ | PocketFFT |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 32 | 3.22 | 0.037 [0.036–0.037] | 0.993 | 0.701 | 0.692 | 0.781 | — | 0.852 | 0.649 | 0.141 |
-| 96 | 6.47 | 0.099 [0.099–0.100] | 0.876 | 0.694 | 0.932 | 0.505 | — | 0.854 | 0.300 | 0.244 |
-| 256 | 5.61 | 0.251 [0.251–0.252] | 0.884 | 0.753 | 1.106 | 0.607 | — | 1.002 | 0.958 | 0.289 |
-| 441 | 7.45 | 0.512 [0.510–0.517] | 0.370 | 0.356 | — | 0.310 | — | 0.452 | 0.777 | 0.269 |
-| 480 | 7.97 | 0.504 [0.504–0.505] | 0.894 | 0.640 | 1.125 | 0.714 | 0.920 | 0.841 | 0.977 | 0.341 |
-| 512 | 6.41 | 0.504 [0.504–0.504] | 0.896 | 0.708 | 1.082 | 0.700 | — | 0.993 | 0.920 | 0.311 |
-| 960 | 9.59 | 1.066 [1.054–1.098] | 0.896 | 0.612 | 1.159 | 0.602 | — | 0.764 | 0.645 | 0.361 |
-| 997 | 23.62 | 5.276 [5.191–5.400] | 0.871 | 0.394 | — | 0.142 | 0.157 | 0.457 | 0.398 | 0.200 |
-| 1024 | 8.55 | 1.062 [1.056–1.084] | 0.888 | 0.653 | 1.088 | 0.744 | 0.879 | 1.016 | 0.784 | 0.334 |
-| 1152 | 10.08 | 1.268 [1.264–1.274] | 0.891 | 0.630 | 1.028 | 0.697 | — | 0.758 | 0.629 | 0.323 |
-| 1536 | 11.40 | 1.689 [1.682–1.703] | 0.888 | 0.593 | 0.928 | 0.799 | — | 0.755 | 0.624 | 0.317 |
-| 1920 | 13.67 | 2.267 [2.235–2.273] | 0.885 | 0.594 | 0.932 | 0.671 | — | 0.780 | 0.751 | 0.351 |
-| 2048 | 10.31 | 2.289 [2.278–2.295] | 0.893 | 0.622 | 0.859 | 0.749 | — | 0.977 | 0.749 | 0.320 |
-| 3528 | 27.06 | 6.055 [6.045–6.105] | 1.000 | 0.792 | — | 0.847 | — | 0.950 | 0.872 | 0.345 |
-| 4093 | 75.95 | 31.767 [31.652–31.808] | 1.034 | 0.358 | — | 0.179 | — | 0.577 | 0.360 | 0.200 |
-| 4096 | 17.24 | 5.369 [5.334–5.526] | 0.928 | 0.659 | 0.502 | 0.789 | 0.912 | 0.960 | 0.653 | 0.268 |
-| 8192 | 30.61 | 12.203 [12.186–12.371] | 0.958 | 0.671 | 0.441 | 0.552 | — | 0.886 | 0.570 | 0.252 |
-| 11025 | 58.20 | 21.946 [21.822–23.050] | 0.373 | 0.336 | — | 0.314 | — | 0.426 | 0.628 | 0.280 |
-| 44100 | 134.78 | 101.668 [100.645–103.165] | 0.824 | 0.723 | — | 0.714 | — | 0.849 | 0.793 | 0.278 |
-| 48000 | 215.24 | 100.974 [100.650–101.486] | 1.003 | 0.658 | 0.533 | 0.667 | — | 0.813 | 0.818 | 0.353 |
-| 65536 | 244.86 | 134.041 [133.577–145.691] | 0.988 | 0.647 | 0.407 | 0.535 | 0.818 | 0.915 | 0.609 | 0.267 |
-| 65537 | 817.84 | 451.657 [448.416–461.206] | 0.977 | 0.410 | — | 0.165 | — | 0.111 | 0.181 | 0.122 |
-| 262144 | 873.03 | 836.820 [819.564–839.894] | 0.990 | 0.725 | 0.392 | 0.480 | — | 0.817 | 0.581 | 0.295 |
-| 1048576 | 3796.62 | 5340.912 [5302.081–5571.494] | 0.991 | 0.709 | 0.463 | 0.476 | — | 0.870 | 0.746 | 0.375 |
-| 17 × 31 | 7.96 | 2.575 [2.559–2.637] | 0.235 | — | — | 0.669 | — | 0.596 | 0.269 | 0.516 |
-| 256 × 256 | 31.26 | 148.109 [146.043–167.814] | 0.669 | — | — | 0.696 | 0.920 | 0.960 | 0.809 | 0.764 |
-| 512 × 512 | 60.74 | 800.958 [783.410–838.924] | 0.696 | — | — | 0.774 | — | 0.966 | 0.734 | 0.649 |
-| Batch 8 × 480 | 8.67 | 4.112 [4.104–4.126] | 0.897 | 0.594 | 1.017 | 0.692 | 0.825 | 0.834 | 0.837 | 0.722 |
-| Batch 16 × 997 | 26.82 | 92.184 [91.552–92.307] | 0.918 | 0.424 | — | 0.154 | — | 0.498 | 0.431 | 0.307 |
-| Batch 64 × 1024 | 9.62 | 72.056 [70.263–75.401] | 0.893 | 0.636 | 0.968 | 0.697 | — | 0.937 | 0.647 | 0.358 |
-| 16 × 15 × 32 | 13.29 | 23.575 [23.481–23.783] | 0.362 | — | — | 1.475 | — | 1.181 | 1.571 | 0.723 |
-| 32 × 64 × 128 | 65.33 | 821.230 [809.245–859.699] | 0.472 | — | — | 0.947 | — | 1.088 | 0.785 | 0.871 |
+| 32 | 4.17 | 0.040 [0.039–0.040] | 0.989 | 0.707 | 0.678 | 0.787 | — | 0.876 | 0.658 | 0.168 |
+| 96 | 6.62 | 0.110 [0.104–0.110] | 0.928 | 0.714 | 0.916 | 0.535 | — | 0.881 | 0.302 | 0.248 |
+| 256 | 6.26 | 0.267 [0.261–0.283] | 0.867 | 0.747 | 1.093 | 0.630 | — | 0.988 | 0.955 | 0.287 |
+| 441 | 8.98 | 0.561 [0.554–0.614] | 0.385 | 0.402 | — | 0.325 | — | 0.472 | 0.779 | 0.281 |
+| 480 | 8.99 | 0.538 [0.532–0.566] | 0.950 | 0.648 | 1.162 | 0.716 | 0.925 | 0.888 | 0.989 | 0.345 |
+| 512 | 6.89 | 0.546 [0.519–0.558] | 0.902 | 0.723 | 1.086 | 0.708 | — | 1.004 | 0.931 | 0.315 |
+| 960 | 9.28 | 1.112 [1.111–1.151] | 0.880 | 0.624 | 1.129 | 0.594 | — | 0.770 | 0.643 | 0.365 |
+| 997 | 25.01 | 5.674 [5.667–5.769] | 0.919 | 0.405 | — | 0.144 | 0.158 | 0.513 | 0.410 | 0.203 |
+| 1024 | 8.71 | 1.108 [1.059–1.151] | 0.860 | 0.645 | 1.090 | 0.734 | 0.857 | 0.995 | 0.751 | 0.329 |
+| 1152 | 11.00 | 1.332 [1.304–1.358] | 0.903 | 0.631 | 0.977 | 0.711 | — | 0.737 | 0.640 | 0.330 |
+| 1536 | 11.90 | 1.838 [1.745–1.874] | 0.899 | 0.600 | 0.931 | 0.813 | — | 0.763 | 0.631 | 0.324 |
+| 1920 | 14.35 | 2.400 [2.325–2.477] | 0.900 | 0.625 | 0.960 | 0.638 | — | 0.769 | 0.758 | 0.353 |
+| 2048 | 11.88 | 2.450 [2.434–2.519] | 0.869 | 0.634 | 0.846 | 0.748 | — | 0.971 | 0.721 | 0.328 |
+| 3528 | 29.41 | 6.652 [6.619–7.303] | 0.999 | 0.881 | — | 0.909 | — | 1.004 | 0.896 | 0.357 |
+| 4093 | 73.97 | 34.326 [32.593–35.034] | 1.024 | 0.373 | — | 0.189 | — | 0.574 | 0.364 | 0.208 |
+| 4096 | 17.59 | 5.722 [5.410–6.135] | 0.948 | 0.682 | 0.520 | 0.776 | 0.948 | 0.978 | 0.656 | 0.278 |
+| 8192 | 31.01 | 12.786 [12.435–13.254] | 0.982 | 0.696 | 0.440 | 0.560 | — | 0.893 | 0.572 | 0.252 |
+| 11025 | 60.94 | 23.204 [21.939–23.763] | 0.365 | 0.335 | — | 0.317 | — | 0.409 | 0.613 | 0.284 |
+| 44100 | 134.36 | 103.739 [102.656–108.823] | 0.818 | 0.721 | — | 0.701 | — | 0.843 | 0.792 | 0.283 |
+| 48000 | 212.88 | 106.542 [103.984–115.280] | 1.012 | 0.649 | 0.559 | 0.680 | — | 0.824 | 0.863 | 0.357 |
+| 65536 | 237.14 | 137.281 [136.931–141.176] | 0.994 | 0.622 | 0.398 | 0.503 | 0.784 | 0.932 | 0.604 | 0.273 |
+| 65537 | 839.93 | 470.200 [467.479–476.050] | 0.939 | 0.351 | — | 0.159 | — | 0.103 | 0.178 | 0.110 |
+| 262144 | 898.41 | 851.568 [848.912–1031.222] | 0.982 | 0.660 | 0.402 | 0.519 | — | 0.757 | 0.546 | 0.297 |
+| 1048576 | 3943.17 | 7306.888 [6470.352–7830.883] | 0.997 | 0.837 | 0.602 | 0.616 | — | 1.152 | 0.739 | 0.490 |
+| 17 × 31 | 7.89 | 2.726 [2.685–2.759] | 0.236 | — | — | 0.668 | — | 0.605 | 0.280 | 0.510 |
+| 256 × 256 | 26.82 | 156.403 [155.238–165.689] | 0.660 | — | — | 0.698 | 0.956 | 0.949 | 0.795 | 0.764 |
+| 512 × 512 | 66.31 | 836.111 [815.276–848.192] | 0.610 | — | — | 0.804 | — | 0.924 | 0.730 | 0.628 |
+| Batch 8 × 480 | 9.19 | 4.274 [4.254–4.284] | 0.884 | 0.597 | 1.017 | 0.680 | 0.829 | 0.857 | 0.852 | 0.704 |
+| Batch 16 × 997 | 27.92 | 99.146 [93.593–100.323] | 0.919 | 0.432 | — | 0.156 | — | 0.531 | 0.438 | 0.303 |
+| Batch 64 × 1024 | 11.24 | 75.269 [73.367–78.601] | 0.878 | 0.602 | 0.954 | 0.685 | — | 0.969 | 0.649 | 0.355 |
+| 16 × 15 × 32 | 15.30 | 25.533 [25.289–25.813] | 0.368 | — | — | 1.546 | — | 1.223 | 1.580 | 0.746 |
+| 32 × 64 × 128 | 65.09 | 1008.199 [819.817–1015.169] | 0.474 | — | — | 1.034 | — | 1.134 | 0.784 | 0.960 |
 
 ### Intel f32, four workers
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | FFTW ESTIMATE | FFTW MEASURE | oneMKL | PocketFFT |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 65536 | 228.13 | 91.407 [90.772–91.867] | 1.002 | 0.424 | 0.552 | 1.841 | — |
-| 262144 | 904.52 | 474.808 [468.201–485.015] | 0.998 | 0.643 | — | 2.638 | — |
-| 1048576 | 6426.15 | 2813.267 [2785.409–3040.722] | 1.023 | 0.707 | — | 3.267 | — |
-| 17 × 31 | 7.87 | 2.482 [2.470–2.492] | 0.268 | 0.158 | — | 0.547 | 0.094 |
-| 256 × 256 | 23.46 | 92.121 [91.393–93.736] | 0.505 | 0.447 | 0.656 | 2.008 | 0.668 |
-| 512 × 512 | 215.34 | 328.699 [295.070–342.992] | 0.470 | 0.609 | — | 2.111 | 0.681 |
-| Batch 8 × 480 | 8.13 | 3.352 [3.347–3.428] | 0.963 | 0.121 | 0.236 | 1.690 | 0.848 |
-| Batch 16 × 997 | 40.98 | 60.022 [57.179–63.241] | 1.131 | 0.197 | — | 2.437 | 0.391 |
-| Batch 64 × 1024 | 12.52 | 48.465 [47.924–48.779] | 0.775 | 0.540 | — | 3.887 | 0.587 |
-| 16 × 15 × 32 | 16.13 | 16.997 [16.714–17.008] | 0.295 | 0.437 | — | 2.067 | 0.284 |
-| 32 × 64 × 128 | 225.29 | 362.395 [349.246–390.095] | 0.351 | 1.011 | — | 3.594 | 0.759 |
+| 65536 | 233.14 | 98.360 [94.743–99.412] | 1.027 | 0.474 | 0.561 | 1.794 | — |
+| 262144 | 913.63 | 489.201 [472.851–503.241] | 0.983 | 0.471 | — | 2.361 | — |
+| 1048576 | 6696.23 | 2995.305 [2904.209–3071.437] | 0.839 | 0.436 | — | 1.360 | — |
+| 17 × 31 | 9.22 | 2.596 [2.483–2.600] | 0.261 | 0.134 | — | 0.520 | 0.063 |
+| 256 × 256 | 25.27 | 93.529 [91.805–99.870] | 0.492 | 0.470 | 0.650 | 2.017 | 0.132 |
+| 512 × 512 | 269.42 | 519.751 [363.242–618.211] | 0.698 | 0.557 | — | 0.104 | 0.458 |
+| Batch 8 × 480 | 7.92 | 3.637 [3.374–3.677] | 0.951 | 0.112 | 0.236 | 1.555 | 0.852 |
+| Batch 16 × 997 | 57.73 | 68.466 [65.350–73.923] | 1.044 | 0.109 | — | 1.026 | 0.408 |
+| Batch 64 × 1024 | 12.42 | 50.567 [49.926–50.986] | 0.761 | 0.392 | — | 3.643 | 0.347 |
+| 16 × 15 × 32 | 16.42 | 17.613 [17.188–18.669] | 0.284 | 0.483 | — | 2.167 | 0.205 |
+| 32 × 64 × 128 | 224.93 | 643.012 [435.062–676.724] | 0.481 | 0.765 | — | 5.834 | 0.879 |
 
 ### Intel f64, four workers
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | FFTW ESTIMATE | FFTW MEASURE | oneMKL | PocketFFT |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 65536 | 240.61 | 134.335 [133.221–137.242] | 0.989 | 0.510 | 0.783 | 1.617 | — |
-| 262144 | 956.88 | 840.192 [830.471–846.658] | 0.965 | 0.528 | — | 2.583 | — |
-| 1048576 | 10086.48 | 5880.307 [5709.071–6718.117] | 0.991 | 0.868 | — | 2.926 | — |
-| 17 × 31 | 10.05 | 2.535 [2.524–2.537] | 0.232 | 0.165 | — | 0.619 | 0.100 |
-| 256 × 256 | 40.56 | 147.221 [147.035–148.359] | 0.664 | 0.651 | 0.889 | 2.317 | 0.636 |
-| 512 × 512 | 544.81 | 680.702 [575.914–710.173] | 0.696 | 0.972 | — | 2.393 | 0.804 |
-| Batch 8 × 480 | 7.87 | 4.132 [4.105–4.280] | 0.902 | 0.153 | 0.206 | 1.680 | 0.705 |
-| Batch 16 × 997 | 43.82 | 67.956 [53.785–72.279] | 0.932 | 0.222 | — | 1.400 | 0.211 |
-| Batch 64 × 1024 | 10.14 | 70.565 [70.105–72.325] | 0.896 | 0.756 | — | 3.250 | 0.343 |
-| 16 × 15 × 32 | 17.11 | 23.683 [23.548–23.780] | 0.366 | 0.332 | — | 1.895 | 0.354 |
-| 32 × 64 × 128 | 409.20 | 590.169 [558.372–670.865] | 0.428 | 0.553 | — | 2.897 | 0.961 |
+| 65536 | 248.90 | 142.865 [139.414–147.318] | 0.969 | 0.439 | 0.593 | 1.424 | — |
+| 262144 | 971.15 | 882.356 [848.881–959.669] | 0.982 | 0.396 | — | 2.695 | — |
+| 1048576 | 9695.81 | 6894.417 [6293.062–7306.331] | 1.043 | 0.850 | — | 2.768 | — |
+| 17 × 31 | 10.48 | 2.711 [2.648–2.739] | 0.230 | 0.192 | — | 0.630 | 0.076 |
+| 256 × 256 | 41.82 | 151.619 [146.409–155.505] | 0.652 | 0.505 | 0.712 | 2.060 | 0.573 |
+| 512 × 512 | 601.02 | 699.335 [628.085–1212.225] | 0.417 | 0.633 | — | 2.383 | 0.413 |
+| Batch 8 × 480 | 8.28 | 4.420 [4.347–4.672] | 0.920 | 0.196 | 0.251 | 1.778 | 0.742 |
+| Batch 16 × 997 | 44.58 | 87.850 [76.018–127.603] | 1.186 | 0.133 | — | 1.684 | 0.273 |
+| Batch 64 × 1024 | 10.23 | 74.484 [72.160–77.124] | 0.903 | 0.585 | — | 2.893 | 0.296 |
+| 16 × 15 × 32 | 18.06 | 25.149 [24.824–25.161] | 0.358 | 0.656 | — | 2.047 | 0.195 |
+| 32 × 64 × 128 | 452.47 | 1152.700 [594.973–1253.527] | 0.446 | 0.798 | — | 5.268 | 1.194 |
 
 ### Apple f32, one worker
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | RealFFT | PFFFT | FFTW ESTIMATE | FFTW MEASURE | PocketFFT | CMSIS-DSP | vDSP |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 32 | 6.00 | 0.029 [0.029–0.030] | 1.005 | 0.793 | 0.658 | 0.696 | — | 0.097 | 1.039 | 0.666 |
-| 96 | 5.25 | 0.091 [0.090–0.092] | 0.907 | 0.476 | 0.943 | 0.457 | — | 0.182 | — | 0.652 |
-| 256 | 3.88 | 0.198 [0.196–0.199] | 0.890 | 0.572 | 0.995 | 0.509 | — | 0.217 | 1.137 | 1.041 |
-| 441 | 12.54 | 0.496 [0.479–0.497] | 0.441 | 0.138 | — | 0.403 | — | 0.194 | — | — |
-| 480 | 6.58 | 0.416 [0.416–0.421] | 0.925 | 0.419 | 1.073 | 0.676 | 0.823 | 0.255 | — | 0.712 |
-| 512 | 7.75 | 0.419 [0.419–0.427] | 0.922 | 0.551 | 1.053 | 0.641 | — | 0.247 | 1.226 | 1.048 |
-| 960 | 9.04 | 0.873 [0.871–0.874] | 0.912 | 0.422 | 1.123 | 0.587 | — | 0.276 | — | 0.675 |
-| 997 | 27.92 | 4.666 [4.617–4.821] | 0.935 | 0.358 | — | 0.156 | 0.179 | 0.178 | — | — |
-| 1024 | 9.42 | 0.861 [0.856–0.893] | 0.901 | 0.535 | 1.092 | 0.682 | 0.841 | 0.263 | 1.174 | 0.820 |
-| 1152 | 8.62 | 1.052 [1.036–1.053] | 0.924 | 0.348 | 1.078 | 0.703 | — | 0.261 | — | — |
-| 1536 | 11.25 | 1.416 [1.382–1.419] | 0.929 | 0.546 | 1.105 | 0.790 | — | 0.270 | — | 0.747 |
-| 1920 | 19.17 | 1.859 [1.852–1.862] | 0.915 | 0.365 | 1.100 | 0.700 | — | 0.281 | — | 0.782 |
-| 2048 | 11.21 | 1.863 [1.846–1.875] | 0.911 | 0.528 | 1.067 | 0.732 | — | 0.274 | 1.189 | 0.866 |
-| 3528 | 25.08 | 4.297 [4.167–4.330] | 0.967 | 0.326 | — | 0.705 | — | 0.218 | — | — |
-| 4093 | 63.25 | 21.122 [20.918–21.400] | 0.893 | 0.319 | — | 0.177 | — | 0.178 | — | — |
-| 4096 | 21.50 | 3.999 [3.958–4.045] | 0.936 | 0.514 | 1.037 | 0.746 | 0.847 | 0.294 | 1.116 | 0.948 |
-| 8192 | 26.33 | 9.410 [9.319–9.424] | 0.888 | 0.555 | 1.004 | 0.715 | — | 0.306 | — | 1.113 |
-| 11025 | 50.58 | 17.116 [16.743–17.214] | 0.413 | 0.205 | — | 0.318 | — | 0.246 | — | — |
-| 44100 | 91.42 | 78.665 [78.203–78.913] | 0.876 | 0.257 | — | 0.694 | — | 0.243 | — | — |
-| 48000 | 150.92 | 75.311 [74.946–75.675] | 0.965 | 0.237 | 0.798 | 0.599 | — | 0.319 | — | — |
-| 65536 | 167.92 | 93.565 [93.404–96.604] | 0.963 | 0.556 | 0.597 | 0.505 | 0.760 | 0.279 | — | 1.310 |
-| 65537 | 510.25 | 303.761 [302.242–316.633] | 0.978 | 0.193 | — | 0.136 | — | 0.115 | — | — |
-| 262144 | 682.54 | 444.334 [442.438–447.500] | 0.961 | 0.608 | 0.667 | 0.380 | — | 0.291 | — | 1.194 |
-| 1048576 | 2634.04 | 2171.166 [2155.750–2192.834] | 0.986 | 0.650 | 0.763 | 0.460 | — | 0.300 | — | 1.200 |
-| 17 × 31 | 9.04 | 2.313 [2.281–2.350] | 0.210 | — | — | 0.550 | — | 0.582 | — | — |
-| 256 × 256 | 12.88 | 102.529 [101.958–102.651] | 0.481 | — | — | 0.575 | 0.861 | 0.657 | — | — |
-| 512 × 512 | 25.50 | 465.323 [464.365–478.448] | 0.555 | — | — | 0.709 | — | 0.656 | — | — |
-| Batch 8 × 480 | 12.04 | 3.364 [3.326–3.552] | 0.915 | 0.425 | 1.035 | 0.738 | 0.869 | 0.574 | — | 0.708 |
-| Batch 16 × 997 | 20.71 | 74.451 [73.267–77.598] | 0.935 | 0.361 | — | 0.156 | — | 0.446 | — | — |
-| Batch 64 × 1024 | 10.33 | 57.870 [57.383–59.477] | 0.912 | 0.532 | 0.991 | 0.702 | — | 0.576 | 1.108 | 0.593 |
-| 16 × 15 × 32 | 15.04 | 18.791 [18.653–18.824] | 0.297 | — | — | 1.900 | — | 0.574 | — | — |
-| 32 × 64 × 128 | 19.58 | 571.646 [565.938–572.812] | 0.430 | — | — | 1.005 | — | 0.697 | — | — |
+| 32 | 5.42 | 0.029 [0.029–0.029] | 1.005 | 0.799 | 0.656 | 0.692 | — | 0.097 | 1.027 | 0.672 |
+| 96 | 10.96 | 0.089 [0.088–0.089] | 0.877 | 0.471 | 0.947 | 0.448 | — | 0.179 | — | 0.638 |
+| 256 | 7.12 | 0.201 [0.198–0.202] | 0.896 | 0.581 | 1.009 | 0.521 | — | 0.222 | 1.156 | 1.042 |
+| 441 | 7.00 | 0.482 [0.481–0.491] | 0.443 | 0.138 | — | 0.404 | — | 0.196 | — | — |
+| 480 | 7.38 | 0.418 [0.417–0.424] | 0.929 | 0.426 | 1.074 | 0.688 | 0.855 | 0.254 | — | 0.711 |
+| 512 | 6.71 | 0.417 [0.417–0.418] | 0.902 | 0.547 | 1.044 | 0.634 | — | 0.248 | 1.221 | 1.022 |
+| 960 | 6.50 | 0.871 [0.864–0.874] | 0.911 | 0.423 | 1.120 | 0.594 | — | 0.276 | — | 0.780 |
+| 997 | 18.67 | 4.697 [4.583–4.721] | 0.917 | 0.363 | — | 0.157 | 0.181 | 0.181 | — | — |
+| 1024 | 8.67 | 0.860 [0.859–0.862] | 0.897 | 0.532 | 1.086 | 0.684 | 0.880 | 0.259 | 1.148 | 0.851 |
+| 1152 | 7.00 | 1.056 [1.054–1.065] | 0.921 | 0.353 | 1.085 | 0.708 | — | 0.262 | — | — |
+| 1536 | 15.67 | 1.385 [1.332–1.398] | 0.919 | 0.538 | 1.057 | 0.785 | — | 0.269 | — | 0.727 |
+| 1920 | 11.54 | 1.858 [1.836–1.862] | 0.914 | 0.366 | 1.102 | 0.705 | — | 0.282 | — | 0.788 |
+| 2048 | 11.08 | 1.862 [1.860–1.864] | 0.909 | 0.525 | 1.064 | 0.738 | — | 0.275 | 1.188 | 0.867 |
+| 3528 | 23.83 | 4.202 [4.192–4.210] | 0.978 | 0.324 | — | 0.700 | — | 0.218 | — | — |
+| 4093 | 67.25 | 21.236 [20.965–22.024] | 0.888 | 0.324 | — | 0.188 | — | 0.182 | — | — |
+| 4096 | 17.92 | 3.941 [3.835–4.006] | 0.906 | 0.495 | 1.027 | 0.730 | 0.834 | 0.285 | 1.101 | 0.932 |
+| 8192 | 27.71 | 10.125 [8.564–10.233] | 0.913 | 0.589 | 1.126 | 0.683 | — | 0.335 | — | 1.212 |
+| 11025 | 51.29 | 16.426 [16.224–16.446] | 0.398 | 0.200 | — | 0.319 | — | 0.244 | — | — |
+| 44100 | 94.50 | 78.187 [77.455–78.960] | 0.872 | 0.258 | — | 0.695 | — | 0.244 | — | — |
+| 48000 | 150.50 | 74.873 [74.657–77.972] | 0.971 | 0.246 | 0.793 | 0.597 | — | 0.321 | — | — |
+| 65536 | 166.21 | 92.865 [91.716–94.221] | 0.960 | 0.552 | 0.613 | 0.499 | 0.749 | 0.279 | — | 1.366 |
+| 65537 | 508.46 | 306.303 [295.519–306.339] | 0.961 | 0.193 | — | 0.140 | — | 0.113 | — | — |
+| 262144 | 662.67 | 441.844 [436.021–445.042] | 0.976 | 0.602 | 0.649 | 0.391 | — | 0.288 | — | 1.277 |
+| 1048576 | 2631.58 | 2200.729 [2184.479–2210.791] | 0.991 | 0.658 | 0.759 | 0.422 | — | 0.299 | — | 1.192 |
+| 17 × 31 | 8.67 | 2.321 [2.319–2.348] | 0.214 | — | — | 0.544 | — | 0.595 | — | — |
+| 256 × 256 | 12.29 | 103.510 [102.654–103.865] | 0.495 | — | — | 0.574 | 0.899 | 0.661 | — | — |
+| 512 × 512 | 20.58 | 468.062 [467.667–473.833] | 0.576 | — | — | 0.714 | — | 0.649 | — | — |
+| Batch 8 × 480 | 9.04 | 3.408 [3.354–3.411] | 0.920 | 0.431 | 1.048 | 0.730 | 0.986 | 0.583 | — | 0.716 |
+| Batch 16 × 997 | 25.25 | 75.923 [73.522–80.137] | 0.940 | 0.365 | — | 0.158 | — | 0.448 | — | — |
+| Batch 64 × 1024 | 7.67 | 57.138 [57.047–57.430] | 0.905 | 0.527 | 0.991 | 0.698 | — | 0.574 | 1.110 | 0.598 |
+| 16 × 15 × 32 | 9.79 | 18.676 [18.490–19.347] | 0.290 | — | — | 1.891 | — | 0.577 | — | — |
+| 32 × 64 × 128 | 21.58 | 572.771 [560.625–576.396] | 0.413 | — | — | 0.919 | — | 0.696 | — | — |
 
 ### Apple f64, one worker
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | RealFFT | PFFFT | FFTW ESTIMATE | FFTW MEASURE | PocketFFT | CMSIS-DSP | vDSP |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 32 | 3.83 | 0.035 [0.034–0.035] | 1.015 | 0.725 | 0.585 | 0.975 | — | 0.111 | 0.405 | 0.507 |
-| 96 | 8.88 | 0.131 [0.131–0.132] | 0.916 | 0.548 | 0.841 | 0.970 | — | 0.255 | — | 0.504 |
-| 256 | 5.96 | 0.344 [0.343–0.348] | 0.967 | 0.673 | 1.047 | 0.959 | — | 0.368 | 0.481 | 0.720 |
-| 441 | 8.46 | 0.842 [0.839–0.843] | 0.437 | 0.202 | — | 0.686 | — | 0.323 | — | — |
-| 480 | 8.33 | 0.693 [0.689–0.698] | 0.898 | 0.535 | 0.987 | 0.830 | 0.949 | 0.401 | — | 0.492 |
-| 512 | 6.71 | 0.686 [0.680–0.688] | 0.901 | 0.625 | 0.975 | 0.884 | — | 0.384 | 0.441 | 0.687 |
-| 960 | 11.50 | 1.555 [1.538–1.556] | 0.941 | 0.552 | 1.073 | 0.930 | — | 0.471 | — | 0.529 |
-| 997 | 24.17 | 7.365 [7.361–7.391] | 0.908 | 0.293 | — | 0.238 | 0.268 | 0.239 | — | — |
-| 1024 | 8.00 | 1.543 [1.533–1.556] | 0.932 | 0.635 | 1.076 | 0.906 | 0.974 | 0.445 | 0.453 | 0.698 |
-| 1152 | 11.25 | 1.762 [1.755–1.774] | 0.900 | 0.421 | 0.995 | 0.824 | — | 0.425 | — | — |
-| 1536 | 17.17 | 2.354 [2.333–2.362] | 0.893 | 0.632 | 1.009 | 0.869 | — | 0.436 | — | 0.443 |
-| 1920 | 12.25 | 3.157 [3.121–3.177] | 0.895 | 0.432 | 1.012 | 0.822 | — | 0.464 | — | 0.478 |
-| 2048 | 9.17 | 3.147 [3.144–3.265] | 0.900 | 0.550 | 0.927 | 0.815 | — | 0.442 | 0.437 | 0.691 |
-| 3528 | 25.21 | 8.523 [8.478–8.600] | 0.991 | 0.515 | — | 0.998 | — | 0.405 | — | — |
-| 4093 | 68.33 | 38.457 [38.446–38.491] | 0.963 | 0.318 | — | 0.302 | — | 0.229 | — | — |
-| 4096 | 14.88 | 7.410 [7.342–7.424] | 0.871 | 0.622 | 1.034 | 0.859 | 0.901 | 0.490 | 0.439 | 0.719 |
-| 8192 | 30.75 | 16.912 [16.898–17.164] | 0.925 | 0.622 | 0.876 | 0.863 | — | 0.427 | — | 0.793 |
-| 11025 | 49.33 | 31.050 [30.946–31.384] | 0.368 | 0.254 | — | 0.597 | — | 0.364 | — | — |
-| 44100 | 105.88 | 150.888 [150.384–152.397] | 0.862 | 0.389 | — | 0.930 | — | 0.354 | — | — |
-| 48000 | 153.42 | 137.294 [135.621–137.315] | 0.979 | 0.320 | 0.816 | 0.776 | — | 0.464 | — | — |
-| 65536 | 166.29 | 177.820 [176.870–178.680] | 0.950 | 0.634 | 0.462 | 0.570 | 0.878 | 0.413 | — | 0.475 |
-| 65537 | 589.25 | 533.114 [530.553–554.011] | 0.974 | 0.243 | — | 0.140 | — | 0.185 | — | — |
-| 262144 | 679.17 | 848.604 [824.656–885.188] | 0.965 | 0.674 | 0.639 | 0.474 | — | 0.442 | — | 0.461 |
-| 1048576 | 2670.62 | 4191.062 [4134.542–4386.396] | 0.968 | 0.661 | 0.707 | 0.454 | — | 0.454 | — | 0.481 |
-| 17 × 31 | 15.88 | 2.864 [2.759–2.940] | 0.219 | — | — | 0.509 | — | 0.463 | — | — |
-| 256 × 256 | 14.75 | 176.966 [174.820–180.560] | 0.653 | — | — | 0.853 | 0.992 | 0.742 | — | — |
-| 512 × 512 | 35.38 | 819.333 [815.219–825.354] | 0.725 | — | — | 0.893 | — | 0.748 | — | — |
-| Batch 8 × 480 | 7.96 | 5.702 [5.551–5.789] | 0.917 | 0.547 | 0.981 | 0.834 | 0.906 | 0.626 | — | 0.503 |
-| Batch 16 × 997 | 24.67 | 118.586 [117.617–122.360] | 0.913 | 0.300 | — | 0.244 | — | 0.350 | — | — |
-| Batch 64 × 1024 | 12.04 | 102.404 [100.664–102.854] | 0.915 | 0.622 | 0.978 | 0.822 | — | 0.659 | 0.452 | 0.701 |
-| 16 × 15 × 32 | 11.83 | 27.879 [27.636–27.972] | 0.423 | — | — | 1.937 | — | 0.549 | — | — |
-| 32 × 64 × 128 | 36.33 | 938.240 [925.781–961.958] | 0.584 | — | — | 1.234 | — | 0.775 | — | — |
+| 32 | 3.71 | 0.035 [0.035–0.035] | 1.014 | 0.715 | 0.583 | 0.962 | — | 0.112 | 0.401 | 0.508 |
+| 96 | 8.29 | 0.132 [0.130–0.133] | 0.926 | 0.546 | 0.875 | 0.972 | — | 0.253 | — | 0.504 |
+| 256 | 9.17 | 0.349 [0.347–0.354] | 0.971 | 0.675 | 1.054 | 0.964 | — | 0.366 | 0.484 | 0.718 |
+| 441 | 10.21 | 0.858 [0.852–0.880] | 0.452 | 0.207 | — | 0.702 | — | 0.335 | — | — |
+| 480 | 8.46 | 0.692 [0.690–0.701] | 0.913 | 0.543 | 0.996 | 0.835 | 0.939 | 0.410 | — | 0.501 |
+| 512 | 7.29 | 0.684 [0.681–0.685] | 0.898 | 0.619 | 0.972 | 0.870 | — | 0.380 | 0.434 | 0.685 |
+| 960 | 8.12 | 1.544 [1.527–1.567] | 0.934 | 0.557 | 1.078 | 0.926 | — | 0.472 | — | 0.527 |
+| 997 | 24.46 | 7.401 [7.308–7.440] | 0.908 | 0.290 | — | 0.242 | 0.275 | 0.240 | — | — |
+| 1024 | 6.12 | 1.543 [1.527–1.556] | 0.930 | 0.639 | 1.075 | 0.892 | 0.941 | 0.451 | 0.455 | 0.703 |
+| 1152 | 14.04 | 1.761 [1.750–1.773] | 0.907 | 0.428 | 0.995 | 0.824 | — | 0.426 | — | — |
+| 1536 | 15.92 | 2.375 [2.364–2.446] | 0.901 | 0.625 | 1.012 | 0.891 | — | 0.441 | — | 0.463 |
+| 1920 | 11.38 | 3.113 [3.111–3.123] | 0.895 | 0.433 | 1.005 | 0.837 | — | 0.469 | — | 0.476 |
+| 2048 | 9.12 | 3.151 [3.130–3.151] | 0.891 | 0.549 | 0.928 | 0.854 | — | 0.440 | 0.429 | 0.686 |
+| 3528 | 21.67 | 8.652 [8.608–8.702] | 1.006 | 0.531 | — | 0.992 | — | 0.413 | — | — |
+| 4093 | 67.42 | 37.901 [37.899–38.173] | 0.947 | 0.312 | — | 0.300 | — | 0.230 | — | — |
+| 4096 | 14.04 | 7.472 [7.347–7.511] | 0.875 | 0.624 | 1.037 | 0.882 | 0.920 | 0.490 | 0.448 | 0.727 |
+| 8192 | 24.58 | 16.626 [16.451–16.674] | 0.932 | 0.616 | 0.880 | 0.865 | — | 0.423 | — | 0.782 |
+| 11025 | 47.17 | 31.484 [31.315–31.941] | 0.376 | 0.258 | — | 0.606 | — | 0.372 | — | — |
+| 44100 | 99.42 | 153.342 [150.433–153.388] | 0.879 | 0.395 | — | 0.947 | — | 0.362 | — | — |
+| 48000 | 149.54 | 136.883 [136.692–137.688] | 0.979 | 0.321 | 0.840 | 0.776 | — | 0.469 | — | — |
+| 65536 | 171.75 | 177.557 [177.060–179.534] | 0.933 | 0.631 | 0.479 | 0.566 | 0.835 | 0.411 | — | 0.474 |
+| 65537 | 583.21 | 536.483 [530.017–537.811] | 0.961 | 0.246 | — | 0.145 | — | 0.183 | — | — |
+| 262144 | 676.33 | 831.042 [829.521–836.969] | 0.955 | 0.663 | 0.623 | 0.488 | — | 0.429 | — | 0.446 |
+| 1048576 | 2658.67 | 4135.375 [4078.583–4425.583] | 0.942 | 0.651 | 0.689 | 0.463 | — | 0.450 | — | 0.502 |
+| 17 × 31 | 9.62 | 2.763 [2.744–2.780] | 0.215 | — | — | 0.545 | — | 0.453 | — | — |
+| 256 × 256 | 14.21 | 176.461 [175.133–180.336] | 0.643 | — | — | 0.875 | 1.004 | 0.751 | — | — |
+| 512 × 512 | 31.58 | 806.583 [801.781–812.073] | 0.713 | — | — | 0.899 | — | 0.743 | — | — |
+| Batch 8 × 480 | 6.62 | 5.687 [5.624–5.847] | 0.917 | 0.555 | 0.978 | 0.845 | 0.915 | 0.625 | — | 0.504 |
+| Batch 16 × 997 | 24.62 | 118.740 [118.204–119.683] | 0.906 | 0.298 | — | 0.242 | — | 0.349 | — | — |
+| Batch 64 × 1024 | 15.58 | 102.141 [101.956–102.148] | 0.916 | 0.620 | 0.969 | 0.847 | — | 0.653 | 0.447 | 0.703 |
+| 16 × 15 × 32 | 13.25 | 28.259 [27.956–28.278] | 0.431 | — | — | 1.968 | — | 0.553 | — | — |
+| 32 × 64 × 128 | 34.92 | 937.927 [936.698–939.448] | 0.588 | — | — | 1.248 | — | 0.766 | — | — |
 
 ### Apple f32, four workers
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | FFTW ESTIMATE | FFTW MEASURE | PocketFFT |
 |---|---:|---:|---:|---:|---:|---:|
-| 65536 | 172.25 | 95.484 [88.919–99.596] | 0.955 | 0.549 | 0.809 | — |
-| 262144 | 710.29 | 325.667 [324.771–415.812] | 0.953 | 0.446 | — | — |
-| 1048576 | 3087.25 | 1632.521 [1567.250–1641.021] | 1.046 | 0.465 | — | — |
-| 17 × 31 | 9.75 | 2.434 [2.393–2.446] | 0.222 | 0.117 | — | 0.086 |
-| 256 × 256 | 28.21 | 90.841 [87.112–103.971] | 0.580 | 0.776 | 0.942 | 0.767 |
-| 512 × 512 | 48.46 | 239.781 [197.521–324.771] | 0.538 | 0.834 | — | 0.704 |
-| Batch 8 × 480 | 10.25 | 3.378 [3.356–3.531] | 0.917 | 0.121 | 0.174 | 0.570 |
-| Batch 16 × 997 | 43.08 | 37.930 [36.791–43.837] | 0.757 | 0.272 | — | 0.215 |
-| Batch 64 × 1024 | 21.62 | 38.857 [33.018–53.516] | 0.803 | 0.580 | — | 0.642 |
-| 16 × 15 × 32 | 18.17 | 18.804 [18.693–19.336] | 0.295 | 0.466 | — | 0.203 |
-| 32 × 64 × 128 | 50.96 | 241.000 [228.927–275.292] | 0.384 | 0.964 | — | 0.735 |
+| 65536 | 169.38 | 90.714 [86.503–92.344] | 1.000 | 0.529 | 0.870 | — |
+| 262144 | 710.96 | 329.729 [315.906–335.344] | 0.942 | 0.454 | — | — |
+| 1048576 | 3152.42 | 1591.042 [1570.646–1612.562] | 1.035 | 0.547 | — | — |
+| 17 × 31 | 10.29 | 2.447 [2.399–2.643] | 0.222 | 0.117 | — | 0.088 |
+| 256 × 256 | 29.92 | 90.810 [82.333–112.716] | 0.688 | 0.722 | 0.864 | 0.790 |
+| 512 × 512 | 48.08 | 235.000 [209.323–251.833] | 0.516 | 0.831 | — | 0.837 |
+| Batch 8 × 480 | 12.92 | 3.419 [3.415–3.441] | 0.928 | 0.118 | 0.166 | 0.579 |
+| Batch 16 × 997 | 43.00 | 44.846 [40.782–60.239] | 1.065 | 0.250 | — | 0.265 |
+| Batch 64 × 1024 | 26.50 | 34.732 [30.964–43.227] | 0.914 | 0.589 | — | 0.580 |
+| 16 × 15 × 32 | 23.17 | 19.302 [19.150–19.305] | 0.297 | 0.448 | — | 0.243 |
+| 32 × 64 × 128 | 51.75 | 256.552 [247.938–260.208] | 0.405 | 0.919 | — | 0.819 |
 
 ### Apple f64, four workers
 
 | Shape | Plan µs | Pair µs [spread] | v0.4.0 | FFTW ESTIMATE | FFTW MEASURE | PocketFFT |
 |---|---:|---:|---:|---:|---:|---:|
-| 65536 | 178.17 | 146.911 [144.471–157.143] | 0.986 | 0.784 | 1.047 | — |
-| 262144 | 710.50 | 607.042 [591.188–619.667] | 1.045 | 0.794 | — | — |
-| 1048576 | 3405.54 | 2935.188 [2925.771–2969.271] | 0.863 | 0.749 | — | — |
-| 17 × 31 | 9.00 | 2.964 [2.809–2.997] | 0.215 | 0.130 | — | 0.060 |
-| 256 × 256 | 41.25 | 116.477 [104.901–117.156] | 0.587 | 0.886 | 0.904 | 0.765 |
-| 512 × 512 | 104.46 | 327.031 [309.771–531.333] | 0.555 | 0.918 | — | 0.770 |
-| Batch 8 × 480 | 9.83 | 5.626 [5.545–5.786] | 0.881 | 0.192 | 0.268 | 0.618 |
-| Batch 16 × 997 | 50.21 | 64.250 [59.362–68.766] | 0.725 | 0.358 | — | 0.274 |
-| Batch 64 × 1024 | 31.50 | 50.865 [49.464–68.565] | 0.807 | 0.735 | — | 0.658 |
-| 16 × 15 × 32 | 14.46 | 28.018 [27.784–28.850] | 0.418 | 0.658 | — | 0.316 |
-| 32 × 64 × 128 | 93.12 | 438.615 [349.802–484.229] | 0.603 | 1.187 | — | 0.986 |
+| 65536 | 174.75 | 154.570 [144.682–160.878] | 1.001 | 0.744 | 0.962 | — |
+| 262144 | 669.71 | 578.188 [560.375–580.531] | 1.040 | 0.791 | — | — |
+| 1048576 | 3053.96 | 2958.209 [2798.938–3031.375] | 0.892 | 0.696 | — | — |
+| 17 × 31 | 13.17 | 2.898 [2.877–3.001] | 0.225 | 0.133 | — | 0.070 |
+| 256 × 256 | 44.88 | 102.138 [100.404–119.578] | 0.539 | 0.900 | 0.877 | 0.771 |
+| 512 × 512 | 110.38 | 330.125 [320.541–373.646] | 0.598 | 0.882 | — | 0.834 |
+| Batch 8 × 480 | 10.96 | 5.665 [5.608–6.000] | 0.918 | 0.191 | 0.266 | 0.632 |
+| Batch 16 × 997 | 46.38 | 59.810 [51.660–65.813] | 1.007 | 0.323 | — | 0.298 |
+| Batch 64 × 1024 | 28.96 | 49.828 [46.878–61.112] | 0.792 | 0.739 | — | 0.651 |
+| 16 × 15 × 32 | 25.42 | 30.171 [28.125–31.005] | 0.457 | 0.647 | — | 0.346 |
+| 32 × 64 × 128 | 90.33 | 366.604 [352.490–634.615] | 0.514 | 1.230 | — | 0.816 |

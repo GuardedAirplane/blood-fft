@@ -518,7 +518,7 @@ priv fn general_axis(n: u64, method: Kernel, cpu: fft.Cpu) -> Axis {
     else if m > n && method is .HalfChirp { m = packet_width(n + n / 2) }
     else if m > n && method is .Chirp { m = packet_width(2 * n - 1) }
     let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
-        .Wide(make_wide(2 * m, false))
+        .Wide(make_wide(m, false))
     } else if short {
         .Short(short_table(n))
     } else if first != 0 {
@@ -826,18 +826,21 @@ priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, 
     unpack_even(line, p.phases, p.lanes, mut z)
 }
 
+/// Form the conjugated spectrum directly. Its forward transform is
+/// real, so only the real part needs scaling on the way out.
 priv fn pack_odd_inverse(z: [Complex], mut line: [Complex], m: u64)
     requires m > 0 && m <= line.len() && z.len() == m / 2 + 1 {
-    line[0] = z[0]
+    line[0] = z[0].conj()
     for k in 1..z.len() {
-        line[k] = z[k]
-        line[m - k] = z[k].conj()
+        line[k] = z[k].conj()
+        line[m - k] = z[k]
     }
 }
 
 priv fn unpack_odd_inverse(line: [Complex], mut x: [f32])
-    requires x.len() <= line.len() {
-    for k in 0..x.len() { x[k] = line[k].re }
+    requires x.len() > 0 && x.len() <= line.len() {
+    let scale = 1.0 / x.len().to_f32()
+    for k in 0..x.len() { x[k] = line[k].re * scale }
 }
 
 /// Undo `unpack_even`. The result is conjugated and scaled, so that a forward
@@ -878,7 +881,7 @@ priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, 
             return half_inverse(p.axis, z, mut line, mut scratch, mut x)
         }
         pack_odd_inverse(z, mut line, p.axis.n)
-        run_axis(p.axis, mut line, mut scratch, true)
+        run_axis(p.axis, mut line, mut scratch, false)
         unpack_odd_inverse(line, mut x)
         return
     }

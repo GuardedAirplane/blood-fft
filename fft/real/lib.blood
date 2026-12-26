@@ -294,7 +294,8 @@ priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Comple
 /// Opening butterflies draw one group from each eighth of the line.
 @inline(always)
 priv fn load_eight(samples: [f64], bins: [Complex], j: u64, e: u64, inverse: bool, padded: bool)
-    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
+    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad)
+    requires j < e && e <= 1073741824 {
     let (w, x, y, z) = if padded {
         (quad_zero(), quad_zero(), quad_zero(), quad_zero())
     } else {
@@ -1150,7 +1151,8 @@ priv fn first_lane(j: u64, first: u64) -> u64 {
 }
 
 /// Columns repeat one rotation across the packet. Folded real rows
-/// store just the independent residues in one packet per opening.
+/// store only independent residues. Long openings overlap their last
+/// four lanes, just like packed complex butterflies.
 @derive(Copy)
 priv enum PacketLayout { Packed, Columns, Folded }
 
@@ -1158,7 +1160,7 @@ priv fn packet_count(layout: PacketLayout, span: u64, first: u64) -> u64 require
     match layout {
         .Packed => span / first * ((first + 3) / 4)
         .Columns => span
-        .Folded => span / first
+        .Folded => span / first * ((first / 2 + 4) / 4)
     }
 }
 
@@ -1166,7 +1168,12 @@ priv fn PacketLayout.offset(layout: PacketLayout, j: u64, first: u64) -> u64 {
     match layout {
         .Packed => first_lane(j, first)
         .Columns => j
-        .Folded => j * first
+        .Folded => {
+            let width = first / 2 + 1
+            let count = (width + 3) / 4
+            if count == 1 { j * first }
+            else { j / count * first + std.num.min(j % count * 4, width - 4) }
+        }
     }
 }
 

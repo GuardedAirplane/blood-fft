@@ -44,7 +44,7 @@ def single_plan(source: str) -> str:
         "output.len() / row.n * row.bins() == bins.len() {": """output.len() / row.n * row.bins() == bins.len() {
     if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
-        "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && use_wide(n / 2, pick.cpu) {
+        "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
     }
     if pick.kernel is .Binary {""",
@@ -76,7 +76,7 @@ def single_mixed(source: str) -> str:
         "make_axis(count, kernel)": "make_axis(count, kernel, cpu)",
         "method: Kernel = .General": "method: Kernel = .General, cpu: fft.Cpu = .Portable",
         "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
-        .Wide(make_wide(2 * m, false))
+        .Wide(make_wide(m, false))
     } else if short {""",
         "        let q = line.len() / 4": """        if a.fft is .Wide(p) {
             return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint, inputs, outputs)

@@ -119,7 +119,7 @@ priv fn odd_opening(n: u64, half_spectrum: bool) -> u64 requires n > 0 {
     if prime_generator(p) != 0 { p } else { 0u64 }
 }
 
-priv fn convolution_size(n: u64) -> u64 {
+priv fn convolution_size(n: u64) -> u64 requires n > 0 {
     if smooth_residual(n) == 1 { return n }
     let m = 1u64
     while m < 2 * n - 1 { m *= 2 }
@@ -498,6 +498,16 @@ priv fn packet_transform(p: SmoothPlan, line: [Complex], mut work: [Quad], inver
 }
 
 priv fn make_axis(n: u64, method: Kernel = .General, cpu: fft.Cpu = .Portable) -> Axis {
+    // All lengths below the first unsupported prime use scalar radices.
+    // A static small axis can discard the general planning machinery.
+    if n < 11 {
+        return Axis { n, m: n, fused: !(method is .General), fft: .Smooth(Mixed.new(n)),
+                      chirp: Vec.new(), kernel: Vec.new(), order: Vec.new() }
+    }
+    general_axis(n, method, cpu)
+}
+
+priv fn general_axis(n: u64, method: Kernel, cpu: fft.Cpu) -> Axis {
     let generator = packet_generator(n)
     let rader = generator != 0
     let m = if rader { n - 1 } else { convolution_size(n) }
@@ -777,11 +787,6 @@ priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, 
         unpack_odd(line, mut z)
         return
     }
-    if p.axis.fft is .Sevens(fft) {
-        seven_forward(fft, x, mut line, mut scratch.packets)
-        unpack_even(line, p.phases, p.lanes, mut z)
-        return
-    }
     if !p.axis.chirp.is_empty() {
         bluestein(p.axis, mut line, mut scratch, x)
         return unpack_even(line, p.phases, p.lanes, mut z)
@@ -847,20 +852,6 @@ priv fn unpack_even_inverse(line: [Complex], mut x: [f32])
 priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f32]) {
     if p.phases.is_empty() {
         if p.axis.fft is .Short(w) { return short_inverse(w, z, mut x) }
-        // Reflect the input spectrum in reverse order for the inverse.
-        // The output is real, so only the final scale remains.
-        if p.axis.fft is .Sevens(fft) {
-            let n = p.axis.n
-            line[0] = z[0]
-            for k in 1..z.len() {
-                line[k] = z[k].conj()
-                line[n - k] = z[k]
-            }
-            seven_transform(fft, mut line, mut scratch.packets)
-            let by = 1.0 / n.to_f32()
-            for k in 0..x.len() { x[k] = line[k].re * by }
-            return
-        }
         if p.axis.fused && !p.axis.chirp.is_empty() {
             return half_inverse(p.axis, z, mut line, mut scratch, mut x)
         }
@@ -870,10 +861,6 @@ priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, 
         return
     }
     pack_even_inverse(z, p.phases, p.lanes, mut line)
-    if p.axis.fft is .Sevens(fft) {
-        seven_inverse(fft, line, mut scratch.packets, mut x)
-        return
-    }
     if p.axis.m == p.axis.n {
         if p.axis.fft is .Smooth(fft) {
             fft.run(line, mut scratch.scalar[..line.len()])

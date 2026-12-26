@@ -13,6 +13,7 @@ priv enum Engine {
     Binary(Packed)
     Smooth(SmoothPlan)
     Prime(RealRader)
+    Folded(Opening)
     General(RealAxis)
 }
 
@@ -51,6 +52,17 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
         work.real = Vec.filled(width, 0.0f64)
         return Plan { n, engine: .Prime(make_real_rader(n, pick.generator)), work: move work }
     }
+    // A folded packet needs a smooth transform and four independent
+    // butterflies. Prefer the largest opening that fits in four lanes.
+    if n >= 12 && smooth_residual(n) == 1 {
+        let r = if n >= 28 && n % 7 == 0 { 7u64 }
+                else if n >= 24 && n % 6 == 0 { 6u64 }
+                else if n >= 20 && n % 5 == 0 { 5u64 }
+                else if n % 3 == 0 { 3u64 } else { 0u64 }
+        if r != 0 {
+            return Plan { n, engine: .Folded(make_opening(n, r, .Folded)), work: Workspace.new(n / r, 0) }
+        }
+    }
     let general = make_real_axis(n, pick.kernel)
     let width = axis_width(general.axis)
     let work = Workspace { real: Vec.new(), quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
@@ -86,6 +98,7 @@ priv fn engine_forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Com
             separate(w.quads, p.turns, mut bins)
         }
         .Prime(p) => prime_forward(p, mut w.real, mut w.quads, input, mut bins)
+        .Folded(p) => folded_forward(p, mut w.quads, input, mut bins)
         .General(p) => general_forward(p, mut w.line, mut w.scratch, input, mut bins)
     }
 }
@@ -98,6 +111,7 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
         }
         .Smooth(p) => smooth_inverse(p, mut w.quads, bins, mut output)
         .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
+        .Folded(p) => folded_inverse(p, mut w.quads, bins, mut output)
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
     }
 }

@@ -29,7 +29,8 @@ priv fn odd_first(rest: u64) -> u64 {
 
 /// Compute the inverse digit permutation once. Entries are offsets in
 /// packets, including the partially filled packet of each odd factor.
-priv fn make_opening(n: u64, first: u64) -> Opening {
+priv fn make_opening(n: u64, first: u64, layout: PacketLayout = .Packed) -> Opening
+    requires first > 0 && n % first == 0 && !(layout is .Columns) {
     let groups = n / first
     let order = Vec.filled(groups, 0u64)
     let stages: Vec<PacketStage> = Vec.new()
@@ -42,11 +43,12 @@ priv fn make_opening(n: u64, first: u64) -> Opening {
         for d in 1..r {
             for j in 0..entries { order[d * entries + j] = order[j] + d * stride }
         }
-        stages.push(packet_stage(r, span, first))
+        stages.push(packet_stage(r, span, first, layout))
         span *= r
     }
     let places = Vec.filled(groups, 0u64)
-    for j in 0..groups { places[order[j]] = (first + 3) / 4 * j }
+    let packets = packet_count(layout, first, first)
+    for j in 0..groups { places[order[j]] = packets * j }
     Opening { first, order: move places, stages: move stages }
 }
 
@@ -58,7 +60,7 @@ priv fn make_composite(n: u64, first: u64) -> Composite {
     Composite { opening: move opening, base: move base }
 }
 
-priv fn make_cycle(first: u64, groups: u64) -> ColumnCycle {
+priv fn make_cycle(first: u64, groups: u64) -> ColumnCycle requires first > 31 {
     let cycle: Vec<PacketStage> = Vec.new()
     let response: Vec<Quad> = Vec.new()
     let m = first - 1
@@ -70,7 +72,7 @@ priv fn make_cycle(first: u64, groups: u64) -> ColumnCycle {
     while span < m {
         let r = radix(m / span)
         assert r > 1
-        cycle.push(packet_stage(r, span, 4, true))
+        cycle.push(packet_stage(r, span, 4, .Columns))
         span *= r
     }
     let g = prime_generator(first)
@@ -172,13 +174,15 @@ priv fn bare_pass(r: u64, roots: [Complex], mut work: [Quad])
     let diffs = [quad_zero(); 15]
     for group in 0..work.len() / r {
         let start = group * r
-        let a = work[start]
+        let block = work[start..start + r]
+        let a = block[0]
         let dc = a
         for j in 0..h {
-            let u = work[start + j + 1].plus(work[start + r - j - 1])
-            sums[j] = u
-            diffs[j] = work[start + j + 1].minus(work[start + r - j - 1])
-            dc = dc.plus(u)
+            let b = block[j + 1]
+            let c = block[r - 1 - j]
+            sums[j] = b.plus(c)
+            diffs[j] = b.minus(c)
+            dc = dc.plus(sums[j])
         }
         paired_sums(a, dc, sums[..h], diffs[..h], roots, mut work[start..start + r])
     }

@@ -65,6 +65,8 @@ def single_mixed(source: str) -> str:
         "    match fft {": """    match fft {
         .Wide(p) => wide_complex(p, mut work.octs[..line.len() / 8], mut line)""",
         "make_real_axis(n: u64, kernel: Kernel)": "make_real_axis(n: u64, kernel: Kernel, cpu: fft.Cpu)",
+        "general_axis(n, method)": "general_axis(n, method, cpu)",
+        "general_axis(n: u64, method: Kernel)": "general_axis(n: u64, method: Kernel, cpu: fft.Cpu)",
         "make_axis(count, kernel)": "make_axis(count, kernel, cpu)",
         "method: Kernel = .General": "method: Kernel = .General, cpu: fft.Cpu = .Portable",
         "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
@@ -90,7 +92,7 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
     sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name

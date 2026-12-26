@@ -1137,31 +1137,50 @@ priv fn first_lane(j: u64, first: u64) -> u64 {
     j / packets * first + if first > 7 { std.num.min(k, first - 4) } else { k }
 }
 
-/// Adjacent columns share a rotation. Within a line the lanes instead
-/// advance through successive powers, with the same overlap as the opening.
-priv fn packet_stage(r: u64, span: u64, first: u64, columns: bool = false) -> PacketStage {
+/// Columns repeat one rotation across the packet. Folded real rows
+/// store just the independent residues in one packet per opening.
+@derive(Copy)
+priv enum PacketLayout { Packed, Columns, Folded }
+
+priv fn packet_count(layout: PacketLayout, span: u64, first: u64) -> u64 requires first > 0 {
+    match layout {
+        .Packed => span / first * ((first + 3) / 4)
+        .Columns => span
+        .Folded => span / first
+    }
+}
+
+priv fn PacketLayout.offset(layout: PacketLayout, j: u64, first: u64) -> u64 {
+    match layout {
+        .Packed => first_lane(j, first)
+        .Columns => j
+        .Folded => j * first
+    }
+}
+
+priv fn packet_stage(r: u64, span: u64, first: u64, layout: PacketLayout = .Packed) -> PacketStage {
     if r > 7 { return .Paired(paired_stage(r, span, first)) }
-    let step = if columns { 0u64 } else { 1u64 }
-    let n = if columns { span } else { span / first * ((first + 3) / 4) }
+    let step = if layout is .Columns { 0u64 } else { 1u64 }
+    let n = packet_count(layout, span, first)
     if r == 2 {
         let w: Vec<Quad> = Vec.with_capacity(n)
-        for j in 0..n { w.push(Quad.powers(if columns { j } else { first_lane(j, first) }, step, 2 * span)) }
+        for j in 0..n { w.push(Quad.powers(layout.offset(j, first), step, 2 * span)) }
         return .Two(move w)
     }
     if r == 3 {
         let w: Vec<ThreeFactors> = Vec.with_capacity(n)
         for j in 0..n {
-            let k = if columns { j } else { first_lane(j, first) }
+            let k = layout.offset(j, first)
             let b = Quad.powers(k, step, 3 * span)
             w.push(ThreeFactors { b, c: Quad.powers(2 * k, 2 * step, 3 * span) })
         }
         return .Three(move w)
     }
-    if r == 4 { return .Four(four_factors(span, first, columns)) }
+    if r == 4 { return .Four(four_factors(span, first, layout)) }
     if r == 5 {
         let w: Vec<FiveFactors> = Vec.with_capacity(n)
         for j in 0..n {
-            let k = if columns { j } else { first_lane(j, first) }
+            let k = layout.offset(j, first)
             let b = Quad.powers(k, step, 5 * span)
             let c = Quad.powers(2 * k, 2 * step, 5 * span)
             let d = Quad.powers(3 * k, 3 * step, 5 * span)
@@ -1173,7 +1192,7 @@ priv fn packet_stage(r: u64, span: u64, first: u64, columns: bool = false) -> Pa
     assert r == 7
     let w: Vec<SevenFactors> = Vec.with_capacity(n)
     for j in 0..n {
-        let k = if columns { j } else { first_lane(j, first) }
+        let k = layout.offset(j, first)
         let b = Quad.powers(k, step, 7 * span)
         let c = Quad.powers(2 * k, 2 * step, 7 * span)
         let d = Quad.powers(3 * k, 3 * step, 7 * span)
@@ -1185,12 +1204,12 @@ priv fn packet_stage(r: u64, span: u64, first: u64, columns: bool = false) -> Pa
     .Seven(move w)
 }
 
-priv fn four_factors(span: u64, first: u64, columns: bool = false) -> Vec<Factors> {
-    let step = if columns { 0u64 } else { 1u64 }
-    let n = if columns { span } else { span / first * ((first + 3) / 4) }
+priv fn four_factors(span: u64, first: u64, layout: PacketLayout = .Packed) -> Vec<Factors> {
+    let step = if layout is .Columns { 0u64 } else { 1u64 }
+    let n = packet_count(layout, span, first)
     let w: Vec<Factors> = Vec.with_capacity(n)
     for j in 0..n {
-        let b = Quad.powers(if columns { j } else { first_lane(j, first) }, step, 4 * span)
+        let b = Quad.powers(layout.offset(j, first), step, 4 * span)
         let c = b.times(b)
         w.push(Factors { b, c, d: b.times(c) })
     }
@@ -1421,18 +1440,16 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
     }
 }
 
-/// Select the real or complex source once, outside the packet loop.
-@inline(always)
-priv fn open_seven(p: Opening, samples: [f32], x: [Complex], mut work: [Quad])
+priv fn seven_transform(p: Opening, mut x: [Complex], mut work: [Quad])
     requires p.order.len() >= 4 && work.len() == 2 * p.order.len() {
     let n = p.order.len()
     for j in 0..(n + 3) / 4 {
         // A partial final batch repeats the last few independent butterflies.
         let k = std.num.min(4 * j, n - 4)
         let (a, b, c, d, e, f, g) = seven(
-            read_group(samples, x, k), read_group(samples, x, k + n), read_group(samples, x, k + 2 * n),
-            read_group(samples, x, k + 3 * n), read_group(samples, x, k + 4 * n),
-            read_group(samples, x, k + 5 * n), read_group(samples, x, k + 6 * n))
+            Quad.gather(x, k), Quad.gather(x, k + n), Quad.gather(x, k + 2 * n),
+            Quad.gather(x, k + 3 * n), Quad.gather(x, k + 4 * n),
+            Quad.gather(x, k + 5 * n), Quad.gather(x, k + 6 * n))
         let (a0, a1, a2, a3) = rows(a, b, c, d)
         let (b0, b1, b2, b3) = rows(e, f, g, quad_zero())
         let at0 = p.order[k]
@@ -1449,6 +1466,7 @@ priv fn open_seven(p: Opening, samples: [f32], x: [Complex], mut work: [Quad])
         work[at3 + 1] = b3
     }
     packet_passes(p.stages, mut work)
+    seven_result(work, mut x)
 }
 
 @inline(always)
@@ -1467,27 +1485,6 @@ priv fn seven_result(work: [Quad], mut x: [Complex])
         let b = seven_points(a, work[2 * j + 1])
         a.scatter(mut x, 7 * j)
         b.scatter(mut x, 7 * j + 3)
-    }
-}
-
-priv fn seven_transform(p: Opening, mut x: [Complex], mut work: [Quad]) {
-    open_seven(p, [], x, mut work)
-    seven_result(work, mut x)
-}
-
-priv fn seven_forward(p: Opening, samples: [f32], mut x: [Complex], mut work: [Quad]) {
-    open_seven(p, samples, [], mut work)
-    seven_result(work, mut x)
-}
-
-priv fn seven_inverse(p: Opening, x: [Complex], mut work: [Quad], mut output: [f32])
-    requires work.len() % 2 == 0 && output.len() == 14 * (work.len() / 2) {
-    open_seven(p, [], x, mut work)
-    for j in 0..work.len() / 2 {
-        let a = work[2 * j]
-        let b = seven_points(a, work[2 * j + 1])
-        Quad { re: -a.im, im: a.re }.store_exchanged(mut output, 14 * j)
-        Quad { re: -b.im, im: b.re }.store_exchanged(mut output, 14 * j + 6)
     }
 }
 

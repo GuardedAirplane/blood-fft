@@ -118,7 +118,7 @@ priv fn columns(axis: Axis, stride: u64, mut needs: Requirements) -> Columns {
             for d in 1..r {
                 for j in 0..span { order[d * span + j] = order[j] + d * skip }
             }
-            stages.push(packet_stage(r, span, 4, true))
+            stages.push(packet_stage(r, span, 4, .Columns))
             span *= r
         }
     }

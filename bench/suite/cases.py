@@ -37,8 +37,23 @@ def wide_rows():
             yield n
 
 
+def folded_rows():
+    """Smooth real rows with a half-spectrum opening under the default planner."""
+    for n in range(12, 131072):
+        if n >= 32 and n % 8 == 0:
+            continue  # Complete packets have priority.
+        if not any(n % r == 0 and n // r >= 4 for r in (7, 6, 5, 3)):
+            continue
+        rest = n
+        for p in (2, 3, 5, 7):
+            while rest % p == 0:
+                rest //= p
+        if rest == 1:
+            yield n
+
+
 # Exclude the numerical references and family sweep without changing Broad.
-REFERENCE_ONLY = {2205, 3584, 12288, 16381, 32768, *wide_rows()}
+REFERENCE_ONLY = {2205, 3584, 12288, 16381, 32768, *wide_rows(), *folded_rows()}
 
 
 def reserve(path, prior):

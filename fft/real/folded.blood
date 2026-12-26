@@ -1,0 +1,160 @@
+/// Real transforms whose opening half-spectrum fits a single packet.
+/// Each butterfly leaves only the residues 0 through r/2.
+/// All subsequent spans are multiples of r, so those lanes remain
+/// independent until the two halves are joined in frequency order.
+namespace fft.real
+
+@inline(always)
+priv fn real_group(x: [f64], i: u64) -> Quad requires i < x.len() && i + 3 < x.len() {
+    Quad { re: std.simd.f64x4.load_slice(x, i), im: std.simd.f64x4.splat(0.0) }
+}
+
+@inline(always)
+priv fn real_open(x: [f64], k: u64, n: u64, r: u64) -> (Quad, Quad, Quad, Quad)
+    requires r >= 3 && r <= 7 && r != 4
+    requires n <= 1073741824 && k < n && k + 4 <= n && x.len() == n * r {
+    let a = real_group(x, k)
+    let b = real_group(x, k + n)
+    let c = real_group(x, k + 2 * n)
+    if r == 3 {
+        let (dc, u, _) = three(a, b, c)
+        return rows(dc, u, quad_zero(), quad_zero())
+    }
+    let d = real_group(x, k + 3 * n)
+    let e = real_group(x, k + 4 * n)
+    if r == 5 {
+        let (dc, u, v, _, _) = five(a, b, c, d, e)
+        return rows(dc, u, v, quad_zero())
+    }
+    // For radix six, sums across the diameter give the even bins.
+    // Alternating the signs of the differences shifts the odd bins
+    // by three, so the same three-point butterfly yields bins 3,5,1.
+    if r == 6 {
+        let f = real_group(x, k + 5 * n)
+        let (dc, v, _) = three(a.plus(d), b.plus(e), c.plus(f))
+        let (mid, _, u) = three(a.minus(d), e.minus(b), c.minus(f))
+        return rows(dc, u, v, mid)
+    }
+    let (dc, u, v, w, _, _, _) = seven(a, b, c, d, e, real_group(x, k + 5 * n), real_group(x, k + 6 * n))
+    rows(dc, u, v, w)
+}
+
+@inline(always)
+priv fn conjugated(q: Quad) -> Quad { Quad { re: q.re, im: -q.im } }
+
+@inline(always)
+priv fn store_real(v: simd<f64, 4>, mut x: [f64], i: u64) requires i < x.len() && i + 3 < x.len() {
+    std.simd.f64x4.store_slice(v, mut x, i)
+}
+
+@inline(always)
+priv fn real_close(mut x: [f64], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Quad, d: Quad)
+    requires r >= 3 && r <= 7 && r != 4
+    requires n <= 1073741824 && k < n && k + 4 <= n && x.len() == n * r {
+    if r == 3 {
+        let (u, v, w) = three(a, b, conjugated(b))
+        store_real(u.re, mut x, k)
+        store_real(v.re, mut x, k + n)
+        store_real(w.re, mut x, k + 2 * n)
+        return
+    }
+    if r == 5 {
+        let (u, v, w, y, z) = five(a, b, c, conjugated(c), conjugated(b))
+        store_real(u.re, mut x, k)
+        store_real(v.re, mut x, k + n)
+        store_real(w.re, mut x, k + 2 * n)
+        store_real(y.re, mut x, k + 3 * n)
+        store_real(z.re, mut x, k + 4 * n)
+        return
+    }
+    if r == 6 {
+        let (u, v, w) = three(a, c, conjugated(c))
+        let (y, z, t) = three(d, conjugated(b), b)
+        store_real(u.re + y.re, mut x, k)
+        store_real(v.re - z.re, mut x, k + n)
+        store_real(w.re + t.re, mut x, k + 2 * n)
+        store_real(u.re - y.re, mut x, k + 3 * n)
+        store_real(v.re + z.re, mut x, k + 4 * n)
+        store_real(w.re - t.re, mut x, k + 5 * n)
+        return
+    }
+    let (u, v, w, y, z, f, g) = seven(a, b, c, d, conjugated(d), conjugated(c), conjugated(b))
+    store_real(u.re, mut x, k)
+    store_real(v.re, mut x, k + n)
+    store_real(w.re, mut x, k + 2 * n)
+    store_real(y.re, mut x, k + 3 * n)
+    store_real(z.re, mut x, k + 4 * n)
+    store_real(f.re, mut x, k + 5 * n)
+    store_real(g.re, mut x, k + 6 * n)
+}
+
+/// For 0 < i < r/2, frequency r*(j+1)-i is the conjugate of
+/// r*(n-1-j)+i. Each packet pair therefore fills one run of r bins.
+priv fn folded_forward(p: Opening, mut work: [Quad], x: [f64], mut z: [Complex])
+    requires p.first >= 3 && p.first <= 7 && p.first != 4
+    requires p.order.len() == work.len() && work.len() <= 1073741824
+    requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
+    let n = work.len()
+    let r = p.first
+    for j in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * j, n - 4)
+        let (a, b, c, d) = real_open(x, k, n, r)
+        work[p.order[k]] = a
+        work[p.order[k + 1]] = b
+        work[p.order[k + 2]] = c
+        work[p.order[k + 3]] = d
+    }
+    packet_passes(p.stages, mut work)
+    for j in 0..n / 2 {
+        let q = work[j]
+        let t = work[n - 1 - j]
+        let at = r * j
+        if r >= 6 {
+            // The shared endpoint is overwritten by the next group.
+            conjugated(t.reversed()).scatter(mut z, at + r - 3)
+            q.scatter(mut z, at)
+        } else {
+            for i in 0..=r / 2 { z[at + i] = Complex { re: q.re.lane(i), im: q.im.lane(i) } }
+            for i in 1..=r / 2 { z[at + r - i] = Complex { re: t.re.lane(i), im: -t.im.lane(i) } }
+        }
+    }
+    // An even group count leaves just Nyquist. An odd count leaves
+    // one half-butterfly, even when the row itself is even.
+    let last = work[n / 2]
+    let start = r * (n / 2)
+    let remaining = z.len() - start
+    assert remaining <= 4
+    for i in 0..remaining { z[start + i] = Complex { re: last.re.lane(i), im: last.im.lane(i) } }
+    z[0].im = 0.0
+    if x.len() % 2 == 0 { z[z.len() - 1].im = 0.0 }
+}
+
+priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f64])
+    requires p.first >= 3 && p.first <= 7 && p.first != 4
+    requires p.order.len() == work.len() && work.len() <= 1073741824
+    requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
+    let n = work.len()
+    let r = p.first
+    let by = std.simd.f64x4.splat(1.0 / x.len().to_f64())
+    // Load both halves of each run. Extra lanes at radices three and
+    // five stay independent and are discarded by the closing butterfly.
+    for j in 0..n / 2 {
+        let at = j * r
+        work[j] = conjugated(Quad.gather(z, at)).scaled(by)
+        work[n - 1 - j] = Quad.gather(z, at + r - 3).reversed().scaled(by)
+    }
+    if n % 2 == 1 {
+        let at = r * (n / 2)
+        let a = z[at]
+        let b = z[at + 1]
+        let c = if r >= 5 { z[at + 2] } else { zero() }
+        let d = if r >= 6 { z[at + 3] } else { zero() }
+        work[n / 2] = Quad { re: pick(a.re, b.re, c.re, d.re), im: -pick(a.im, b.im, c.im, d.im) }.scaled(by)
+    }
+    reverse_packets(p.stages, mut work)
+    for j in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * j, n - 4)
+        let (a, b, c, d) = rows(work[p.order[k]], work[p.order[k + 1]], work[p.order[k + 2]], work[p.order[k + 3]])
+        real_close(mut x, k, n, r, a, b, c, d)
+    }
+}

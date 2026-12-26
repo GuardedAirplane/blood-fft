@@ -264,29 +264,33 @@ Each validation sample contained 128 lengths and was retired immediately. We cho
 | Additional paired stages, isolated | 0.601 / 0.661 | 0.628 / 0.666 |
 | Extended Rader periods | 0.588 / 0.627 | 0.624 / 0.665 |
 | Folded real rows | 0.608 / 0.677 | 0.668 / 0.714 |
+| Direct row writes | 0.625 / 0.669 | 0.677 / 0.737 |
+| Fused column stores | 0.652 / 0.706 | 0.682 / 0.746 |
 
 A fixed-point benchmark overlapped the end of the first grid diagnostic for the additional paired stages. We repeated the entire validation in isolation with the same binaries and a fresh sample.
 
-For the current build we froze the policy, binaries and regression criteria before choosing 128 fresh lengths across [four bands](bench/suite/README.md). We excluded all twenty-one previous draws, Broad, reference lengths, 83 direct wide-vector cases and 340 folded real cases. Both hosts used the same lengths with five shuffled processes. One worker ran the rows. Up to four workers ran a diagnostic on 16 grids. We checked forward, independent inverse, round trip, input preservation and finite results. The preselected serial limit was 1.05× v0.4.0 Instant time for each host and precision. Grids had an accuracy requirement only.
+For the current build we froze the policy, binaries and regression criteria before choosing 128 fresh lengths across [four bands](bench/suite/README.md). We excluded all twenty-three previous draws, Broad, reference lengths, the grid and scheduling experiments, 83 direct wide-vector cases and 340 folded real cases. Both hosts used the same lengths with five shuffled processes. One worker ran the rows. Up to four workers ran a diagnostic on 16 grids. We checked forward, independent inverse, round trip, input preservation and finite results. The preselected serial limit was 1.05× v0.4.0 Instant time for each host and precision. Grids had an accuracy requirement only.
 
 Ratios compare warm Instant plans. The first column of ratios reports the median of per-shape paired medians with the range of process medians in brackets. The second divides each current median by the fastest previous median for that shape before taking the median across shapes. Previous choices include the portable plan and eligible compact plan on rows or one and four workers on grids. Counts outside 0.97–1.03 are descriptive. The last column is the worst peak-relative or relative L2 error over both versions.
 
 | Host | Case | Precision | vs previous Instant | vs best previous | Faster / slower | Worst error |
 |---|---|---|---:|---:|---:|---:|
-| Intel | row | f32 | 0.625 [0.608–0.648] | 0.627 | 117 / 0 | 9.62e-07 |
-| Intel | row | f64 | 0.669 [0.670–0.698] | 0.691 | 102 / 3 | 8.15e-15 |
-| Intel | grid | f32 | 0.519 [0.477–0.628] | 0.518 | 16 / 0 | 7.79e-07 |
-| Intel | grid | f64 | 0.646 [0.404–0.673] | 0.675 | 16 / 0 | 2.3e-15 |
-| Apple | row | f32 | 0.677 [0.664–0.677] | 0.678 | 123 / 0 | 9.62e-07 |
-| Apple | row | f64 | 0.737 [0.725–0.744] | 0.736 | 104 / 0 | 8.15e-15 |
-| Apple | grid | f32 | 0.533 [0.523–0.547] | 0.532 | 16 / 0 | 7.97e-07 |
-| Apple | grid | f64 | 0.589 [0.573–0.597] | 0.585 | 16 / 0 | 2.04e-15 |
+| Intel | row | f32 | 0.633 [0.626–0.652] | 0.652 | 122 / 1 | 9.61e-07 |
+| Intel | row | f64 | 0.661 [0.658–0.694] | 0.680 | 112 / 1 | 6.76e-15 |
+| Intel | grid | f32 | 0.484 [0.394–0.556] | 0.448 | 16 / 0 | 8.38e-07 |
+| Intel | grid | f64 | 0.590 [0.506–0.658] | 0.622 | 16 / 0 | 3e-15 |
+| Apple | row | f32 | 0.639 [0.638–0.642] | 0.642 | 125 / 0 | 9.61e-07 |
+| Apple | row | f64 | 0.710 [0.689–0.719] | 0.717 | 124 / 0 | 6.76e-15 |
+| Apple | grid | f32 | 0.540 [0.520–0.547] | 0.531 | 16 / 0 | 8.38e-07 |
+| Apple | grid | f64 | 0.599 [0.590–0.614] | 0.599 | 16 / 0 | 3e-15 |
 
-The output error limits were 2e−5 for f32 and 2e−12 for f64. For each paired test we checked the forward transform, a separately generated inverse and the round trip against NumPy. The one-worker medians passed on both hosts. Outside this panel an exact equality check compared serial and parallel forward bins and inverse samples for 141 outer lengths with uneven column splits, in both precisions.
+The output error limits were 2e−5 for f32 and 2e−12 for f64. For each paired test we checked the forward transform, a separately generated inverse and the round trip against NumPy. The one-worker medians passed on both hosts. Outside this panel an exact equality check compared serial and parallel forward bins and inverse samples for 141 outer lengths with uneven column splits, in both precisions. An additional f32 check compared the Avx2 planner profile to a portable serial grid on 138 shapes per host. It covered binary outer lengths from 32 to 1,024 and 23 real row lengths from 14 to 129. The inverse used independent interior bins. Both directions matched exactly. Selecting a profile on Apple tests the layout on that CPU, without executing x86 instructions.
 
 A separate reference run passed 6,840 comparisons per configuration on both native hosts and with scalar and SIMD128 WebAssembly on Node and Bun. Linux also passed generic x86 tests with and without fused products, Bun with SIMD disabled, both guard modes and ThreadSanitizer. A separate workspace using Blood 0.0.23 passed the 53 release tests. All timed comparisons used 0.0.22.
 
-In a test-only workspace, 25 state and property tests ran with 13 additional seeded suites of 512 cases each. For the code below, Blood 0.0.22 proved 2,588 checks and kept 833 dynamic. All 87 loop checks in the four f32 eight-lane split butterflies were proved. The profile excluded 22 non-closed functions and 68 of 445 definitions had no checked body. These checks concern program safety. The independent numerical comparisons test accuracy.
+In a test-only workspace, 25 state and property tests ran with 13 additional seeded suites of 512 cases each. For the code below, Blood 0.0.22 proved 2,557 checks and kept 803 dynamic. The f32 profile covers `single/wide.blood` and omits generated copies such as `single/grid.blood`, `single/mixed.blood` and `single/lib.blood`. All 87 loop checks in the four f32 eight-lane split butterflies were proved. The profile excluded 27 non-closed functions and 71 of 460 definitions had no checked body. The five generic column helpers (`start_columns`, `join_strip`, `combine_strip`, `strip_passes` and `finish_columns`) are outside these totals. Their runtime checks stay enabled. Across the two f64 row loops, 18 of 20 checks were proved.
+
+To check the generic loops separately, we copied those five helpers into a test workspace, removed the type parameter and substituted each concrete type for `T` (f64 `Quad`, f32 `Quad` and f32 `Oct`). We gave each copy a type suffix and profiled both grid files. Blood proved 129 loop checks and retained 120 across those copies. The production profile skips the generic bodies, so a drop in its dynamic count alone does not show that the compiler eliminated those checks. These checks concern program safety. The independent numerical comparisons test accuracy.
 
 ```sh
 blood profile --prove fft/real/lib.blood fft/real/grid.blood fft/real/plan.blood \
@@ -297,26 +301,30 @@ blood profile --prove fft/real/lib.blood fft/real/grid.blood fft/real/plan.blood
 
 ### Footprint and setup
 
-The table gives stripped release executable sizes in bytes, v0.4.0 → v0.4.1, from `python3 scripts/footprint.py --planner --transforms --before "$prior"`, with `--wasm` added on Linux. The compact option keeps the smaller binary transform. General plans include additional code for odd lengths, mixed padding and inverse traversal. The parallel client uses a fixed 4 × 1,024 grid with two workers. The compiler can specialize that plan differently across builds. These clients link no specialist, OpenCL or binding dependencies. The separate [native library](docs/bindings.md) grew from 334,360 to 425,240 bytes on Linux and 317,034 to 399,578 bytes on macOS before stripping.
+The table gives stripped release executable sizes in bytes, v0.4.0 → v0.4.1, from `python3 scripts/footprint.py --planner --transforms --before "$prior"`, with `--wasm` added on Linux. The compact option keeps the smaller binary transform. General plans include additional code for odd lengths, mixed padding and inverse traversal. The parallel client uses a fixed 4 × 1,024 grid with two workers. The compiler can specialize that plan differently across builds. These clients link no specialist, OpenCL or binding dependencies. The separate [native library](docs/bindings.md) grew from 334,360 to 431,064 bytes on Linux and 317,034 to 399,578 bytes on macOS before stripping.
 
 | Client | Intel Linux | Apple macOS | WASI |
 |---|---:|---:|---:|
-| `PowerOfTwoPlan` f32 | 97,888 → 98,016 | 134,224 → 134,224 | 24,584 → 24,576 |
-| `PowerOfTwoPlan` f64 | 98,592 → 98,592 | 134,224 → 134,224 | 29,278 → 29,274 |
-| `Plan` f32 | 180,832 → 270,880 | 199,952 → 265,664 | 168,467 → 227,052 |
-| `Plan` f64 | 195,936 → 250,784 | 199,952 → 249,232 | 201,900 → 272,451 |
-| `NdPlan` f64 | 219,552 → 317,664 | 232,800 → 314,944 | 213,312 → 296,218 |
-| `ParallelPlan` f64 | 561,192 → 693,864 | 464,400 → 562,992 | 352,939 → 461,982 |
-| `ComplexPlan` f32 | 214,816 → 296,224 | 232,800 → 282,096 | 149,047 → 219,494 |
-| `ComplexPlan` f64 | 227,040 → 290,144 | 232,800 → 282,080 | 161,494 → 246,777 |
-| `RealPlan` f32 | 318,752 → 409,120 | 298,544 → 364,256 | 238,216 → 308,698 |
-| `RealPlan` f64 | 332,192 → 393,568 | 298,528 → 364,240 | 271,360 → 353,978 |
-| `TrigPlan` f32 | 301,152 → 405,280 | 282,144 → 364,304 | 240,015 → 302,246 |
-| `TrigPlan` f64 | 314,208 → 399,584 | 298,560 → 347,872 | 273,225 → 347,457 |
+| `PowerOfTwoPlan` f32 | 97,888 → 98,080 | 134,224 → 134,224 | 24,584 → 19,935 |
+| `PowerOfTwoPlan` f64 | 98,592 → 98,656 | 134,224 → 134,224 | 29,278 → 22,807 |
+| `Plan` f32 | 180,832 → 276,832 | 199,952 → 265,664 | 168,467 → 229,802 |
+| `Plan` f64 | 195,936 → 255,712 | 199,952 → 249,232 | 201,900 → 276,082 |
+| `NdPlan` f64 | 219,552 → 325,728 | 232,800 → 314,944 | 213,312 → 302,960 |
+| `ParallelPlan` f64 | 561,192 → 704,296 | 464,400 → 579,408 | 352,939 → 468,183 |
+| `ComplexPlan` f32 | 214,816 → 315,872 | 232,800 → 298,528 | 149,047 → 226,558 |
+| `ComplexPlan` f64 | 227,040 → 321,760 | 232,800 → 298,528 | 161,494 → 255,251 |
+| `RealPlan` f32 | 318,752 → 435,616 | 298,544 → 380,672 | 238,216 → 314,752 |
+| `RealPlan` f64 | 332,192 → 402,976 | 298,528 → 364,240 | 271,360 → 361,163 |
+| `TrigPlan` f32 | 301,152 → 419,744 | 282,144 → 364,304 | 240,015 → 305,119 |
+| `TrigPlan` f64 | 314,208 → 404,448 | 298,560 → 364,288 | 273,225 → 350,654 |
 
-To isolate the cost of [direct row writes](docs/performance-041.md#direct-row-writes-and-inverse-input), we also compared the f64 parallel client with [its immediate predecessor](https://github.com/GuardedAirplane/blood-fft/commit/41adcddac9b721fb42217a3d18dcf89fc16cc06a). The fixed grid grew by 65,216 bytes on Intel, 49,296 on Apple and 3,580 on WASI. The Intel build retained more of the axis planner and packet kernels alongside the new task code.
+To isolate the cost of [direct row writes](docs/performance-041.md#direct-row-writes-and-inverse-input), we compared the f64 parallel client at [643ee23](https://github.com/GuardedAirplane/blood-fft/commit/643ee234df57f7665bb0d4ce7fc02b07bef4c22f) with [its immediate predecessor](https://github.com/GuardedAirplane/blood-fft/commit/41adcddac9b721fb42217a3d18dcf89fc16cc06a). The fixed grid grew by 65,216 bytes on Intel, 49,296 on Apple and 3,580 on WASI. The Intel build retained more of the axis planner and packet kernels alongside the new task code.
 
 Hiding just the grid dimensions from constant propagation with `[4u64.black_box(), 1024u64.black_box()]` in the same probe gave a smaller increase. The stripped programs grew from 699,880 to 710,440 bytes on Intel and from 562,976 to 579,408 on Apple. Forcing the general axis constructor out of line reduced the fixed-grid size but saved no space on either runtime probe. We kept the default inlining policy.
+
+The stripped Intel f64 `ComplexPlan` client grew from 290,144 bytes at 643ee23 to 321,760 bytes with the column and chirp changes.
+
+We also measured an f32 client of the new grid kernel against [643ee23](https://github.com/GuardedAirplane/blood-fft/commit/643ee234df57f7665bb0d4ce7fc02b07bef4c22f) on Intel. In the same parallel example use `Planner.grid([256u64.black_box(), 1024u64.black_box()], 4, .Avx2)` followed by `parallel()`. The stripped client grew from 713,128 to 734,760 bytes, including the chirp changes. The eight-column path reserves 64 bytes per point of the longest eligible outer axis in each workspace. This includes the serial fallback and up to one workspace per worker, for at most (workers + 1) × 64 KiB. A worker needs room for eight consecutive columns in one plane. For example, selecting the 64-worker, block-one option for `[1024, 126]` divides 64 columns into tiles of one. We measured the change in `std.perf.heap_bytes()` across `parallel()` on Intel with the f32 Avx2 profile. Reserving eight-column vectors only where a full strip can fit reduced cumulative requests from 8,592,808 bytes in the first implementation to 4,397,992 bytes.
 
 The next table gives cumulative Blood heap bytes during plan construction, including temporaries. Each pair shows v0.4.0 → v0.4.1. These are neither live bytes after setup nor peak process memory. Measure the change in `std.perf.heap_bytes()` across one constructor, preparing all user inputs first. The CPU profile was Avx2 or Neon for single-precision plans. The grid uses the portable default. The batch measurement includes both the planner and its initial parallel plan.
 

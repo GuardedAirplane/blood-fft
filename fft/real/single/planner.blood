@@ -117,8 +117,9 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     // independent work on both sides of the transpose to amortize the pool.
     let grid = layout is .Grid && rows >= 8 && n >= 8
     let wide_grid = grid && max_workers >= 4 && cpu.vector_bytes() >= 32 && bytes >= 1048576
-    // Keep the sequential path for cache-resident rows. Independent
-    // batches also pay for copying the workers' private output tiles.
+    // Keep the sequential path for cache-resident rows. Tasks always
+    // pay for dispatch. Only rows outside the local packet limit also
+    // need a separate copy from the worker's private tile.
     if wide_grid || (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)
     }

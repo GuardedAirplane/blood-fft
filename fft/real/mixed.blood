@@ -597,14 +597,34 @@ priv fn multiply_kernel(kernel: [Complex], mut work: [Quad], adjoint: bool, mut 
     }
 }
 
-priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch, adjoint: bool)
-    requires line.len() == a.kernel.len() {
+/// Each group reads across the whole line. If the live prefix fits
+/// in the first half, clear only that half and synthesize the other
+/// inputs in registers. Reused workspace above the midpoint is stale.
+priv fn pad_chirp(mut line: [Complex], inputs: u64) -> bool requires inputs <= line.len() {
+    let padded = inputs <= line.len() / 2
+    let stop = if padded { line.len() / 2 } else { line.len() }
+    for j in inputs..stop { line[j] = zero() }
+    padded
+}
+
+priv fn chirp_open(order: [u64], mut work: [Quad], mut line: [Complex], inputs: u64)
+    requires inputs <= line.len() && line.len() == 4 * work.len() {
+    if pad_chirp(mut line, inputs) { visit_groups(order, mut work, [], line, false, false, true) }
+    else { visit_groups(order, mut work, [], line, false) }
+}
+
+/// A rectangular transform and its adjoint exchange the two live
+/// lengths. Prune loads and stores independently at the two ends.
+priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch,
+                      adjoint: bool, inputs: u64, outputs: u64)
+    requires line.len() == a.kernel.len() && inputs <= line.len() && outputs <= line.len() {
     // Keep the product in packet order between DIT and DIF. The
     // adjoint conjugates the input factor instead of the product.
+    let lower_only = outputs <= line.len() / 2
     if a.fused {
         let q = line.len() / 4
         if a.fft is .Binary(p) {
-            visit_groups(p.order, mut scratch.packets[..q], [], line, false)
+            chirp_open(p.order, mut scratch.packets[..q], mut line, inputs)
             finish_packed(mut scratch.packets[..q], p.twiddles)
             if !reverse_in_cache(q) {
                 multiply_kernel(a.kernel, mut scratch.packets[..q], adjoint, mut line)
@@ -612,19 +632,24 @@ priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch, adjoin
             }
             multiply_kernel(a.kernel, mut scratch.packets[..q], adjoint, mut line[..0])
             reverse_passes(p, mut scratch.packets[..q])
-            return close_packets(scratch.packets[..q], p.order, mut line, 4)
+            return close_packets(scratch.packets[..q], p.order, mut line, 4, lower_only)
         }
         if a.fft is .Packets(p) {
-            packet_transform(p, line, mut scratch.packets[..q])
+            // All padded packet widths are multiples of sixteen.
+            assert !p.final.is_empty()
+            chirp_open(p.order, mut scratch.packets[..q], mut line, inputs)
+            packet_passes(p.stages, mut scratch.packets[..q])
+            join(mut scratch.packets[..q], p.final)
             if !reverse_in_cache(q) {
                 multiply_kernel(a.kernel, mut scratch.packets[..q], adjoint, mut line)
                 return a.fft.run(mut line, mut scratch)
             }
             multiply_kernel(a.kernel, mut scratch.packets[..q], adjoint, mut line[..0])
             reverse_smooth(p, mut scratch.packets[..q])
-            return close_packets(scratch.packets[..q], p.order, mut line, 4)
+            return close_packets(scratch.packets[..q], p.order, mut line, 4, lower_only)
         }
     }
+    for j in inputs..line.len() { line[j] = zero() }
     a.fft.run(mut line, mut scratch)
     if !adjoint { return finish_convolution(a.fft, a.kernel, mut line, mut scratch) }
     for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) }
@@ -651,8 +676,7 @@ priv fn bluestein(a: Axis, mut line: [Complex], mut scratch: Scratch, input: [f6
     requires line.len() == a.kernel.len() && a.chirp.len() <= line.len() {
     let n = a.chirp.len()
     rotate_chirp(mut line[..n], a.chirp, input, false)
-    for j in n..line.len() { line[j] = zero() }
-    chirp_product(a, mut line, mut scratch, false)
+    chirp_product(a, mut line, mut scratch, false, n, n)
     rotate_chirp(mut line[..n], a.chirp, [], true)
 }
 
@@ -746,8 +770,7 @@ priv fn half_forward(a: Axis, x: [f64], mut line: [Complex], mut scratch: Scratc
     requires line.len() == a.kernel.len() && x.len() == a.chirp.len()
     requires x.len() > 0 && x.len() <= line.len() && z.len() == x.len() / 2 + 1 {
     for j in 0..x.len() { line[j] = a.chirp[j].scaled(x[j]) }
-    for j in x.len()..line.len() { line[j] = zero() }
-    chirp_product(a, mut line, mut scratch, false)
+    chirp_product(a, mut line, mut scratch, false, x.len(), z.len())
     for j in 0..z.len() { z[j] = line[j].conj().times(a.chirp[j]) }
     z[0].im = 0.0
 }
@@ -761,8 +784,7 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
     let scale = 1.0 / x.len().to_f64()
     line[0] = z[0].scaled(scale)
     for k in 1..z.len() { line[k] = z[k].scaled(2.0 * scale).times(a.chirp[k].conj()) }
-    for k in z.len()..line.len() { line[k] = zero() }
-    chirp_product(a, mut line, mut scratch, true)
+    chirp_product(a, mut line, mut scratch, true, z.len(), x.len())
     for k in 0..x.len() { x[k] = line[k].times(a.chirp[k]).re }
 }
 

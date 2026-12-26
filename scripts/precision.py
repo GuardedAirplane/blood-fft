@@ -39,10 +39,10 @@ def single_plan(source: str) -> str:
         "    Packet(PacketRow)": "    Packet(PacketRow)\n    Wide(Wide)",
         "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 64 }
     row.engine is .Packet(_)""",
-        "    let rows = input.len() / row.n": """    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }
-    let rows = input.len() / row.n""",
-        "    let rows = output.len() / row.n": """    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }
-    let rows = output.len() / row.n""",
+        "input.len() / row.n * row.bins() == out.len() {": """input.len() / row.n * row.bins() == out.len() {
+    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }""",
+        "output.len() / row.n * row.bins() == bins.len() {": """output.len() / row.n * row.bins() == bins.len() {
+    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
         "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
@@ -79,9 +79,44 @@ def single_mixed(source: str) -> str:
         .Wide(make_wide(2 * m, false))
     } else if short {""",
         "        let q = line.len() / 4": """        if a.fft is .Wide(p) {
-            return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint)
+            return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint, inputs, outputs)
         }
         let q = line.len() / 4""",
+    })
+
+
+def single_grid(source: str) -> str:
+    """Use eight columns only for binary axes on a wide f32 profile."""
+    return insert_hooks(source, {
+        "            axes.push(GridAxis": """            if pick.cpu.vector_bytes() >= 32 && !fft.split_products() && !strips.factors.is_empty() && stride >= 8 {
+                needs.octs = std.num.max(needs.octs, size)
+            }
+            axes.push(GridAxis""",
+        "                if !dim.strips.order.is_empty()": """                if !fft.split_products() && !dim.strips.factors.is_empty() && dim.stride >= 8 && dim.axis.n <= grid.scratch.octs.len() {
+                    // A short tile may cross a plane boundary without
+                    // containing eight consecutive columns on either side.
+                    let start = index * chunk
+                    let take = std.num.min(chunk, lines - start)
+                    let first = dim.stride - start % dim.stride
+                    if take >= 8 && (first >= 8 || take >= first + 8) {
+                        needs.octs = std.num.max(needs.octs, dim.axis.n)
+                    }
+                }
+                if !dim.strips.order.is_empty()""",
+        "            d.strips.transform(input[base..]": """            if !fft.split_products() && !d.strips.factors.is_empty() && n <= scratch.octs.len() && d.stride - i % d.stride >= 8 {
+                start_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
+                finish_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
+                i += 8
+                continue
+            }
+            d.strips.transform(input[base..]""",
+        "                d.strips.transform(data[d.base(index)..]": """                if !fft.split_products() && !d.strips.factors.is_empty() && n <= w.scratch.octs.len() && count - i >= 8 && d.stride - index % d.stride >= 8 {
+                    start_columns(d.strips, data[d.base(index)..], d.stride, inverse, mut w.scratch.octs[..n])
+                    finish_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
+                    i += 8
+                    continue
+                }
+                d.strips.transform(data[d.base(index)..]""",
     })
 
 
@@ -105,6 +140,8 @@ def main():
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if src == real / "plan.blood":
             rendered = single_plan(rendered)
+        if src == real / "grid.blood":
+            rendered = single_grid(rendered)
         if src == real / "mixed.blood":
             rendered = single_mixed(rendered)
         if src == real / "trig.blood":

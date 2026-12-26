@@ -145,14 +145,14 @@ pub fn Plan.local_rows(row: Plan) -> bool {
 pub fn Plan.forward_rows(row: Plan, input: [f64], mut out: [Complex])
     requires row.n > 0 && input.len() <= 1073741824
     requires row.local_rows() && input.len() % row.n == 0 && input.len() / row.n * row.bins() == out.len() {
-    let rows = input.len() / row.n
-    let m = row.bins()
+    let n = row.n
+    let m = n / 2 + 1
     if row.engine is .Packet(p) {
         let size = row.work.quads.len()
         assert size <= 128
         let tmp = [quad_zero(); 128]
-        for j in 0..rows {
-            p.forward(mut tmp[..size], input[j * row.n..(j + 1) * row.n], mut out[j * m..(j + 1) * m])
+        for j in 0..input.len() / n {
+            p.forward(mut tmp[..size], input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
         }
     }
 }
@@ -162,14 +162,14 @@ pub fn Plan.forward_rows(row: Plan, input: [f64], mut out: [Complex])
 pub fn Plan.inverse_rows(row: Plan, bins: [Complex], mut output: [f64])
     requires row.n > 0 && output.len() <= 1073741824
     requires row.local_rows() && output.len() % row.n == 0 && output.len() / row.n * row.bins() == bins.len() {
-    let rows = output.len() / row.n
-    let m = row.bins()
+    let n = row.n
+    let m = n / 2 + 1
     if row.engine is .Packet(p) {
         let size = row.work.quads.len()
         assert size <= 128
         let tmp = [quad_zero(); 128]
-        for j in 0..rows {
-            p.inverse(mut tmp[..size], bins[j * m..(j + 1) * m], mut output[j * row.n..(j + 1) * row.n])
+        for j in 0..output.len() / n {
+            p.inverse(mut tmp[..size], bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
         }
     }
 }

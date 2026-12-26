@@ -132,6 +132,33 @@ priv fn split3(mut x: [Oct], w: [Oct], span: u64, reverse: bool)
 }
 
 @inline(always)
+priv fn Oct.minus_i(a: Oct, b: Oct) -> Oct { Oct { re: a.re + b.im, im: a.im - b.re } }
+
+@inline(always)
+priv fn Oct.plus_i(a: Oct, b: Oct) -> Oct { Oct { re: a.re - b.im, im: a.im + b.re } }
+
+@inline(always)
+priv fn oct_radix4(a: Oct, b: Oct, c: Oct, d: Oct) -> (Oct, Oct, Oct, Oct) {
+    let even = a.add(c)
+    let odd = a.sub(c)
+    let sum = b.add(d)
+    let diff = b.sub(d)
+    (even.add(sum), odd.minus_i(diff), even.sub(sum), odd.plus_i(diff))
+}
+
+@inline(always)
+priv fn oct_radix8(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct, f: Oct, g: Oct, h: Oct)
+    -> (Oct, Oct, Oct, Oct, Oct, Oct, Oct, Oct) {
+    let half = 0.5f32.sqrt()
+    let (a0, a1, a2, a3) = oct_radix4(a, c, e, g)
+    let (b0, b1, b2, b3) = oct_radix4(b, d, f, h)
+    let c1 = Oct { re: b1.re + b1.im, im: b1.im - b1.re }
+    let c3 = Oct { re: b3.re - b3.im, im: b3.re + b3.im }
+    (a0.add(b0), a1.add_scaled(c1, half), a2.minus_i(b2), a3.add_scaled(c3, -half),
+     a0.sub(b0), a1.add_scaled(c1, -half), a2.plus_i(b2), a3.add_scaled(c3, half))
+}
+
+@inline(always)
 priv fn split4(mut x: [Oct], w: [Oct], span: u64, reverse: bool)
     requires x.len() == 4 * span && w.len() == 3 * span {
     let at3 = x.len() - span
@@ -143,14 +170,11 @@ priv fn split4(mut x: [Oct], w: [Oct], span: u64, reverse: bool)
         let b = turn8(x[k + at1], w[i], !reverse)
         let c = turn8(x[k + at2], w[i + 1], !reverse)
         let d = turn8(x[k + at3], w[i + 2], !reverse)
-        let u = a.add(c)
-        let v = a.sub(c)
-        let f = b.add(d)
-        let g = b.sub(d)
-        x[k] = u.add(f)
-        x[k + at1] = turn8(Oct { re: v.re + g.im, im: v.im - g.re }, w[i], reverse)
-        x[k + at2] = turn8(u.sub(f), w[i + 1], reverse)
-        x[k + at3] = turn8(Oct { re: v.re - g.im, im: v.im + g.re }, w[i + 2], reverse)
+        let (u, v, y, z) = oct_radix4(a, b, c, d)
+        x[k] = u
+        x[k + at1] = turn8(v, w[i], reverse)
+        x[k + at2] = turn8(y, w[i + 1], reverse)
+        x[k + at3] = turn8(z, w[i + 2], reverse)
     }
 }
 
@@ -202,7 +226,7 @@ priv fn stage8(mut work: [Oct], w: [Oct], r: u64, span: u64, reverse: bool) requ
 }
 
 @inline(always)
-priv fn Wide.compute(p: Wide, input: [f32], line: [Complex], mut work: [Oct])
+priv fn Wide.compute(p: Wide, input: [f32], line: [Complex], mut work: [Oct], padded: bool = false)
     requires work.len() == 4 * p.order.len() && input.len() + 2 * line.len() == 16 * work.len() {
     let h = work.len()
     let groups = p.order.len()
@@ -210,9 +234,7 @@ priv fn Wide.compute(p: Wide, input: [f32], line: [Complex], mut work: [Oct])
         let at = p.order[i]
         assert at < groups
         let j = 4 * at
-        let (a, b, c, d, e, f, g, l) = eight(
-            read_group(input, line, j), read_group(input, line, j + h), read_group(input, line, j + 2 * h), read_group(input, line, j + 3 * h),
-            read_group(input, line, j + 4 * h), read_group(input, line, j + 5 * h), read_group(input, line, j + 6 * h), read_group(input, line, j + 7 * h))
+        let (a, b, c, d, e, f, g, l) = load_eight(input, line, j, h, false, padded)
         let (a0, b0, c0, d0) = rows(a, b, c, d)
         let (a1, b1, c1, d1) = rows(e, f, g, l)
         work[i] = oct(a0, a1)
@@ -317,7 +339,8 @@ priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32
 }
 
 /// Real samples and complex convolutions share one reverse permutation.
-priv fn Wide.close<T: PacketOutput>(p: Wide, mut work: [Oct], mut output: [T], width: u64)
+@inline(always)
+priv fn Wide.close<T: PacketOutput>(p: Wide, mut work: [Oct], mut output: [T], width: u64, lower_only: bool = false)
     requires work.len() == 4 * p.order.len() && output.len() == 2 * width * work.len() {
     reverse_wide(p, mut work)
     let step = output.len() / 8
@@ -336,6 +359,7 @@ priv fn Wide.close<T: PacketOutput>(p: Wide, mut work: [Oct], mut output: [T], w
         PacketOutput.store(b0, mut output, at + step)
         PacketOutput.store(c0, mut output, at + 2 * step)
         PacketOutput.store(d0, mut output, at + 3 * step)
+        if lower_only { continue }
         PacketOutput.store(e0, mut output, at + 4 * step)
         PacketOutput.store(f0, mut output, at + 5 * step)
         PacketOutput.store(g0, mut output, at + 6 * step)
@@ -356,10 +380,13 @@ priv fn wide_complex(p: Wide, mut work: [Oct], mut line: [Complex])
     }
 }
 
-priv fn wide_product(p: Wide, kernel: [Complex], mut work: [Oct], mut line: [Complex], adjoint: bool)
+priv fn wide_product(p: Wide, kernel: [Complex], mut work: [Oct], mut line: [Complex],
+                     adjoint: bool, inputs: u64, outputs: u64)
+    requires inputs <= line.len() && outputs <= line.len()
     requires line.len() == kernel.len() && kernel.len() == 8 * work.len() {
     assert !fft.split_products()
-    p.compute([], line, mut work)
+    if pad_chirp(mut line, inputs) { p.compute([], line, mut work, true) }
+    else { p.compute([], line, mut work) }
     for i in 0..work.len() {
         let v = work[i]
         let w = oct(Quad.gather(kernel, 8 * i), Quad.gather(kernel, 8 * i + 4))
@@ -369,7 +396,8 @@ priv fn wide_product(p: Wide, kernel: [Complex], mut work: [Oct], mut line: [Com
             work[i] = Oct { re: u.re, im: -u.im }
         }
     }
-    p.close(mut work, mut line, 4)
+    if outputs <= line.len() / 2 { p.close(mut work, mut line, 4, true) }
+    else { p.close(mut work, mut line, 4) }
 }
 
 /// Two four-lane packets per Oct, with the same storage bound per task.
@@ -388,5 +416,24 @@ priv fn wide_inverse_rows(p: Wide, n: u64, bins: [Complex], mut output: [f32])
     let m = n / 2 + 1
     for j in 0..output.len() / n {
         wide_inverse(p, mut work[..n / 16], bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+    }
+}
+
+/// Each twiddle for a grid column is constant across lanes. Reuse the
+/// same table for complete eight-column blocks and narrower tails.
+impl ColumnBlock for Oct {
+    fn load(data: [Complex], at: u64, inverse: bool) -> Oct {
+        oct(strip(data, at, inverse), strip(data, at + 4, inverse))
+    }
+    fn rotate(v: Oct, w: Quad) -> Oct { v.mul(oct(w, w)) }
+    fn radix4(a: Oct, b: Oct, c: Oct, d: Oct) -> (Oct, Oct, Oct, Oct) { oct_radix4(a, b, c, d) }
+    fn radix8(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct, f: Oct, g: Oct, h: Oct)
+        -> (Oct, Oct, Oct, Oct, Oct, Oct, Oct, Oct) { oct_radix8(a, b, c, d, e, f, g, h) }
+    fn scatter(z: Oct, mut out: [Complex], at: u64, gain: f32, inverse: bool) {
+        let scale = std.simd.f32x8.splat(gain)
+        let q = if inverse { Oct { re: z.re * scale, im: -z.im * scale } } else { z }
+        let (a, b) = q.split()
+        a.scatter(mut out, at)
+        b.scatter(mut out, at + 4)
     }
 }

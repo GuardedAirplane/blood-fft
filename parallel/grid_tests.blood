@@ -90,6 +90,7 @@ test "singleton outer dimensions preserve N-D endpoint projection" {
         let x = Vec.filled(4, 0.0f64)
         grid.inverse(z, mut x)?
         for v in x { assert v == 1.0 }
+        for v in mut x { v = std.f64.NAN }
         pool.inverse(z, mut x)?
         for v in x { assert v == 1.0 }
         assert z[2].im == 0.125
@@ -116,20 +117,37 @@ test "wide single-precision batch workers own disjoint packet scratch" {
 
 test "partial single-precision strips agree with serial transforms in both directions" {
     provide { fft.parallel.Pool } {
-        for outer in [16u64, 32, 42] {
-            let serial = fft.real.single.NdPlan.new([outer, 17])?
-            let multi = fft.real.single.ParallelPlan.new([outer, 17], 2)?
+        // Twenty-seven bins split across two workers leave eight-lane
+        // and four-lane strips plus a short tail in each tile.
+        // Compare both openings and mixed axes with the portable plan.
+        for outer in [16u64, 32, 42, 64, 128, 256] {
+            let serial = fft.real.single.NdPlan.new([outer, 53])?
+            let planner = fft.real.single.Planner.grid([outer, 53], 2, .Avx2)?
             let x = Vec.filled(serial.len(), 0.0f32)
             for j in 0..x.len() { x[j] = ((j * j + 11) % 47).to_f32() / 32.0 - 0.7 }
             let y = Vec.filled(x.len(), 0.0f32)
+            let expected = y.clone()
             let z = Vec.filled(serial.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
             let other = z.clone()
             serial.forward(x, mut z)?
-            multi.forward(x, mut other)?
-            for k in 0..z.len() { assert z[k].re == other[k].re && z[k].im == other[k].im }
-            serial.inverse(z, mut x)?
-            multi.inverse(other, mut y)?
-            for j in 0..x.len() { assert x[j] == y[j] }
+            serial.inverse(z, mut expected)?
+            let kernel = planner.choice().kernel
+            // A one-thread provider can run even a two-worker choice serially.
+            let has_pair = false
+            for i in 0..planner.count() {
+                assert planner.select(i)
+                let choice = planner.choice()
+                if choice.block != 1 || choice.kernel != kernel { continue }
+                if choice.workers == 2 { has_pair = true }
+                let plan = planner.parallel()?
+                for z0 in mut other { z0.re = std.f32.NAN }
+                for sample in mut y { sample = std.f32.NAN }
+                plan.forward(x, mut other)?
+                for k in 0..z.len() { assert z[k].re == other[k].re && z[k].im == other[k].im }
+                plan.inverse(other, mut y)?
+                for j in 0..x.len() { assert expected[j] == y[j] }
+            }
+            assert has_pair || std.os.target() is .Wasm
         }
     }
 }

@@ -117,5 +117,11 @@ test "wide single-precision rows preserve natural bin order and inverse scale" {
             let phase = std.f64.TAU * ((n / 2 - 3) * k % n).to_f64() / n.to_f64()
             assert (x[k].to_f64() - phase.sin()).abs() < 0.00001
         }
+        // Reuse both rectangular and full chirp workspaces. Padding left
+        // by the independent inverse must not leak into a silent input.
+        if n != 141 && n != 188 { continue }
+        for sample in mut x { sample = 0.0 }
+        plan.forward(x, mut z)?
+        for bin in z { assert bin.re == 0.0 && bin.im == 0.0 }
     }
 }

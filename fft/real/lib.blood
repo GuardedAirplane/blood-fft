@@ -258,7 +258,8 @@ priv fn tiled_open(x: [f64], order: [u64], mut to: [Quad])
 }
 
 @inline(always)
-priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex], tiled: bool, inverse: bool = false)
+priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex],
+                     tiled: bool, inverse: bool = false, padded: bool = false)
     requires !tiled || order.len() % 64 == 0 {
     let quarter = to.len() / 4
     if quarter == order.len() {
@@ -269,9 +270,10 @@ priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Comple
             let start = order[i]
             assert start < order.len()
             let j = 4 * start
-            let (a, b, c, d) = four(
-                read_group(samples, bins, j, inverse), read_group(samples, bins, j + q, inverse), read_group(samples, bins, j + 2 * q, inverse), read_group(samples, bins, j + 3 * q, inverse),
-            )
+            let (y, z) = if padded { (quad_zero(), quad_zero()) } else {
+                (read_group(samples, bins, j + 2 * q, inverse), read_group(samples, bins, j + 3 * q, inverse))
+            }
+            let (a, b, c, d) = four(read_group(samples, bins, j, inverse), read_group(samples, bins, j + q, inverse), y, z)
             store_rows(a, b, c, d, mut to, i, quarter)
         }
         return
@@ -282,14 +284,26 @@ priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Comple
         let start = order[i]
         assert start < order.len()
         let j = 4 * start
-        let (a0, a1, a2, a3, b0, b1, b2, b3) = eight(
-            read_group(samples, bins, j, inverse), read_group(samples, bins, j + e, inverse),
-            read_group(samples, bins, j + 2 * e, inverse), read_group(samples, bins, j + 3 * e, inverse),
-            read_group(samples, bins, j + 4 * e, inverse), read_group(samples, bins, j + 5 * e, inverse),
-            read_group(samples, bins, j + 6 * e, inverse), read_group(samples, bins, j + 7 * e, inverse))
+        let (a0, a1, a2, a3, b0, b1, b2, b3) = load_eight(samples, bins, j, e, inverse, padded)
         store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter)
         store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter)
     }
+}
+
+/// The second half of a padded convolution input is implicitly zero.
+/// Opening butterflies draw one group from each eighth of the line.
+@inline(always)
+priv fn load_eight(samples: [f64], bins: [Complex], j: u64, e: u64, inverse: bool, padded: bool)
+    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
+    let (w, x, y, z) = if padded {
+        (quad_zero(), quad_zero(), quad_zero(), quad_zero())
+    } else {
+        (read_group(samples, bins, j + 4 * e, inverse), read_group(samples, bins, j + 5 * e, inverse),
+         read_group(samples, bins, j + 6 * e, inverse), read_group(samples, bins, j + 7 * e, inverse))
+    }
+    eight(
+        read_group(samples, bins, j, inverse), read_group(samples, bins, j + e, inverse),
+        read_group(samples, bins, j + 2 * e, inverse), read_group(samples, bins, j + 3 * e, inverse), w, x, y, z)
 }
 
 /// Eight-point transform in each lane. The odd half turns by an eighth,
@@ -1538,7 +1552,7 @@ impl PacketOutput for Complex {
     fn store(q: Quad, mut out: [Self], at: u64) { q.scatter(mut out, at) }
 }
 
-priv fn close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [T], width: u64)
+priv fn close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [T], width: u64, lower_only: bool = false)
     requires output.len() == work.len() * width && work.len() % 4 == 0 {
     if work.len() == 4 * order.len() {
         let step = output.len() / 4
@@ -1549,6 +1563,7 @@ priv fn close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [
             let (a, b, c, d) = four(p, q, r, s)
             PacketOutput.store(a, mut output, at)
             PacketOutput.store(b, mut output, at + step)
+            if lower_only { continue }
             PacketOutput.store(c, mut output, at + 2 * step)
             PacketOutput.store(d, mut output, at + 3 * step)
         }
@@ -1566,6 +1581,7 @@ priv fn close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [
         PacketOutput.store(b, mut output, at + step)
         PacketOutput.store(c, mut output, at + 2 * step)
         PacketOutput.store(d, mut output, at + 3 * step)
+        if lower_only { continue }
         PacketOutput.store(e, mut output, at + 4 * step)
         PacketOutput.store(f, mut output, at + 5 * step)
         PacketOutput.store(g, mut output, at + 6 * step)

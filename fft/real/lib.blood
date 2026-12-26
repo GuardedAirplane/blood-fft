@@ -1117,6 +1117,7 @@ priv struct FiveFactors { b: Quad, c: Quad, d: Quad, e: Quad }
 priv struct SevenFactors { b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad }
 
 priv enum PacketStage {
+    Bare(u64, Vec<Complex>)
     Two(Vec<Quad>)
     Three(Vec<ThreeFactors>)
     Four(Vec<Factors>)
@@ -1366,8 +1367,9 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
     for i in 0..stages.len() {
         let k = if reverse { stages.len() - 1 - i } else { i }
         match stages[k] {
+            .Bare(r, roots) => bare_pass(r, roots, mut work)
             .Paired(p) => {
-                // A residual odd stage occurs only after the DIT opening.
+                // Twiddled odd stages occur only after the DIT opening.
                 assert !reverse
                 paired_pass(p, mut work)
             }

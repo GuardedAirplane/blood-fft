@@ -36,7 +36,7 @@ priv fn instant_row(size: Length, cpu: fft.Cpu) -> Row {
     if generator != 0 { return Row { cpu, kernel: .Rader, tiled: false, generator } }
     let count = if n % 2 == 0 { n / 2 } else { n }
     let m = convolution_size(count)
-    if m > count && odd_opening(count) == 0 && (count > 31 || count % 2 == 0) && packet_generator(count) == 0 {
+    if m > count && odd_opening(count, count == n) == 0 && (count > 31 || count % 2 == 0) && packet_generator(count) == 0 {
         if count == n {
             return Row { cpu, kernel: .HalfChirp, tiled: false, generator: 0 }
         }

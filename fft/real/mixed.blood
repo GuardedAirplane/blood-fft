@@ -83,13 +83,19 @@ priv fn paired_factor(n: u64) -> u64 {
     0
 }
 
-priv fn odd_opening(n: u64) -> u64 {
+/// Remove every factor the radix 2, 3, 4, 5 and 7 passes can handle.
+priv fn smooth_residual(n: u64) -> u64 requires n > 0 {
     let p = n
     while p > 1 {
         let r = radix(p)
         if r == 0 { break }
         p /= r
     }
+    p
+}
+
+priv fn odd_opening(n: u64, half_spectrum: bool) -> u64 requires n > 0 {
+    let p = smooth_residual(n)
     while p > 31 {
         let r = paired_factor(p)
         if r == 0 { break }
@@ -97,21 +103,26 @@ priv fn odd_opening(n: u64) -> u64 {
     }
     if p < 11 || p > 1024 || n / p < 2 { return 0 }
     if p <= 31 { return p }
-    if convolution_size(p - 1) == p - 1 && prime_generator(p) != 0 { p } else { 0u64 }
+    // A short DFT at the center of the convolution costs quadratic
+    // work. Keep the rectangular chirp for real odd rows. For a full
+    // spectrum, charge the entire last packet even if it repeats lanes.
+    let r = smooth_residual(p - 1)
+    if r > 1 {
+        let groups = n / p
+        if half_spectrum || paired_factor(r) != r { return 0 }
+        // Empirical work estimate per four-column packet. The fixed
+        // charge covers the surrounding passes. The paired DFT adds
+        // linear cost per point in its radix, paid even on idle lanes.
+        if (16 + r) * ceiling(groups, 4) > 12 * groups { return 0 }
+    }
+    if prime_generator(p) != 0 { p } else { 0u64 }
 }
 
 priv fn convolution_size(n: u64) -> u64 {
-    let rest = n
-    while rest > 1 {
-        let r = radix(rest)
-        if r == 0 {
-            let m = 1u64
-            while m < 2 * n - 1 { m *= 2 }
-            return m
-        }
-        rest /= r
-    }
-    n
+    if smooth_residual(n) == 1 { return n }
+    let m = 1u64
+    while m < 2 * n - 1 { m *= 2 }
+    m
 }
 
 priv fn Mixed.new(n: u64) -> Mixed {
@@ -487,7 +498,7 @@ priv fn make_axis(n: u64, method: Kernel = .General) -> Axis {
     let m = if rader { n - 1 } else { convolution_size(n) }
     // For a real odd row the required lags are 1-n through floor(n/2).
     let short = m > n && n <= 31 && n % 2 == 1
-    let first = if m > n { odd_opening(n) } else { 0u64 }
+    let first = if m > n { odd_opening(n, method is .HalfChirp) } else { 0u64 }
     if short || first != 0 { m = n }
     else if m > n && method is .HalfChirp { m = packet_width(n + n / 2) }
     else if m > n && method is .Chirp { m = packet_width(2 * n - 1) }

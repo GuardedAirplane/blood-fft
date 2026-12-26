@@ -28,11 +28,14 @@ test "choice data is exact, bounded and portable between compatible planners" {
 }
 
 test "every row choice reconstructs independent spectra including rectangular chirps" {
-    for n in [1u64, 11, 22, 31, 33, 34, 51, 55, 56, 77, 88, 113, 121, 141, 188, 259, 286, 407, 1001, 1331, 4096] {
+    for n in [1u64, 11, 22, 31, 33, 34, 51, 55, 56, 77, 88, 113, 121, 141, 188, 201, 259, 286, 376, 402, 407, 1001, 1331, 4096] {
         let p = Planner.row(n)?
-        // A factor of 47 has period 46, which cannot use the smooth cyclic opening.
-        if n == 141 { assert p.choice().kernel is .HalfChirp }
+        // Periods 46 and 66 have odd factors 23 and 11. A full packet
+        // pays for either, and three active lanes suffice for the smaller
+        // one. Odd real rows still need only a rectangular spectrum.
+        if n == 141 || n == 201 { assert p.choice().kernel is .HalfChirp }
         if n == 188 { assert p.choice().kernel is .Chirp }
+        if n == 376 || n == 402 { assert p.choice().kernel is .General }
         for i in 0..p.count() {
             assert p.select(i)
             let plan = p.plan()?
@@ -95,7 +98,7 @@ test "Instant considers precision, layout and worker limit before splitting a gr
 test "wide single-precision rows preserve natural bin order and inverse scale" {
     // Radices 2–5, even and odd chirps, a factor of seven on the narrow path
     // and both sides of the switch to cache-blocked binary transforms.
-    for n in [44u64, 78, 141, 148, 188, 256, 320, 384, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 48000, 65536] {
+    for n in [44u64, 78, 141, 148, 188, 256, 320, 376, 384, 402, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 48000, 65536] {
         let plan = fft.real.single.Plan.new(n, .Avx2)?
         let x = Vec.filled(n, 0.0f32)
         let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })

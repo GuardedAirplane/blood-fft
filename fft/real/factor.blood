@@ -61,7 +61,11 @@ priv fn make_cycle(first: u64, groups: u64) -> ColumnCycle {
     let cycle: Vec<PacketStage> = Vec.new()
     let response: Vec<Quad> = Vec.new()
     let m = first - 1
-    let span = 1u64
+    // Both traversals meet at the same unweighted odd butterfly.
+    let span = smooth_residual(m)
+    if span > 1 {
+        cycle.push(.Bare(span, paired_roots(span)))
+    }
     while span < m {
         let r = radix(m / span)
         assert r > 1
@@ -155,6 +159,28 @@ priv fn paired_stage(r: u64, span: u64, first: u64) -> PairedStage {
         for j in 1..r { turns.push(Quad.powers(j * k, j, r * span)) }
     }
     PairedStage { span: length, radix: r, roots: paired_roots(r), turns: move turns }
+}
+
+/// There is no permutation within an unweighted butterfly. All input
+/// pairs are consumed before writing any output back to this group.
+priv fn bare_pass(r: u64, roots: [Complex], mut work: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && work.len() % r == 0
+    requires roots.len() == (r / 2) * (r / 2) {
+    let h = r / 2
+    let sums = [quad_zero(); 15]
+    let diffs = [quad_zero(); 15]
+    for group in 0..work.len() / r {
+        let start = group * r
+        let a = work[start]
+        let dc = a
+        for j in 0..h {
+            let u = work[start + j + 1].plus(work[start + r - j - 1])
+            sums[j] = u
+            diffs[j] = work[start + j + 1].minus(work[start + r - j - 1])
+            dc = dc.plus(u)
+        }
+        paired_sums(a, dc, sums[..h], diffs[..h], roots, mut work[start..start + r])
+    }
 }
 
 priv fn paired_pass(p: PairedStage, mut work: [Quad])

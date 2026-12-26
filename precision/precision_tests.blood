@@ -90,8 +90,20 @@ test "fixed full complex corners saturate without wrapping" {
 }
 
 test "packed fixed rotations agree exactly with integer products and signed ties" {
+    // With an odd input, both exact halves round to the same even
+    // integer. One low product bit moves the rounding in opposite ways.
+    let a = std.simd.f64x4.from_array([2147483647.0, 2147483647.0, 2147483647.0, -2147483647.0])
+    let bit = 1.0 / 4294967296.0
+    let tail = std.simd.f64x4.from_array([0.0, bit, -bit, 0.0])
+    let (plus, minus) = rounded_pair(a, std.simd.f64x4.splat(0.0), tail, true, false)
+    let even = 1073741824.0
+    assert plus.lane(0) == even && minus.lane(0) == even
+    assert plus.lane(1) == even && minus.lane(1) == even - 1.0
+    assert plus.lane(2) == even - 1.0 && minus.lane(2) == even
+    assert plus.lane(3) == -even && minus.lane(3) == -even
+
     let edges = [std.i32.MIN, std.i32.MAX, -1i32, 0i32, 1i32, -3i32, 5i32]
-    for n in [16u64, 128, 256, 1024, 2048] {
+    for n in [16u64, 128, 256, 1024, 2048, 4096, 8192] {
         let p = FixedPlan.new(n)?
         let scalar = make_fixed(n, false)?
         for dir in [fft.Direction.Forward, .Inverse] {
@@ -121,13 +133,13 @@ test "headroom cutoff includes both signs and checks every lane" {
     for large in [false, true] {
         let limit = if large { 1476395008.0 } else { 22528.0 }
         let bound = std.simd.f64x4.splat(limit)
-        let w = [blank(), Block { re: bound, im: -bound }]
-        assert headroom(w, large)
+        let w = Block { re: bound, im: -bound }
+        assert headroom(peak_component(w), large)
         for i in 0..4u64 {
             let high = [0.0f64; 4]
             high[i] = limit + 1.0
-            w[0].im = -std.simd.f64x4.from_array(high)
-            assert !headroom(w, large)
+            w.im = -std.simd.f64x4.from_array(high)
+            assert !headroom(peak_component(w), large)
         }
     }
 }

@@ -283,7 +283,7 @@ The output error limits were 2e−5 for f32 and 2e−12 for f64. For each paired
 
 A separate reference run passed 6,840 comparisons per configuration on both native hosts and with scalar and SIMD128 WebAssembly on Node and Bun. Linux also passed generic x86 tests with and without fused products, Bun with SIMD disabled, both guard modes and ThreadSanitizer. A separate workspace using Blood 0.0.23 passed the 52 release tests. All timed comparisons used 0.0.22.
 
-In a test-only workspace, 23 state and property tests ran with 11 additional seeded suites of 512 cases each. For the code below, Blood 0.0.22 proved 2,424 checks and kept 807 dynamic. All 87 loop checks in the four f32 eight-lane split butterflies were proved. The profile excluded 21 non-closed functions and 65 of 424 definitions had no checked body. These checks concern program safety. The independent numerical comparisons test accuracy.
+In a test-only workspace, 24 state and property tests ran with 11 additional seeded suites of 512 cases each. For the code below, Blood 0.0.22 proved 2,431 checks and kept 799 dynamic. All 87 loop checks in the four f32 eight-lane split butterflies were proved. The profile excluded 22 non-closed functions and 65 of 426 definitions had no checked body. These checks concern program safety. The independent numerical comparisons test accuracy.
 
 ```sh
 blood profile --prove fft/real/lib.blood fft/real/grid.blood fft/real/plan.blood \

@@ -156,28 +156,32 @@ Use the [row driver](../bench/suite/README.md#transform-rows) with seeds 0–4. 
 
 ## Fixed-point transforms
 
-The first two stages use rounded averages and quarter turns, retaining the intermediate rounding and saturation. Native plans [split Q31 coefficients](precision.md#fixed-point) to preserve exact rounding in binary64 lanes. The plans also check whether a tile has enough headroom to omit saturation. The timing inputs have this headroom. Full-scale inputs can take longer. At 1,024 points this saved 79% / 75% of the time on Intel and 61% / 36% on Apple for Q15 / Q31. Blood was faster than CMSIS-DSP on three of four Intel Q15 lengths. CMSIS-DSP won all Q31 comparisons and all Apple Q15 comparisons. Its integer arithmetic has different rounding behavior. At 1,024 points the largest relative L2 errors on these inputs were 0.00142 and 2.14e−8 for Blood and 0.00401 and 8.33e−8 for CMSIS-DSP across the two hosts. A separate comparison against the v0.4.0 fixed-point code reproduced every output bit in 350 cases per format on each host, including extreme inputs and lengths from 2 to 16,384.
+The first two stages use rounded averages and quarter turns, retaining the intermediate rounding and saturation. Native plans [split Q31 coefficients](precision.md#fixed-point) to preserve exact rounding in binary64 lanes. The plans also check whether a tile has enough headroom to omit saturation. The timing inputs have this headroom. Full-scale inputs can take longer. Q31 shares the exact residual between both outputs and rounds each independently. The native path now uses packed stages for tiles of up to 4,096 points. At 4,096 points, the probe recorded 163,728 bytes of cumulative heap allocation during planning, up from 32,776 for v0.4.0 on each host. This includes temporary roots. The vector workspace uses up to 64 KiB of stack.
 
-Use the [precision procedure](precision-results.md#procedure) and [CMSIS-DSP adapter](../bench/precision/peers.sh) with one worker. Five seeded inputs (0–4) per direction share the same exactly representable components. Sum the forward and independent inverse means per seed. Times are median µs with the Blood minimum and maximum in brackets. Ratios divide the medians. Both directions include 1/n. The v0.4.0 column uses the unchanged v0.4.0 fixed-point kernels in the development workspace. A smaller time ratio favors Blood.
+A separate stripped Q31 client built a 4,096-point plan and checked a forward and inverse impulse at offset one. With the [footprint flags](../scripts/footprint.py), its size rose from 90,976 to 101,152 bytes on Intel Linux, 117,744 to 134,224 on macOS and 13,175 to 14,542 on WASI. These clients use the optional precision package. The compiler can discard the packed stages on WebAssembly.
+
+At 1,024 points the Q15 / Q31 pair times were 0.213× / 0.190× those of v0.4.0 on Intel and 0.342× / 0.458× on Apple. Blood was faster than CMSIS-DSP at all four Intel Q15 lengths and the two largest Intel Q31 lengths. CMSIS-DSP won both shorter Intel Q31 comparisons and all eight Apple comparisons. Its integer arithmetic has different rounding behavior. At 1,024 points the largest relative L2 errors on these inputs were 0.00142 and 2.14e−8 for Blood and 0.00401 and 8.33e−8 for CMSIS-DSP across the two hosts. A separate comparison against the v0.4.0 fixed-point code reproduced every output bit in 350 cases per format on each host, including extreme inputs and lengths from 2 to 16,384.
+
+Use the [precision build](precision-results.md#procedure) and [CMSIS-DSP adapter](../bench/precision/peers.sh) with one worker. This panel runs all three implementations in one process per host. For each direction, use NumPy’s `default_rng([n, inverse, seed])` with inverse 0 or 1 and seeds 0–4. Draw 2n integers from −64 through 64 and divide by 128 for identical, exactly representable interleaved inputs. Shuffle the three implementations for each seed and direction. After one warm call, time `max(4, 131072 // n)` calls with input preservation, excluding setup and conversion. Sum the forward and independent inverse means per seed. Times are median µs with the Blood minimum and maximum in brackets. Ratios divide the medians. Both directions include 1/n. The v0.4.0 column uses the unchanged v0.4.0 fixed-point kernels in the development workspace. A smaller time ratio favors Blood.
 
 | Host | Format | Points | v0.4.0 µs | v0.4.1 µs [range] | CMSIS-DSP µs | vs v0.4.0 | vs CMSIS-DSP |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Intel | Q15 | 32 | 0.582 | 0.207 [0.203–0.21] | 0.244 | 0.355 | 0.847 |
-| Intel | Q15 | 256 | 6.946 | 1.731 [1.683–1.739] | 2.475 | 0.249 | 0.7 |
-| Intel | Q15 | 1024 | 34.05 | 7.215 [6.947–7.628] | 12.646 | 0.212 | 0.57 |
-| Intel | Q15 | 4096 | 164.067 | 63.056 [62.114–64.718] | 61.627 | 0.384 | 1.023 |
-| Intel | Q31 | 32 | 0.804 | 0.273 [0.262–0.278] | 0.135 | 0.34 | 2.019 |
-| Intel | Q31 | 256 | 9.751 | 2.598 [2.537–2.717] | 2.103 | 0.266 | 1.235 |
-| Intel | Q31 | 1024 | 47.816 | 11.734 [11.116–11.877] | 10.372 | 0.245 | 1.131 |
-| Intel | Q31 | 4096 | 232.264 | 85.295 [84.616–87.701] | 50.928 | 0.367 | 1.675 |
-| Apple | Q15 | 32 | 0.47 | 0.285 [0.267–0.297] | 0.029 | 0.607 | 9.986 |
-| Apple | Q15 | 256 | 5.871 | 2.702 [2.63–2.795] | 0.4 | 0.46 | 6.749 |
-| Apple | Q15 | 1024 | 29.689 | 11.438 [11.28–11.829] | 2.031 | 0.385 | 5.631 |
-| Apple | Q15 | 4096 | 141.809 | 66.862 [66.48–68.344] | 9.844 | 0.471 | 6.792 |
-| Apple | Q31 | 32 | 0.416 | 0.322 [0.319–0.345] | 0.034 | 0.772 | 9.34 |
-| Apple | Q31 | 256 | 5.135 | 3.507 [3.469–3.554] | 0.461 | 0.683 | 7.608 |
-| Apple | Q31 | 1024 | 25.322 | 16.209 [16.117–16.58] | 2.305 | 0.64 | 7.033 |
-| Apple | Q31 | 4096 | 120.15 | 80.866 [80.003–81.956] | 11.062 | 0.673 | 7.31 |
+| Intel | Q15 | 32 | 0.608 | 0.205 [0.202–0.233] | 0.253 | 0.338 | 0.814 |
+| Intel | Q15 | 256 | 7.234 | 1.915 [1.775–2.249] | 2.613 | 0.265 | 0.733 |
+| Intel | Q15 | 1024 | 35.263 | 7.508 [7.221–7.824] | 13.069 | 0.213 | 0.574 |
+| Intel | Q15 | 4096 | 175.859 | 33.581 [32.897–126.976] | 67.66 | 0.191 | 0.496 |
+| Intel | Q31 | 32 | 0.847 | 0.23 [0.219–0.248] | 0.147 | 0.272 | 1.571 |
+| Intel | Q31 | 256 | 10.456 | 2.281 [2.119–3.602] | 2.254 | 0.218 | 1.012 |
+| Intel | Q31 | 1024 | 50.478 | 9.588 [8.726–10.489] | 10.965 | 0.19 | 0.874 |
+| Intel | Q31 | 4096 | 248.138 | 48.275 [44.867–49.525] | 57.806 | 0.195 | 0.835 |
+| Apple | Q15 | 32 | 0.472 | 0.249 [0.248–0.253] | 0.029 | 0.527 | 8.704 |
+| Apple | Q15 | 256 | 5.946 | 2.379 [2.32–2.412] | 0.4 | 0.4 | 5.941 |
+| Apple | Q15 | 1024 | 29.619 | 10.133 [10.063–10.308] | 1.969 | 0.342 | 5.147 |
+| Apple | Q15 | 4096 | 140.411 | 47.061 [46.349–47.319] | 9.75 | 0.335 | 4.827 |
+| Apple | Q31 | 32 | 0.415 | 0.252 [0.245–0.258] | 0.034 | 0.606 | 7.412 |
+| Apple | Q31 | 256 | 5.125 | 2.552 [2.448–2.594] | 0.451 | 0.498 | 5.656 |
+| Apple | Q31 | 1024 | 25.203 | 11.551 [11.475–11.618] | 2.32 | 0.458 | 4.978 |
+| Apple | Q31 | 4096 | 119.566 | 56.712 [56.395–57.535] | 11.156 | 0.474 | 5.083 |
 
 ## Nonuniform transforms
 

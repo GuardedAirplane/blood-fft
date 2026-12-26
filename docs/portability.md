@@ -1,6 +1,6 @@
 # Choosing a build and a plan
 
-This guide covers [v0.4.0](../README.md#quick-start) with Blood 0.0.22. Pin all FFT dependencies to the same tag. The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
+This guide covers [v0.4.1](../README.md#quick-start) with Blood 0.0.22. Pin all FFT dependencies to the same tag. The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
 
 **Choose a compatible executable before starting it.** The compiler sets the instruction baseline for the whole program. A planner can only change how that program uses memory and workers. In particular, a Portable plan inside an AVX2 executable still needs AVX2. For a single binary, build for the least capable deployment target. Check the [Blood defaults](https://github.com/anomalyco/blood/blob/v0.0.22/docs/blood-defaults.md#cpu) and [supported targets](https://github.com/anomalyco/blood/blob/v0.0.22/docs/targets.md) for the pinned compiler.
 
@@ -43,7 +43,7 @@ Omitting the second argument on a v3-only CPU gives Portable, losing the wide gr
 
 The [v4 probe](https://github.com/anomalyco/blood/blob/v0.0.22/std/cpu.blood) includes OS-enabled ZMM state. It returns false on generic builds. The hint never enables a wider instruction. Give each build a distinct cache identity, including compiler flags, CPU features and the actual worker pool.
 
-Instant counts bytes at the chosen precision. On Avx2 and Avx512, a grid needs at least 1 MiB of real input, eight rows, eight samples per row and a requested limit of at least four workers to choose four workers. A 256 × 512 grid qualifies in f64 and stays serial in f32. Batches lack the outer strided transforms and keep their earlier policy. Instant cannot inspect the pool. Match the limit to its actual width. A width of one runs a grid serially, but a two-thread pool can still execute four tasks. Use one for the smallest workspace. The [planning guide](planning.md) records the earlier behavior and offline choices.
+Instant counts bytes at the chosen precision. On Avx2 and Avx512, a grid needs at least 1 MiB of real input, eight rows, eight samples per row and a requested limit of at least four workers to choose four workers. A 256 × 512 grid qualifies in f64 and stays serial in f32. These profiles process a single large binary row serially under Instant. Timed search and explicit parallel calls can still split the row. Ordinary batches stay serial under Instant. Rader batches have a separate rule. Instant cannot inspect the pool. Match the limit to its actual width. A width of one runs a grid serially, but a two-thread pool can still execute four tasks. Use one for the smallest workspace. The [planning guide](planning.md) records the earlier behavior and offline choices.
 
 ## WebAssembly
 
@@ -65,7 +65,7 @@ instance.exports.__wasm_call_ctors?.()
 
 This example assumes a freestanding module without imports and a server sending `application/wasm`. The scalar variant still needs Blood's other WebAssembly features such as bulk memory. The same choice of CPU flags works for WASI. Both builds use one worker with Blood 0.0.22. Grid and batch plans skip the private worker buffers. The planner skips parallel candidates, including quarter splits, even if the caller requests more workers. Use Instant or a compatible record where a live clock is unavailable.
 
-All targets use the same butterflies and twiddles. [Single-precision packet operations](../fft/real/single/vectors.blood) keep four real and four imaginary lanes separate on WebAssembly and in the unfused generic build. Other native builds can combine the two halves for real coefficients. Standard WebAssembly uses separate multiply and add, so expect small rounding differences from native fused operations.
+Eligible wide-vector native profiles have an additional [eight-lane f32 path](real-plans.md). [Single-precision packet operations](../fft/real/single/vectors.blood) keep four real and four imaginary lanes separate on WebAssembly and in the unfused generic build. Other native builds can combine the two halves for real coefficients. Standard WebAssembly uses separate multiply and add, so expect small rounding differences from native fused operations.
 
 ## Reproducing the checks
 

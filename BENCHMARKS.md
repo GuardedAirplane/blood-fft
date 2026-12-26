@@ -1,6 +1,6 @@
 # Reproducing the measurements
 
-See [CPU and WebAssembly results](docs/portability-results.md) for v0.2.0. For version 0.1.0 see [planner measurements](docs/planning.md). For the earlier multi-library suite, see [native comparisons and graphs](docs/comparisons.md) and the [build and measurement guide](bench/suite/README.md). The 38 historical lengths below were used during tuning and do not predict the broader results.
+Start with the [v0.4.1 comparisons](docs/performance-041.md) and [regression checks](#v041-regression-checks). See [CPU and WebAssembly results](docs/portability-results.md) for v0.2.0. For version 0.1.0 see [planner measurements](docs/planning.md). For the earlier multi-library suite, see [native comparisons and graphs](docs/comparisons.md) and the [build and measurement guide](bench/suite/README.md). The 38 historical lengths below were used during tuning and do not predict the broader results.
 
 Use Blood 0.0.22 and Python 3. Run [the verification suite](check-work.sh) before timing. The Rust comparator uses Cargo, Rust 1.101.0 and the checked-in benchmark lockfile. Rust and NumPy are development tools, never dependencies of the Blood package.
 
@@ -246,3 +246,82 @@ Ratios are current ÷ prior warm Instant time. Brackets span process medians. St
 | WASI | 24,584 / 29,278 | 168,467 / 201,900 |
 
 The optional shared library with its runtime and all seven exports was 334,360 bytes on Linux and 317,034 bytes on Apple as built by the [native guide](docs/bindings.md). These shared library sizes are before separate stripping and exclude the Python interpreter, NumPy and MPI.
+
+## v0.4.1 regression checks
+
+The [performance report](docs/performance-041.md) compares v0.4.1 with [v0.4.0](https://github.com/GuardedAirplane/blood-fft/tree/v0.4.0) and external libraries. It includes setup costs, warm times, uncertainty, the full Focus breakdown, the one-dimensional Broad panel, nonuniform accuracy and GPU transfers. The new transforms change floating-point evaluation order. Rebuild planner caches for this version.
+
+Each validation sample contained 128 lengths and was retired immediately. We chose optimizations using public benchmarks only. Earlier median warm time ratios against v0.4.0 are shown below. Samples differ between rows, so the ratios cannot measure the effect of an individual change.
+
+| Earlier builds | Intel f32 / f64 | Apple f32 / f64 |
+|---|---:|---:|
+| Initial candidate | 0.996 / 0.998 | 0.969 / 0.989 |
+| Reduced convolution padding | 0.874 / 0.908 | 0.856 / 0.954 |
+| Revised prime and vector kernels | 0.659 / 0.720 | 0.672 / 0.794 |
+| Restored blocking for large convolutions | 0.782 / 0.772 | 0.751 / 0.795 |
+| Composite opening pass | 0.772 / 0.781 | 0.767 / 0.819 |
+| Current binaries, first run | 0.669 / 0.720 | 0.685 / 0.744 |
+
+A fixed-point benchmark overlapped the end of the first grid diagnostic for the current binaries. We repeated the entire validation in isolation with the same binaries and a fresh sample.
+
+For the final build we froze the policy, binaries and regression criteria before choosing 128 fresh lengths across [four bands](bench/suite/README.md). We excluded all eighteen previous draws, Broad, reference lengths and the 83 direct wide-vector cases. Both hosts used the same lengths with five shuffled processes. One worker ran the rows. Up to four workers ran a diagnostic on 16 grids. We checked forward, independent inverse, round trip, input preservation and finite results. The preselected serial limit was 1.05× v0.4.0 Instant time for each host and precision. Grids had an accuracy requirement only.
+
+Ratios compare warm Instant plans. The first column of ratios reports the median of per-shape paired medians with the range of process medians in brackets. The second divides each current median by the fastest previous median for that shape before taking the median across shapes. Previous choices include the portable plan and eligible compact plan on rows or one and four workers on grids. Counts outside 0.97–1.03 are descriptive. The last column is the worst peak-relative or relative L2 error over both versions.
+
+| Host | Case | Precision | vs previous Instant | vs best previous | Faster / slower | Worst error |
+|---|---|---|---:|---:|---:|---:|
+| Intel | row | f32 | 0.601 [0.584–0.617] | 0.613 | 116 / 1 | 1.23e-06 |
+| Intel | row | f64 | 0.661 [0.642–0.669] | 0.658 | 106 / 3 | 8.94e-15 |
+| Intel | grid | f32 | 0.556 [0.532–0.594] | 0.544 | 16 / 0 | 8.27e-07 |
+| Intel | grid | f64 | 0.599 [0.518–0.699] | 0.594 | 16 / 0 | 2.25e-15 |
+| Apple | row | f32 | 0.628 [0.624–0.633] | 0.631 | 123 / 0 | 1.23e-06 |
+| Apple | row | f64 | 0.666 [0.663–0.669] | 0.665 | 112 / 0 | 8.94e-15 |
+| Apple | grid | f32 | 0.559 [0.542–0.572] | 0.557 | 16 / 0 | 8.27e-07 |
+| Apple | grid | f64 | 0.576 [0.561–0.648] | 0.574 | 16 / 0 | 1.88e-15 |
+
+The output error limits were 2e−5 for f32 and 2e−12 for f64. For each paired test we checked the forward transform, a separately generated inverse and the round trip against NumPy. The one-worker medians passed on both hosts. Outside this panel an exact equality check compared serial and parallel forward bins and inverse samples for 141 outer lengths with uneven column splits, in both precisions.
+
+A separate reference run passed 6,840 comparisons per configuration on both native hosts and with scalar and SIMD128 WebAssembly on Node and Bun. Linux also passed generic x86 tests with and without fused products, Bun with SIMD disabled, both guard modes and ThreadSanitizer. A separate workspace using Blood 0.0.23 passed the 52 release tests. All timed comparisons used 0.0.22.
+
+In a test-only workspace, 23 state and property tests ran with 11 additional seeded suites of 512 cases each. For the code below, Blood 0.0.22 proved 2,424 checks and kept 807 dynamic. All 87 loop checks in the four f32 eight-lane split butterflies were proved. The profile excluded 21 non-closed functions and 65 of 424 definitions had no checked body. These checks concern program safety. The independent numerical comparisons test accuracy.
+
+```sh
+blood profile --prove fft/real/lib.blood fft/real/grid.blood fft/real/plan.blood \
+  fft/real/planner.blood fft/real/single/wide.blood fft/real/mixed.blood \
+  fft/real/prime.blood fft/real/complex.blood fft/real/factor.blood \
+  fft/real/trig.blood precision/fixed.blood precision/rotation.blood precision/radix.blood special/nonuniform.blood
+```
+
+### Footprint and setup
+
+The table gives stripped release executable sizes in bytes, v0.4.0 → v0.4.1, from `python3 scripts/footprint.py --planner --transforms --before "$prior"`, with `--wasm` added on Linux. The compact option keeps the smaller binary transform. General plans include additional code for odd lengths, mixed padding and inverse traversal. These clients link no specialist, OpenCL or binding dependencies. The separate [native library](docs/bindings.md) grew from 334,360 to 428,568 bytes on Linux and 317,034 to 383,066 bytes on macOS before stripping.
+
+| Client | Intel Linux | Apple macOS | WASI |
+|---|---:|---:|---:|
+| `PowerOfTwoPlan` f32 | 97,888 → 98,016 | 134,224 → 134,224 | 24,584 → 24,576 |
+| `PowerOfTwoPlan` f64 | 98,592 → 98,592 | 134,224 → 134,224 | 29,278 → 29,274 |
+| `Plan` f32 | 180,832 → 265,952 | 199,952 → 265,648 | 168,467 → 222,762 |
+| `Plan` f64 | 195,936 → 246,112 | 199,952 → 249,232 | 201,900 → 267,933 |
+| `NdPlan` f64 | 219,552 → 317,280 | 232,800 → 298,512 | 213,312 → 291,284 |
+| `ParallelPlan` f64 | 561,192 → 626,024 | 464,400 → 513,696 | 352,939 → 453,586 |
+| `ComplexPlan` f32 | 214,816 → 291,040 | 232,800 → 282,096 | 149,047 → 217,377 |
+| `ComplexPlan` f64 | 227,040 → 285,600 | 232,800 → 282,080 | 161,494 → 243,672 |
+| `RealPlan` f32 | 318,752 → 400,992 | 298,544 → 364,256 | 238,216 → 303,676 |
+| `RealPlan` f64 | 332,192 → 392,480 | 298,528 → 347,824 | 271,360 → 349,487 |
+| `TrigPlan` f32 | 301,152 → 400,672 | 282,144 → 347,888 | 240,015 → 298,179 |
+| `TrigPlan` f64 | 314,208 → 397,152 | 298,560 → 347,856 | 273,225 → 343,522 |
+
+The next table gives cumulative Blood heap bytes during plan construction, including temporaries. Each pair shows v0.4.0 → v0.4.1. These are neither live bytes after setup nor peak process memory. Measure the change in `std.perf.heap_bytes()` across one constructor, preparing all user inputs first. The CPU profile was Avx2 or Neon for single-precision plans. The grid uses the portable default. The batch measurement includes both the planner and its initial parallel plan.
+
+| Constructor | Intel | Apple |
+|---|---:|---:|
+| NUFFT 1,024 points and modes, 1e−2 | 249,241 → 191,009 | 249,241 → 191,009 |
+| NUFFT 1,024 points and modes, 1e−12 | 249,241 → 371,761 | 249,241 → 371,761 |
+| f32 row 31 | 2,904 → 2,832 | 2,904 → 2,832 |
+| f32 row 1,024 | 10,400 → 10,504 | 10,400 → 10,400 |
+| f32 row 48,000 | 492,440 → 486,336 | 492,440 → 492,432 |
+| f64 grid 15 × 64 | 12,136 → 15,048 | 12,136 → 15,048 |
+| f64 grid 256 × 64 | 149,312 → 178,960 | 149,312 → 178,960 |
+| f32 batch 64 × 1,024, four-worker budget | 10,536 → 10,640 | 552,848 → 553,360 |
+
+Column strips need extra tables and work packets. The batch policy keeps ordinary batches serial on this Intel profile. Splitting the example batch across four workers in a development build cost over 550,000 bytes at setup for private buffers and gave inconsistent gains. NUFFT setup uses a smaller grid and more bytes per input point, so its cost depends on tolerance and the ratio of positions to modes.

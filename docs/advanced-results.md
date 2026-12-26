@@ -1,5 +1,7 @@
 # Blood FFT v0.4.0 results and limits
 
+See the [v0.4.1 performance report](performance-041.md) for updated CPU, GPU and nonuniform transform comparisons.
+
 ## Choosing a path
 
 Use [ordinary Blood plans](real-plans.md) for repeated transforms. The core has no dependency, FFI or capability grants. Add [special](special.md) for irregular points or a zoomed frequency band. The [native interface](bindings.md) trades per-call setup and copies for simple buffer ownership. Its Python adapters handle distributed arrays with MPI and files larger than memory. Only the MPI adapter needs mpi4py.
@@ -75,7 +77,7 @@ For the bound series, put the five-run loop outside the rank loop and use `mpiru
 
 ## Coverage across releases
 
-- [CPU comparisons](portability-results.md) include RustFFT/RealFFT, FFTW, oneMKL, AOCL-FFTZ, PFFFT, CMSIS-DSP and Accelerate. The [README table](../README.md#performance) retains the v0.2.0 matched shapes. Blood often wins single-worker real pairs against RealFFT. PFFFT has lower median times on both machines and oneMKL has a substantial lead on the earlier four-worker panel.
+- [CPU comparisons](portability-results.md) include RustFFT/RealFFT, FFTW, oneMKL, AOCL-FFTZ, PFFFT, CMSIS-DSP and Accelerate. The v0.4.0 README used those v0.2.0 measurements. See [current comparisons](performance-041.md) for v0.4.1. Blood often wins single-worker real pairs against RealFFT. In the earlier measurements, PFFFT had lower median times on both machines and oneMKL led the four-worker panel.
 - [Precision experiments](precision-results.md) compare fixed point with CMSIS-DSP and extended precision with FFTW. See [other transforms](transform-results.md) for complex and real-to-real measurements. [Streaming](streaming.md) covers CPU STFT and FIR processing.
 - [OpenCL measurements](../bench/gpu/README.md) cover f32 GPU batches on NVIDIA, Intel and Apple, with v0.3.0 head-to-head timings against cuFFT and VkFFT on NVIDIA. Resident Blood execution was slower. Transfers narrowed the gap. Apple OpenCL is deprecated, and only host elapsed time was reliable there.
 - [The v0.4.0 regression panel](../BENCHMARKS.md#v040-regression-checks) found single-worker medians within 0.1% of v0.3.0, with unchanged stripped core clients. Native, Node and Bun checks each ran 6,840 independent core comparisons per configuration, including SIMD128 and scalar WebAssembly. These engine results apply to the core, not the native adapters.

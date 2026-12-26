@@ -3,7 +3,7 @@ namespace fft.cache
 test "a failed atomic replacement preserves the last usable choice" {
     provide { std.sim.SimDisk, std.sys.SimFs } {
         let key = fft.CacheKey { machine: 1, build: 2 }
-        let p = fft.real.Planner.row(33)?
+        let p = fft.real.Planner.row(37)?
         assert p.select(1) && save("/choice", p, key)?
         let expected = p.choice()
         assert p.select(0)

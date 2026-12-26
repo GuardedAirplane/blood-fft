@@ -1,0 +1,226 @@
+/// A block of four exact fixed-point butterflies in binary64 lanes.
+namespace fft.precision
+
+priv const FIXED_TILE: u64 = 1024
+
+@derive(Copy)
+priv struct Block { re: simd<f64, 4>, im: simd<f64, 4> }
+priv struct Rotation { hi: Block, lo: Block }
+
+priv fn blank() -> Block {
+    let z = std.simd.f64x4.splat(0.0)
+    Block { re: z, im: z }
+}
+
+/// Preserve every bit of the integer coefficients. Include the factor
+/// of two from the per-stage normalization in each part of the rotation.
+priv fn rotations(roots: [Complex<i64>]) -> Vec<Rotation> requires roots.len() >= 8 {
+    let limit = std.num.min(2 * roots.len(), FIXED_TILE)
+    let out: Vec<Rotation> = Vec.new()
+    out.reserve(limit / 4 - 1)
+    let half = 4u64
+    while half < limit {
+        let stride = roots.len() / half
+        for i in 0..half / 4 {
+            let r = [0.0f64; 4]
+            let s = [0.0f64; 4]
+            let x = [0.0f64; 4]
+            let y = [0.0f64; 4]
+            for j in 0..4u64 {
+                let w = roots[(4 * i + j) * stride]
+                let a = (w.re + 32768) >> 16
+                let b = (w.im + 32768) >> 16
+                r[j] = a.to_f64() / 65536.0
+                s[j] = b.to_f64() / 65536.0
+                x[j] = (w.re - (a << 16)).to_f64() / 4294967296.0
+                y[j] = (w.im - (b << 16)).to_f64() / 4294967296.0
+            }
+            out.push(Rotation {
+                hi: Block { re: std.simd.f64x4.from_array(r), im: std.simd.f64x4.from_array(s) }
+                lo: Block { re: std.simd.f64x4.from_array(x), im: std.simd.f64x4.from_array(y) }
+            })
+        }
+        half *= 2
+    }
+    move out
+}
+
+@inline(always)
+priv fn rotated_block(b: Block, w: Block, inverse: bool) -> Block {
+    let s = if inverse { -w.im } else { w.im }
+    if fft.split_products() {
+        return Block { re: b.re * w.re - b.im * s, im: b.im * w.re + b.re * s }
+    }
+    Block {
+        re: std.simd.f64x4.fma(-b.im, s, b.re * w.re)
+        im: std.simd.f64x4.fma(b.re, s, b.im * w.re)
+    }
+}
+
+/// The spacing at 1.5 * 2^52 is one. For Q31 the full product may
+/// exceed 53 bits, so split off an even integer using spacing two.
+/// The residue plus the low product has fewer than 49 significant bits.
+/// Restoring an even integer preserves parity at every half-way tie.
+@inline(always)
+priv fn quantize(v: simd<f64, 4>, low: simd<f64, 4>, large: bool, clip: bool) -> simd<f64, 4> {
+    let one = std.simd.f64x4.splat(6755399441055744.0)
+    if large {
+        let two = one + one
+        let base = (v + two) - two
+        let tail = (v - base) + low
+        let result = base + ((tail + one) - one)
+        if !clip { return result }
+        return std.simd.f64x4.clamp(result, -2147483648.0, 2147483647.0)
+    }
+    if !clip { return (v + one) - one }
+    std.simd.f64x4.clamp((v + one) - one, -32768.0, 32767.0)
+}
+
+@inline(always)
+priv fn block_stage(mut x: [Block], w: [Rotation], large: bool, inverse: bool, clip: bool)
+    requires x.len() == 2 * w.len() {
+    for i in 0..w.len() {
+        let a = x[i]
+        let b = x[i + w.len()]
+        let hi = w[i].hi
+        let lo = w[i].lo
+        let turns = if large { hi } else { Block { re: hi.re + lo.re, im: hi.im + lo.im } }
+        let u = rotated_block(b, turns, inverse)
+        let v = if large { rotated_block(b, lo, inverse) } else { blank() }
+        x[i] = Block {
+            re: quantize(combine(a.re, u.re), v.re, large, clip)
+            im: quantize(combine(a.im, u.im), v.im, large, clip)
+        }
+        x[i + w.len()] = Block {
+            re: quantize(combine(a.re, -u.re), -v.re, large, clip)
+            im: quantize(combine(a.im, -u.im), -v.im, large, clip)
+        }
+    }
+}
+
+priv fn block_passes<T: Copy + Fixed>(mut data: [Complex<T>], mut work: [Block], table: [Rotation], inverse: bool)
+    requires work.len() >= 4 && table.len() + 1 == work.len() && data.len() % (work.len() * 4) == 0 {
+    let n = work.len()
+    for group in 0..data.len() / (4 * n) {
+        let start = 4 * n * group
+        if data.len() == 4 * n {
+            opening(data, mut work, inverse)
+        } else {
+            for i in 0..n { work[i] = load_block(data, start + 4 * i) }
+        }
+        if headroom(work, std.mem.size_of<T>() == 4) {
+            block_chain(mut work, table, std.mem.size_of<T>() == 4, inverse, false)
+        } else {
+            block_chain(mut work, table, std.mem.size_of<T>() == 4, inverse, true)
+        }
+        for i in 0..n {
+            let v = work[i]
+            for j in 0..4u64 {
+                data[start + 4 * i + j] = Complex {
+                    re: Fixed.clamped(v.re.lane(j))
+                    im: Fixed.clamped(v.im.lane(j))
+                }
+            }
+        }
+    }
+}
+
+@inline(never)
+priv fn compact_stages<T: Copy + Fixed>(mut data: [Complex<T>], table: [Rotation], tile: u64, inv: bool) {
+    let x = [blank(); 32]
+    block_passes(mut data, mut x[..tile / 4], table, inv)
+}
+
+@inline(never)
+priv fn blocked_stages<T: Copy + Fixed>(mut data: [Complex<T>], table: [Rotation], tile: u64, inv: bool) {
+    let x = [blank(); 256]
+    block_passes(mut data, mut x[..tile / 4], table, inv)
+}
+
+@inline(always)
+priv fn load_block<T: Copy + Fixed>(data: [Complex<T>], start: u64) -> Block {
+    let r = [0.0f64; 4]
+    let s = [0.0f64; 4]
+    for j in 0..4u64 {
+        let z = data[start + j]
+        r[j] = Fixed.widen(z.re).to_f64()
+        s[j] = Fixed.widen(z.im).to_f64()
+    }
+    Block { re: std.simd.f64x4.from_array(r), im: std.simd.f64x4.from_array(s) }
+}
+
+@inline(always)
+priv fn halved(v: simd<f64, 4>, large: bool) -> simd<f64, 4> {
+    let unit = std.simd.f64x4.splat(6755399441055744.0)
+    let r = (v * std.simd.f64x4.splat(0.5) + unit) - unit
+    if large { std.simd.f64x4.clamp(r, -2147483648.0, 2147483647.0) }
+    else { std.simd.f64x4.clamp(r, -32768.0, 32767.0) }
+}
+
+@inline(always)
+priv fn first_pair(a: Block, b: Block, large: bool) -> (Block, Block) {
+    (Block { re: halved(a.re + b.re, large), im: halved(a.im + b.im, large) },
+     Block { re: halved(a.re - b.re, large), im: halved(a.im - b.im, large) })
+}
+
+@inline(always)
+priv fn column(a: Block, b: Block, c: Block, d: Block, j: u64) -> Block {
+    Block {
+        re: std.simd.f64x4.from_array([a.re.lane(j), b.re.lane(j), c.re.lane(j), d.re.lane(j)])
+        im: std.simd.f64x4.from_array([a.im.lane(j), b.im.lane(j), c.im.lane(j), d.im.lane(j)])
+    }
+}
+
+/// Four adjacent inputs in each quarter give four independent groups.
+/// Fold the bit reversal into their destination, preserving both roundings.
+priv fn opening<T: Copy + Fixed>(data: [Complex<T>], mut work: [Block], inverse: bool)
+    requires data.len() == 4 * work.len() && work.len() >= 4 {
+    let n = work.len()
+    let shift = (n - 1).leading_zeros()
+    let large = std.mem.size_of<T>() == 4
+    for i in 0..n / 4 {
+        let k = 4 * i
+        let (a, b) = first_pair(load_block(data, k), load_block(data, k + 2 * n), large)
+        let (c, d) = first_pair(load_block(data, k + n), load_block(data, k + 3 * n), large)
+        let turn = if inverse { Block { re: -d.im, im: d.re } } else { Block { re: d.im, im: -d.re } }
+        let (p, r) = first_pair(a, c, large)
+        let (q, s) = first_pair(b, turn, large)
+        let j = k.reverse_bits() >> shift
+        work[j] = column(p, q, r, s, 0)
+        work[j + n / 2] = column(p, q, r, s, 1)
+        work[j + n / 4] = column(p, q, r, s, 2)
+        work[j + 3 * n / 4] = column(p, q, r, s, 3)
+    }
+}
+
+/// A component bound of 11/16 leaves 2.77% headroom in modulus.
+/// Each stage grows that bound by less than two integer units, including
+/// rounding the roots and both output components. At most 30 stages run.
+priv fn headroom(work: [Block], large: bool) -> bool {
+    let limit = if large { 1476395008.0 } else { 22528.0 }
+    let peak = std.simd.f64x4.splat(0.0)
+    for x in work {
+        let v = std.simd.f64x4.max(std.simd.f64x4.abs(x.re), std.simd.f64x4.abs(x.im))
+        peak = std.simd.f64x4.max(peak, v)
+    }
+    peak.lane(0) <= limit && peak.lane(1) <= limit && peak.lane(2) <= limit && peak.lane(3) <= limit
+}
+
+@inline(always)
+priv fn block_chain(mut work: [Block], table: [Rotation], large: bool, inverse: bool, clip: bool) {
+    let n = work.len()
+    let span = 1u64
+    while span < n {
+        let w = table[span - 1..2 * span - 1]
+        for j in 0..n / (2 * span) {
+            block_stage(mut work[2 * j * span..2 * (j + 1) * span], w, large, inverse, clip)
+        }
+        span *= 2
+    }
+}
+
+@inline(always)
+priv fn combine(x: simd<f64, 4>, y: simd<f64, 4>) -> simd<f64, 4> {
+    let half = std.simd.f64x4.splat(0.5)
+    if fft.split_products() { x * half + y } else { std.simd.f64x4.fma(x, half, y) }
+}

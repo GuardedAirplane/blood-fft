@@ -33,16 +33,74 @@ def specialize(source: str) -> str:
     return "\n".join(result) + "\n"
 
 
+def single_plan(source: str) -> str:
+    """Wire in the f32-only eight-lane engine beside the shared engines."""
+    hooks = {
+        "    Binary(Packed)": "    Binary(Packed)\n    Wide(Wide)",
+        "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
+        "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && use_wide(n / 2, pick.cpu) {
+        return wide_plan(n)
+    }
+    if pick.kernel is .Binary {""",
+        "        .Binary(p) => packed_forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Binary(p) => packed_forward""",
+        "        .Binary(p) => {": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Binary(p) => {""",
+    }
+    return insert_hooks(source, hooks)
+
+
+def single_mixed(source: str) -> str:
+    """Reuse the real plan's eight-lane kernel for padded complex convolutions."""
+    return insert_hooks(source, {
+        "priv struct Scratch {": "priv struct Scratch {\n    octs: Vec<Oct>",
+        "priv struct Requirements {": "priv struct Requirements {\n    octs: u64",
+        "Requirements { width: 0": "Requirements { octs: 0, width: 0",
+        "    if axis.fft is .Sevens": """    if axis.fft is .Wide(_) { req.octs = std.num.max(req.octs, axis.m / 8) }
+    if axis.fft is .Sevens""",
+        "Scratch { scalar: Vec.filled(req.scalar": "Scratch { octs: Vec.filled(req.octs, oct(quad_zero(), quad_zero())), scalar: Vec.filled(req.scalar",
+        "Scratch { scalar: Vec.filled(s.scalar": "Scratch { octs: Vec.filled(s.octs.len(), oct(quad_zero(), quad_zero())), scalar: Vec.filled(s.scalar",
+        "Scratch { scalar: Vec.new()": "Scratch { octs: Vec.new(), scalar: Vec.new()",
+        "priv enum Network {": "priv enum Network { Wide(Wide),",
+        "    match fft {": """    match fft {
+        .Wide(p) => wide_complex(p, mut work.octs[..line.len() / 8], mut line)""",
+        "make_real_axis(n: u64, kernel: Kernel)": "make_real_axis(n: u64, kernel: Kernel, cpu: fft.Cpu)",
+        "make_axis(count, kernel)": "make_axis(count, kernel, cpu)",
+        "method: Kernel = .General": "method: Kernel = .General, cpu: fft.Cpu = .Portable",
+        "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
+        .Wide(make_wide(2 * m, false))
+    } else if short {""",
+        "        let q = line.len() / 4": """        if a.fft is .Wide(p) {
+            return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint)
+        }
+        let q = line.len() / 4""",
+    })
+
+
+def insert_hooks(source: str, hooks: dict[str, str]) -> str:
+    for anchor, replacement in hooks.items():
+        if source.count(anchor) != 1:
+            raise ValueError(f"Update the single-precision hook for {anchor!r}")
+        source = source.replace(anchor, replacement)
+    return source
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
     sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
+        if src == real / "plan.blood":
+            rendered = single_plan(rendered)
+        if src == real / "mixed.blood":
+            rendered = single_mixed(rendered)
+        if src == real / "trig.blood":
+            rendered = insert_hooks(rendered, {"make_axis(n / 2, .Chirp)": "make_axis(n / 2, .Chirp, cpu)"})
         if args.check:
             if not dest.exists() or dest.read_text() != rendered:
                 raise SystemExit(f"Stale {dest.relative_to(ROOT)}. Run python3 scripts/precision.py")

@@ -12,6 +12,7 @@ pub struct Plan {
 
 priv enum Engine {
     Binary(Packed)
+    Wide(Wide)
     Smooth(SmoothPlan)
     Prime(RealRader)
     General(RealAxis)
@@ -24,7 +25,7 @@ priv struct Workspace {
     scratch: Scratch
 }
 
-priv fn Workspace.new(quads: u64, width: u64) -> Workspace {
+fn Workspace.new(quads: u64, width: u64) -> Workspace {
     Workspace {
         real: Vec.new()
         quads: Vec.filled(quads, quad_zero())
@@ -40,6 +41,9 @@ pub fn Plan.new(n: u64, cpu: fft.Cpu = .Portable) -> Plan fails { Error } {
 }
 
 priv fn make_plan(n: u64, pick: Row) -> Plan {
+    if (pick.kernel is .Binary || pick.kernel is .Packets) && use_wide(n / 2, pick.cpu) {
+        return wide_plan(n)
+    }
     if pick.kernel is .Binary {
         return Plan { n, engine: .Binary(make_packed(n / 2, true, pick.tiled)), work: Workspace.new(binary_scratch(n), 0) }
     }
@@ -52,7 +56,7 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
         work.real = Vec.filled(width, 0.0f32)
         return Plan { n, engine: .Prime(make_real_rader(n, pick.generator)), work: move work }
     }
-    let general = make_real_axis(n, pick.kernel)
+    let general = make_real_axis(n, pick.kernel, pick.cpu)
     let width = axis_width(general.axis)
     let work = Workspace { real: Vec.new(), quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
     Plan { n, engine: .General(move general), work: move work }
@@ -64,7 +68,7 @@ pub fn Plan.bins(p: Plan) -> u64 { p.n / 2 + 1 }
 /// Negative-exponent transform. DC and the even-length Nyquist bin are real.
 pub fn Plan.forward(mut p: Plan, input: [f32], mut bins: [Complex]) fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
-    p.engine.forward(mut p.work, input, mut bins)
+    engine_forward(p.engine, mut p.work, input, mut bins)
 }
 
 priv fn validate_inverse(n: u64, bins: [Complex], length: u64) fails { Error } {
@@ -76,11 +80,12 @@ priv fn validate_inverse(n: u64, bins: [Complex], length: u64) fails { Error } {
 /// Validate endpoints before modifying the output. Odd lengths have no Nyquist bin.
 pub fn Plan.inverse(mut p: Plan, bins: [Complex], mut output: [f32]) fails { Error } {
     validate_inverse(p.n, bins, output.len())?
-    p.engine.inverse(mut p.work, bins, mut output)
+    engine_inverse(p.engine, mut p.work, bins, mut output)
 }
 
-priv fn Engine.forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
     match e {
+        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
         .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
         .Smooth(p) => {
             smooth_transform(p, input, mut w.quads)
@@ -91,14 +96,14 @@ priv fn Engine.forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Com
     }
 }
 
-priv fn Engine.inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
     match e {
-        .Binary(p) => packed_inverse(p, mut w.quads, bins, mut output)
-        .Smooth(p) => {
-            merge(bins, p.turns, mut output)
-            smooth_transform(p, output, mut w.quads)
-            unpack(w.quads, mut output)
+        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Binary(p) => {
+            if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
+            else { packed_inverse(p, mut w.quads, bins, mut output) }
         }
+        .Smooth(p) => smooth_inverse(p, mut w.quads, bins, mut output)
         .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
     }
@@ -111,7 +116,7 @@ pub fn Plan.forward_parallel(mut p: Plan, input: [f32], mut bins: [Complex]) nee
     if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Binary(table) {
         return parallel_forward(table, mut p.work.quads, input, mut bins)
     }
-    p.engine.forward(mut p.work, input, mut bins)
+    engine_forward(p.engine, mut p.work, input, mut bins)
 }
 
 pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f32]) needs { Dispatch } fails { Error } {
@@ -119,7 +124,7 @@ pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f32]) ne
     if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Binary(table) {
         return parallel_inverse(table, mut p.work.quads, bins, mut output)
     }
-    p.engine.inverse(mut p.work, bins, mut output)
+    engine_inverse(p.engine, mut p.work, bins, mut output)
 }
 
 /// Per-worker mutable state is separate from the immutable plan tables.
@@ -131,20 +136,9 @@ priv fn row_workspace(row: Plan) -> Workspace {
 }
 
 priv fn row_forward(row: Plan, mut work: Workspace, x: [f32], mut z: [Complex]) {
-    row.engine.forward(mut work, x, mut z)
+    engine_forward(row.engine, mut work, x, mut z)
 }
 
 priv fn row_inverse(row: Plan, mut work: Workspace, z: [Complex], mut x: [f32]) {
-    row.engine.inverse(mut work, z, mut x)
-}
-
-/// Internal rows with lengths and endpoint reality established by construction.
-priv fn row_forward_inner(mut p: Plan, input: [f32], mut bins: [Complex])
-    requires input.len() == p.n && bins.len() == p.n / 2 + 1 {
-    p.engine.forward(mut p.work, input, mut bins)
-}
-
-priv fn row_inverse_inner(mut p: Plan, bins: [Complex], mut output: [f32])
-    requires output.len() == p.n && bins.len() == p.n / 2 + 1 {
-    p.engine.inverse(mut p.work, bins, mut output)
+    engine_inverse(row.engine, mut work, z, mut x)
 }

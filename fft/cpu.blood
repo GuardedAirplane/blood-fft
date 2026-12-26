@@ -1,4 +1,4 @@
-/// Locality hints only. None of these profiles enables instructions.
+/// Traversal, vector width and scheduling hints. None of these profiles enables instructions.
 namespace fft
 
 @derive(Copy, Eq, Show)

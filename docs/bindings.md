@@ -4,7 +4,7 @@ The native interface is an optional, synchronous f64 subset. Only Blood clients 
 
 ## Build and use the C library
 
-From a v0.4.0 checkout with Blood 0.0.22 and Clang, choose a directory that will hold both the library and its generated C header.
+From a v0.4.1 checkout with Blood 0.0.22 and Clang, choose a directory that will hold both the library and its generated C header.
 
 ```sh
 out=$(mktemp -d)
@@ -16,7 +16,7 @@ clang -std=c11 -I"$out" bindings/example.c -L"$out" -lbfft -Wl,-rpath,"$out" -o 
 "$out/example"
 ```
 
-Use the matching header with the library. [The example](../bindings/example.c) demonstrates a real round trip. On each calling thread, check that `bfft_rt_thread_enter()` returns 0 and call `bfft_rt_thread_leave()` after the last use. Check `bfft_abi() == 1` before calling any transforms. `bfft_version()` packs major, minor and patch into three bytes, high to low (0x000400). An incompatible calling convention or layout requires a new ABI number. Tested on x86-64 Linux and arm64 macOS. Use `BLOOD_CPU=generic` when building for [older x86 processors](portability.md).
+Use the matching header with the library. [The example](../bindings/example.c) demonstrates a real round trip. On each calling thread, check that `bfft_rt_thread_enter()` returns 0 and call `bfft_rt_thread_leave()` after the last use. Check `bfft_abi() == 1` before calling any transforms. `bfft_version()` packs major, minor and patch into three bytes, high to low (0x000401). An incompatible calling convention or layout requires a new ABI number. Tested on x86-64 Linux and arm64 macOS. Use `BLOOD_CPU=generic` when building for [older x86 processors](portability.md).
 
 All lengths next to pointers count **doubles**. Use aligned, native-endian, contiguous buffers. Each complex value is a real double followed by an imaginary double. Lengths must describe the actual storage. The caller owns all buffers, keeps them alive and grants exclusive access to writable memory for the call. Inputs other than the in-place rows must be immutable and disjoint from output. Nothing is retained. Independent calls may run concurrently. Each constructs and drops its own plan, sharing it across rows in a batch. Use Blood plans directly for repeated execution without setup.
 
@@ -88,12 +88,12 @@ See [validation, timings and limitations](advanced-results.md).
 To check the bridge as a Git dependency, first add [the core](../README.md#quick-start) and [special](special.md). Blood requires explicit grants for every exported callback. Blood code can read the ABI constants but must call ordinary plan methods for transforms. The exported functions are native library entry points.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path bridge --name fft.bridge --allow-ffi --allow-callback bfft_abi --allow-callback bfft_czt --allow-callback bfft_irfft --allow-callback bfft_nufft --allow-callback bfft_rfft --allow-callback bfft_rows --allow-callback bfft_version
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path bridge --name fft.bridge --allow-ffi --allow-callback bfft_abi --allow-callback bfft_czt --allow-callback bfft_irfft --allow-callback bfft_nufft --allow-callback bfft_rfft --allow-callback bfft_rows --allow-callback bfft_version
 ```
 
 ```blood
 test "bridge version" {
-    assert fft.bridge.ABI == 1 && fft.bridge.VERSION == 0x000400
+    assert fft.bridge.ABI == 1 && fft.bridge.VERSION == 0x000401
     let p = fft.special.Czt.zoom(1, 1, 0.0, 1.0)?
     assert p.len() == 1
 }

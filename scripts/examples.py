@@ -10,7 +10,7 @@ import tempfile
 from consumer import ROOT
 
 URL = "https://github.com/GuardedAirplane/blood-fft.git"
-TAG = "v0.4.0"
+TAG = "v0.4.1"
 
 
 def snapshot(repo, env):

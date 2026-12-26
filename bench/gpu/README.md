@@ -1,5 +1,7 @@
 # GPU forward timing
 
+See the [v0.4.1 performance report](../../docs/performance-041.md) for updated CPU, GPU and nonuniform transform comparisons.
+
 These v0.3.0 measurements cover in-place, unscaled, complex f32 forward transforms. Each batch has contiguous rows and one shared plan. The probe calls the shipping OpenCL backend from C. It excludes Blood wrapper costs, inverse and filtering. Each comparator uses its native planning interface, one queue or stream, and a resident device allocation. We check all output bins against shifted impulses after each process run.
 
 For 256 rows of 1024 points on the RTX 5090 Laptop GPU, Blood took **11.35 µs resident** and **329 µs with transfers**. cuFFT took 8.07 and 322 µs. Keeping intermediate spectra resident matters more here than the difference in transform time. A single small row pays substantial fixed costs. Measure CPU execution separately for that workload.

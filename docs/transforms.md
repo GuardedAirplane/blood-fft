@@ -3,7 +3,7 @@
 Install the core with Blood 0.0.22 and use the same tag for every FFT package.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path fft --name fft
 blood check
 blood test --release --frozen
 ```
@@ -138,7 +138,7 @@ Existing real plan constructors are unchanged. Rebuild saved choices after upgra
 | `.Length` | Buffer shorter than its required span |
 | `.Endpoint` | Invalid imaginary endpoint in a one-axis real inverse |
 
-Type I and IV use real FFTs of their logical lengths, subject to the same 2³⁰ limit. Types II and III use n-point rows. These limits do not guarantee enough memory. Use finite, suitably scaled inputs so intermediate values are representable. Invalid calls return before writing output.
+Type I uses a real FFT of its logical length. Types II and III use n-point rows. Type IV pairs opposite samples into an n/2-point complex FFT for even n and uses a signed permutation with an n-point real FFT for odd n. Its logical length remains 2n. Each logical extension must fit within 2³⁰ for types I and IV. These limits do not guarantee enough memory. Use finite, suitably scaled inputs so intermediate values are representable. Invalid calls return before writing output.
 
 Construct once per simultaneous stream. Each plan owns reusable scratch and runs serially. A contiguous complex axis can run directly in its destination. A layout that requires reordering stores an index per logical element on each reordered side and stages the data. Irregular higher-rank layouts can require an extra sorted index copy during planning. Real plans reserve a compact spectrum for in-place use. In-place refers to caller storage and does not promise constant auxiliary space.
 

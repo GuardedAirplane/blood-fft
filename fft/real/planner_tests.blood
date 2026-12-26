@@ -28,8 +28,11 @@ test "choice data is exact, bounded and portable between compatible planners" {
 }
 
 test "every row choice reconstructs independent spectra including rectangular chirps" {
-    for n in [1u64, 11, 22, 33, 56, 113, 259, 1001, 4096] {
+    for n in [1u64, 11, 22, 31, 33, 34, 51, 55, 56, 77, 88, 113, 121, 141, 188, 259, 286, 407, 1001, 1331, 4096] {
         let p = Planner.row(n)?
+        // A factor of 47 has period 46, which cannot use the smooth cyclic opening.
+        if n == 141 { assert p.choice().kernel is .HalfChirp }
+        if n == 188 { assert p.choice().kernel is .Chirp }
         for i in 0..p.count() {
             assert p.select(i)
             let plan = p.plan()?
@@ -63,6 +66,17 @@ test "Instant considers precision, layout and worker limit before splitting a gr
     let single = fft.real.single.Planner.grid([256, 512], 4, .Avx2)?
     let small = Planner.grid([256, 512], 3, .Avx2)?
     let batch = Planner.batch(512, 256, 4, .Avx2)?
+    let blocked = Planner.row(131072, 4, .Avx2)?
+    let small_row = fft.real.single.Planner.row(131072, 4, .Avx2)?
+    let limited = Planner.row(131072, 3, .Avx2)?
+    assert blocked.choice().workers == 1
+    let split = false
+    for i in 0..blocked.count() {
+        assert blocked.select(i)
+        if blocked.choice().workers == 4 { split = true }
+    }
+    assert split == !(std.os.target() is .Wasm)
+    assert small_row.choice().workers == 1 && limited.choice().workers == 1
     let narrow = Planner.grid([4, 32768], 4, .Avx2)?
     let portable = Planner.grid([256, 512], 4)?
     assert single.choice().workers == 1 && small.choice().workers == 1
@@ -76,4 +90,29 @@ test "Instant considers precision, layout and worker limit before splitting a gr
         else { assert !(std.os.target() is .Wasm) }
     }
     assert serial
+}
+
+test "wide single-precision rows preserve natural bin order and inverse scale" {
+    // Radices 2–5, even and odd chirps, a factor of seven on the narrow path
+    // and both sides of the switch to cache-blocked binary transforms.
+    for n in [44u64, 78, 141, 148, 188, 256, 320, 384, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 48000, 65536] {
+        let plan = fft.real.single.Plan.new(n, .Avx2)?
+        let x = Vec.filled(n, 0.0f32)
+        let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        x[n - 3] = 1.0
+        plan.forward(x, mut z)?
+        for k in 0..z.len() {
+            let phase = std.f64.TAU * (3 * k).to_f64() / n.to_f64()
+            let (s, c) = phase.sin_cos()
+            assert (z[k].re.to_f64() - c).abs() < 0.00001
+            assert (z[k].im.to_f64() - s).abs() < 0.00001
+            z[k] = fft.real.single.Complex { re: 0.0, im: 0.0 }
+        }
+        z[n / 2 - 3].im = -0.5 * n.to_f32()
+        plan.inverse(z, mut x)?
+        for k in 0..n {
+            let phase = std.f64.TAU * ((n / 2 - 3) * k % n).to_f64() / n.to_f64()
+            assert (x[k].to_f64() - phase.sin()).abs() < 0.00001
+        }
+    }
 }

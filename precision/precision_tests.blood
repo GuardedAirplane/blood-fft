@@ -88,3 +88,46 @@ test "fixed full complex corners saturate without wrapping" {
     let odd = try DoublePlan.new(7)
     assert odd is .Err(.Length)
 }
+
+test "packed fixed rotations agree exactly with integer products and signed ties" {
+    let edges = [std.i32.MIN, std.i32.MAX, -1i32, 0i32, 1i32, -3i32, 5i32]
+    for n in [16u64, 128, 256, 1024, 2048] {
+        let p = FixedPlan.new(n)?
+        let scalar = make_fixed(n, false)?
+        for dir in [fft.Direction.Forward, .Inverse] {
+            let x = Vec.filled(n, Complex { re: 0i32, im: 0i32 })
+            let y = Vec.filled(n, Complex { re: 0i16, im: 0i16 })
+            for j in 0..n {
+                let re = edges[(3*j + j/7) % 7]
+                let im = edges[(j + j/5) % 7]
+                x[j] = Complex { re, im }
+                y[j] = Complex { re: Fixed.narrow(re.to_i64()), im: Fixed.narrow(im.to_i64()) }
+            }
+            let a = x.clone()
+            let b = y.clone()
+            scalar.q31(mut a, dir)?
+            scalar.q15(mut b, dir)?
+            p.q31(mut x, dir)?
+            p.q15(mut y, dir)?
+            for j in 0..n {
+                assert a[j].re == x[j].re && a[j].im == x[j].im
+                assert b[j].re == y[j].re && b[j].im == y[j].im
+            }
+        }
+    }
+}
+
+test "headroom cutoff includes both signs and checks every lane" {
+    for large in [false, true] {
+        let limit = if large { 1476395008.0 } else { 22528.0 }
+        let bound = std.simd.f64x4.splat(limit)
+        let w = [blank(), Block { re: bound, im: -bound }]
+        assert headroom(w, large)
+        for i in 0..4u64 {
+            let high = [0.0f64; 4]
+            high[i] = limit + 1.0
+            w[0].im = -std.simd.f64x4.from_array(high)
+            assert !headroom(w, large)
+        }
+    }
+}

@@ -72,6 +72,95 @@ static const char *source = PROGRAM(
     }
 );
 
+// Radix-16 Stockham passes for devices that can assign 16 points per lane.
+// The first radix consumes the remaining one to four bits. A pass
+// reads sixteen contiguous streams and writes the next digit in natural order.
+static const char *stockham = PROGRAM(
+    float2 mul(float2 a, float2 b) {
+        return a.x * b + a.y * (float2)(-b.y, b.x);
+    }
+    float2 rotate_i(float2 a) { return (float2)(a.y, -a.x); }
+    void four(float2 *x, uint s) {
+        float2 a = x[0], b = x[s], c = x[2*s], d = x[3*s];
+        float2 q = rotate_i(b - d);
+        x[0] = (a + c) + (b + d);
+        x[s] = (a - c) + q;
+        x[2*s] = (a + c) - (b + d);
+        x[3*s] = (a - c) - q;
+    }
+    void eight(float2 *x, uint s) {
+        four(x, 2*s);
+        four(x + s, 2*s);
+        float2 a = x[0], b = x[2*s], c = x[4*s], d = x[6*s];
+        float2 e = x[s], f = (x[3*s] + rotate_i(x[3*s])) * 0.7071067811865475f;
+        float2 g = rotate_i(x[5*s]), h = (rotate_i(x[7*s]) - x[7*s]) * 0.7071067811865475f;
+        x[0] = a + e; x[s] = b + f; x[2*s] = c + g; x[3*s] = d + h;
+        x[4*s] = a - e; x[5*s] = b - f; x[6*s] = c - g; x[7*s] = d - h;
+    }
+
+    // Two four-point passes leave the two base-four digits transposed.
+    void sixteen(float2 *x) {
+        four(x, 4); four(x+1, 4); four(x+2, 4); four(x+3, 4);
+        float2 w1 = (float2)(0.923879533f, -0.382683432f);
+        float2 w3 = (float2)(0.382683432f, -0.923879533f);
+        x[5] = mul(x[5], w1);
+        x[6] = (x[6] + rotate_i(x[6])) * 0.707106781f;
+        x[7] = mul(x[7], w3);
+        x[9] = (x[9] + rotate_i(x[9])) * 0.707106781f;
+        x[10] = rotate_i(x[10]);
+        x[11] = (rotate_i(x[11]) - x[11]) * 0.707106781f;
+        x[13] = mul(x[13], w3);
+        x[14] = (rotate_i(x[14]) - x[14]) * 0.707106781f;
+        x[15] = -mul(x[15], w1);
+        four(x, 1); four(x+4, 1); four(x+8, 1); four(x+12, 1);
+    }
+    uint slot(uint j) { return 4*(j & 3) + j/4; }
+    // Spread neighboring 16-point strips over different memory banks.
+    uint swizzle(uint i) { return i ^ (i >> 4); }
+    __attribute__((reqd_work_group_size(N/16, 1, 1)))
+    kernel void transform(global float2 *data, global const float2 * restrict turn, uint op, global const float2 * restrict gains) {
+        local float2 x[N];
+        uint lane = get_local_id(0);
+        data += get_group_id(0) * N;
+        float2 sign = (float2)(1.0f, op == 1 ? -1.0f : 1.0f);
+        float2 v[16];
+        for (uint b = 0; b < 16/FIRST; b++) {
+            uint i = lane + b*(N/16);
+            for (uint j = 0; j < FIRST; j++) v[j] = data[i + j*(N/FIRST)] * sign;
+            if (FIRST == 16) sixteen(v);
+            if (FIRST == 8) eight(v, 1);
+            if (FIRST == 4) four(v, 1);
+            if (FIRST == 2) {
+                float2 a = v[0], b1 = v[1];
+                v[0] = a + b1; v[1] = a - b1;
+            }
+            for (uint j = 0; j < FIRST; j++) x[swizzle(i*FIRST+j)] = v[FIRST == 16 ? slot(j) : j];
+        }
+        for (uint h = FIRST; h < N; h *= 16) {
+            uint k = lane & (h - 1);
+            // j = 4r + c. Form the powers from two host-rounded roots.
+            uint base = 2 * ((h - FIRST) / 15);
+            float2 u = turn[base + k], w = turn[base + h + k];
+            float2 c[4] = {(float2)(1,0), u, mul(u,u), mul(mul(u,u),u)};
+            float2 r[4] = {(float2)(1,0), w, mul(w,w), mul(mul(w,w),w)};
+            barrier(CLK_LOCAL_MEM_FENCE);
+            v[0] = x[swizzle(lane)];
+            for (uint j = 1; j < 16; j++)
+                v[j] = mul(x[swizzle(lane + j*(N/16))], mul(c[j%4], r[j/4]));
+            sixteen(v);
+            if (h < N/16) {
+                barrier(CLK_LOCAL_MEM_FENCE);
+                for (uint j = 0; j < 16; j++) x[swizzle(16*(lane-k) + k + j*h)] = v[slot(j)];
+            }
+        }
+        for (uint j = 0; j < 16; j++) {
+            uint i = lane + j*(N/16);
+            data[i] = op == 2 ? mul(v[slot(j)], gains[i]) :
+                      op == 1 ? v[slot(j)] * (float2)(1.0f/N, -1.0f/N) : v[slot(j)];
+        }
+    }
+);
+
 typedef struct {
     cl_context context;
     cl_command_queue queue;
@@ -79,6 +168,7 @@ typedef struct {
     cl_kernel kernel;
     cl_mem data, turns, gains;
     cl_event last;
+    cl_uint operation;
     size_t bytes, row_bytes, global, local;
 } Batch;
 
@@ -119,7 +209,7 @@ static void destroy(Batch *p) {
 
 // A legal kernel work-group size can exceed the limit on its first axis.
 // Implementation-private local memory counts in addition to our row.
-static int configure(Batch *p, cl_device_id device, size_t n) {
+static int configure(Batch *p, cl_device_id device, size_t n, int fast) {
     cl_ulong capacity, required, max_alloc;
     cl_uint bits, dims;
     size_t limit;
@@ -138,6 +228,10 @@ static int configure(Batch *p, cl_device_id device, size_t n) {
     if (sizes[0] < limit) limit = sizes[0];
     free(sizes);
     if (status || !limit) return 0;
+    if (fast) {
+        p->local = n / 16;
+        return p->local <= limit;
+    }
     p->local = n == 2 ? 1 : n / 4;
     while (p->local > 256 || p->local > limit) p->local /= 2;
     return 1;
@@ -154,24 +248,45 @@ static Batch *create(cl_device_id device, size_t n, size_t rows, cl_command_queu
     if (!p->context) goto fail;
     p->queue = clCreateCommandQueue(p->context, device, flags, NULL);
     if (!p->queue) goto fail;
-    p->program = clCreateProgramWithSource(p->context, 1, &source, NULL, NULL);
-    char options[64];
-    snprintf(options, sizeof(options), "-cl-std=CL1.2 -DN=%zu", n);
-    if (!p->program || clBuildProgram(p->program, 1, &device, options, NULL, NULL)) goto fail;
-    p->kernel = clCreateKernel(p->program, "transform", NULL);
-    if (!p->kernel || !configure(p, device, n)) goto fail;
+    size_t first = n;
+    while (first > 16) first /= 16;
+    int fast = n >= 256;
+    for (;;) {
+        char options[64];
+        snprintf(options, sizeof(options), "-cl-std=CL1.2 -DN=%zu -DFIRST=%zu", n, first);
+        const char *code = fast ? stockham : source;
+        p->program = clCreateProgramWithSource(p->context, 1, &code, NULL, NULL);
+        if (p->program && !clBuildProgram(p->program, 1, &device, options, NULL, NULL)) {
+            p->kernel = clCreateKernel(p->program, "transform", NULL);
+            if (p->kernel && configure(p, device, n, fast)) break;
+        }
+        if (!fast) goto fail;
+        if (p->kernel) clReleaseKernel(p->kernel);
+        if (p->program) clReleaseProgram(p->program);
+        p->kernel = NULL;
+        p->program = NULL;
+        fast = 0;
+    }
     p->global = p->local * rows;
     p->data = clCreateBuffer(p->context, CL_MEM_READ_WRITE, p->bytes, NULL, NULL);
     float table[4096];
-    for (size_t k = 0; k < n / 2; k++) {
-        double theta = -6.28318530717958647693 * k / n;
-        table[2*k] = (float)cos(theta);
-        table[2*k+1] = (float)sin(theta);
+    size_t count = 0;
+    // In the Stockham path, sum of prior spans is (h - first) / 15.
+    // Store just W and W^4, computed independently in double precision.
+    for (size_t h = fast ? first : n/2; h < n; h *= 16) {
+        for (size_t j = 1; j <= (fast ? 4u : 1u); j *= 4) {
+            for (size_t k = 0; k < h; k++) {
+                double theta = -6.28318530717958647693 * (j*k) / (fast ? 16*h : n);
+                table[count++] = (float)cos(theta);
+                table[count++] = (float)sin(theta);
+            }
+        }
     }
     p->turns = clCreateBuffer(p->context, CL_MEM_READ_ONLY | CL_MEM_COPY_HOST_PTR,
-                              n * sizeof(float), table, NULL);
+                              count * sizeof(float), table, NULL);
     p->gains = clCreateBuffer(p->context, CL_MEM_READ_ONLY, p->row_bytes, NULL, NULL);
     if (!p->data || !p->turns || !p->gains ||
+        clSetKernelArg(p->kernel, 2, sizeof(p->operation), &p->operation) ||
         clSetKernelArg(p->kernel, 3, sizeof(p->gains), &p->gains) ||
         clSetKernelArg(p->kernel, 0, sizeof(p->data), &p->data) ||
         clSetKernelArg(p->kernel, 1, sizeof(p->turns), &p->turns)) goto fail;
@@ -206,8 +321,12 @@ int32_t blood_fft_download(uint64_t handle, float *data, size_t count) {
 // Operation 0 = forward, 1 = normalized inverse, 2 = forward times gains.
 int32_t blood_fft_enqueue(uint64_t handle, uint32_t op) {
     Batch *p = (Batch *)(uintptr_t)handle;
-    cl_int status = clSetKernelArg(p->kernel, 2, sizeof(op), &op);
-    if (status) return status;
+    cl_int status;
+    if (p->operation != op) {
+        status = clSetKernelArg(p->kernel, 2, sizeof(op), &op);
+        if (status) return status;
+        p->operation = op;
+    }
     cl_event event;
     status = clEnqueueNDRangeKernel(p->queue, p->kernel, 1, NULL, &p->global, &p->local,
                                     p->last != NULL, p->last ? &p->last : NULL, &event);

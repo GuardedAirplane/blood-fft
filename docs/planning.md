@@ -156,7 +156,7 @@ Peak RSS in MiB for an isolated 2²⁰-point serial row, including the Python ha
 
 ## Stripped executables
 
-Bytes before and after, from [standalone consumers](../scripts/footprint.py) at `--opt 3` with full native LTO and thin WASI LTO. The first six programs transform 1,024 points per row. The last two transform 1,540 points, serialize and restore a choice and verify an impulse. Each includes the entry point and runtime. Differences between rows also reflect compiler specialization and alignment.
+Bytes before and after, from [standalone consumers](../scripts/footprint.py) at `--opt 3` with full native LTO and thin WASI LTO. The first six programs transform 1,024 points per row. The last two transformed 1,540 points in these historical measurements, serialized and restored a choice and verified an impulse. The v0.4.1 probe uses 5,476 points to retain two candidate algorithms after the composite planner change. Each includes the entry point and runtime. Differences between rows also reflect compiler specialization and alignment.
 
 | Consumer | Intel Linux | Apple macOS | wasm32-wasip1 |
 |---|---:|---:|---:|

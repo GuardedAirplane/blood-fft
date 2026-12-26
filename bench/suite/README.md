@@ -36,7 +36,7 @@ python3 bench/suite/build.py "$work/apple" "${portable[@]}" \
   --fftw "$work/fftw" --vdsp
 ```
 
-For [FFTW](https://www.fftw.org/download.html) supply both precisions with pthreads. On Apple silicon we used the 3.3.11 source archive (SHA-256 `5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1`). Unpack into `$work` and build twice.
+For [FFTW](https://www.fftw.org/download.html) supply both precisions with pthreads. For v0.4.1 on Apple silicon we used the 3.3.11 source archive (SHA-256 `5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1`). Unpack into `$work` and build twice. Leave the FMA preference at its default on this target, as recommended in FFTW’s NEON header.
 
 ```bash
 for precision in double float; do
@@ -44,7 +44,7 @@ for precision in double float; do
   (cd "$work/$precision" || exit
    flags=()
    if [[ $precision == float ]]; then flags+=(--enable-float); fi
-   ../fftw-3.3.11/configure --prefix="$work/fftw" --enable-neon --enable-fma \
+   ../fftw-3.3.11/configure --prefix="$work/fftw" --enable-neon \
      --enable-threads --disable-fortran --disable-doc --with-pic \
      CC=clang CFLAGS="-O3 -mcpu=native" "${flags[@]}" &&
    make -j8 && make install)
@@ -140,7 +140,7 @@ python3 bench/suite/report.py "$vault/results1" --validate "$vault/draw1.json"
 python3 bench/suite/cases.py "$vault/draw2.json" "$vault/draw1.json"
 ```
 
-Each draw uses fresh system randomness, a new input seed and 32 lengths in each of four disjoint ranges from 2,049 through 131,071. It excludes broad and reference-suite lengths and the previous draws supplied. Set `previous` to a compatible source tree with both packages. Baseline and candidate share inputs, CPU budget and repeat count. Keep raw validation records separate. The regular cost report refuses validation runs. With a matching `--validate` file it prints aggregate ratios, counts in both directions and worst peak-relative and relative L2 errors only. Release only aggregate validation results, retire the sample after use and draw afresh if the algorithm changes. The draw checks new 1-D lengths only.
+Each draw uses fresh system randomness, a new input seed and 32 lengths in each of four disjoint ranges from 2,049 through 131,071. It excludes Broad, the numerical references, all [eight-lane diagnostic lengths](../../docs/performance-041.md#do-the-gains-extend-to-other-shapes) and the previous draws supplied. Set `previous` to a compatible source tree with both packages. Baseline and candidate share inputs, CPU budget and repeat count. Keep raw validation records separate. The regular cost report refuses validation runs. With a matching `--validate` file it prints aggregate ratios, counts in both directions and worst peak-relative and relative L2 errors only. Release only aggregate validation results, retire the sample after use and draw afresh if the algorithm changes. The draw checks new 1-D lengths only.
 
 Before freezing acceptance criteria, estimate timing noise by comparing identical code on a separate disposable draw. Use the same host and worker budget. In a two-repeat control on Intel, 19 of 128 f64 lengths appeared slower by over 3% and 26 appeared faster by over 3%. The Mac control had zero in both directions. Treat these counts as diagnostics. If noise is large, increase `--repeats` and repeat the control before opening the validation draw.
 

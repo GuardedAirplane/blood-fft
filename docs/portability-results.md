@@ -1,5 +1,7 @@
 # CPU and WebAssembly measurements
 
+See the [v0.4.1 performance report](performance-041.md) for updated CPU, GPU and nonuniform transform comparisons.
+
 The main change on Intel was the choice of four workers for large real grids. On Apple silicon the native scheduling rule stayed the same. WebAssembly avoided unused worker buffers. The [build guide](portability.md) explains how to select a compatible executable and a planner profile.
 
 ## Hardware and method

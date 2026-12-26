@@ -2,7 +2,7 @@
 #include <math.h>
 
 static int check_transforms(void) {
-    if (bfft_abi() != 1 || bfft_version() != 0x000400) return 1;
+    if (bfft_abi() != 1 || bfft_version() != 0x000401) return 1;
     double x[] = {0, 1, 0, 0}, bins[6], result[4];
     if (bfft_rfft(x, 4, bins, 6) != 1 || !(fabs(bins[3] + 1) < 1e-12)) return 2;
     if (bfft_irfft(bins, 6, result, 4) != 1 || !(fabs(result[1] - 1) < 1e-12)) return 3;

@@ -1,0 +1,252 @@
+/// The factors after the opening determine the digit reversal and the passes
+/// following one odd butterfly per column.
+namespace fft.real
+
+priv struct Opening {
+    first: u64
+    order: Vec<u64>
+    stages: Vec<PacketStage>
+}
+
+priv struct Composite { opening: Opening, base: OddBase }
+priv enum OddBase { Direct(Vec<Complex>), Rader(ColumnCycle) }
+
+priv struct ColumnCycle {
+    cycle: Vec<PacketStage>
+    response: Vec<Quad>
+    source: Vec<u64>
+    slot: Vec<u64>
+}
+
+priv fn odd_first(rest: u64) -> u64 {
+    if rest % 7 == 0 { return 7 }
+    if rest % 5 == 0 { return 5 }
+    if rest % 3 == 0 { return 3 }
+    let r = radix(rest)
+    if r != 0 { r } else { paired_factor(rest) }
+}
+
+/// Compute the inverse digit permutation once. Entries are offsets in
+/// packets, including the partially filled packet of each odd factor.
+priv fn make_opening(n: u64, first: u64) -> Opening {
+    let groups = n / first
+    let order = Vec.filled(groups, 0u64)
+    let stages: Vec<PacketStage> = Vec.new()
+    let span = first
+    while span < n {
+        let r = odd_first(n / span)
+        assert r >= 2
+        let entries = span / first
+        let stride = groups / (entries * r)
+        for d in 1..r {
+            for j in 0..entries { order[d * entries + j] = order[j] + d * stride }
+        }
+        stages.push(packet_stage(r, span, first))
+        span *= r
+    }
+    let places = Vec.filled(groups, 0u64)
+    for j in 0..groups { places[order[j]] = (first + 3) / 4 * j }
+    Opening { first, order: move places, stages: move stages }
+}
+
+priv fn make_composite(n: u64, first: u64) -> Composite {
+    let opening = make_opening(n, first)
+    let base: OddBase = if first <= 31 {
+        .Direct(paired_roots(first))
+    } else { .Rader(make_cycle(first, n / first)) }
+    Composite { opening: move opening, base: move base }
+}
+
+priv fn make_cycle(first: u64, groups: u64) -> ColumnCycle {
+    let cycle: Vec<PacketStage> = Vec.new()
+    let response: Vec<Quad> = Vec.new()
+    let m = first - 1
+    let span = 1u64
+    while span < m {
+        let r = radix(m / span)
+        assert r > 1
+        cycle.push(packet_stage(r, span, 4, true))
+        span *= r
+    }
+    let g = prime_generator(first)
+    assert g != 0
+    let k = 1u64
+    let scale = 1.0 / m.to_f64()
+    response.reserve(m)
+    let source = Vec.filled(m, 0u64)
+    let slot = Vec.filled(first, m)
+    for j in 0..m {
+        response.push(quad_splat(root_of_unity(k, first)).scaled(std.simd.f64x4.splat(scale)))
+        source[(m - j) % m] = k * groups
+        slot[k] = j
+        k = (k * g) % first
+    }
+    reverse_packets(cycle, mut response)
+    ColumnCycle { cycle: move cycle, response: move response, source: move source, slot: move slot }
+}
+
+/// Fewer than four columns can still share a packet. The unused
+/// lanes never enter the transpose stores and need no row padding.
+@inline(always)
+priv fn partial_group(x: [Complex], offset: u64) -> Quad {
+    if offset + 4 <= x.len() { return Quad.gather(x, offset) }
+    let a = x[offset]
+    let b = x[offset + 1]
+    let c = x[x.len() - 1]
+    Quad { re: pick(a.re, b.re, c.re, 0.0), im: pick(a.im, b.im, c.im, 0.0) }
+}
+
+/// Keep a short odd factor local to the opening butterfly. Four
+/// neighbouring transforms share each coefficient. Pairing j with p-j
+/// shares the even and odd parts between complementary frequencies.
+priv fn odd_butterfly(x: [Complex], stride: u64, roots: [Complex], mut y: [Quad], h: u64)
+    requires h <= 15 && roots.len() == h * h && y.len() >= 2 * h + 1
+    requires stride >= 2 && x.len() >= 2 * h * stride + 2 {
+    let a = Quad.gather(x, 0)
+    let dc = a
+    let sums = [quad_zero(); 15]
+    let diffs = [quad_zero(); 15]
+    for j in 0..h {
+        let b = Quad.gather(x, (1 + j) * stride)
+        let c = partial_group(x, (2 * h - j) * stride)
+        sums[j] = b.plus(c)
+        diffs[j] = b.minus(c)
+        dc = dc.plus(sums[j])
+    }
+    paired_sums(a, dc, sums[..h], diffs[..h], roots, mut y)
+}
+
+priv fn paired_roots(r: u64) -> Vec<Complex> {
+    let h = r / 2
+    let roots: Vec<Complex> = Vec.with_capacity(h * h)
+    for k in 1..h + 1 {
+        for j in 1..h + 1 { roots.push(root_of_unity(k * j % r, r)) }
+    }
+    move roots
+}
+
+/// Opposite frequencies share the same sums and differences, whether
+/// the inputs are independent columns or twiddled packets within a row.
+priv fn paired_sums(a: Quad, dc: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut y: [Quad])
+    requires sums.len() == diffs.len() && roots.len() == sums.len() * sums.len()
+    requires y.len() >= 2 * sums.len() + 1 {
+    let h = sums.len()
+    y[0] = dc
+    for k in 0..h {
+        let w = roots[k * h..k * h + h]
+        let even = a
+        let odd = quad_zero()
+        for j in 0..h {
+            even = even.plus_scaled(sums[j], w[j].re)
+            odd = odd.plus_scaled(diffs[j], w[j].im)
+        }
+        y[k + 1] = even.plus_i(odd)
+        y[2 * h - k] = even.minus_i(odd)
+    }
+}
+
+priv struct PairedStage { span: u64, radix: u64, roots: Vec<Complex>, turns: Vec<Quad> }
+
+priv fn paired_stage(r: u64, span: u64, first: u64) -> PairedStage {
+    let length = span / first * ((first + 3) / 4)
+    let turns: Vec<Quad> = Vec.with_capacity((r - 1) * length)
+    for i in 0..length {
+        let k = first_lane(i, first)
+        for j in 1..r { turns.push(Quad.powers(j * k, j, r * span)) }
+    }
+    PairedStage { span: length, radix: r, roots: paired_roots(r), turns: move turns }
+}
+
+priv fn paired_pass(p: PairedStage, mut work: [Quad])
+    requires p.radix >= 11 && p.radix <= 31 && p.radix % 2 == 1 && p.span > 0
+    requires p.turns.len() == p.span * (p.radix - 1) && work.len() % (p.span * p.radix) == 0 {
+    let r = p.radix
+    let h = r / 2
+    let n = p.span
+    let sums = [quad_zero(); 15]
+    let diffs = [quad_zero(); 15]
+    let y = [quad_zero(); 31]
+    for group in 0..work.len() / (n * r) {
+        let offset = group * n * r
+        for i in 0..n {
+            let turns = p.turns[i * (r - 1)..(i + 1) * (r - 1)]
+            let dc = work[offset + i]
+            for j in 0..h {
+                let b = work[offset + i + (j + 1) * n].times(turns[j])
+                let c = work[offset + i + (r - 1 - j) * n].times(turns[r - 2 - j])
+                sums[j] = b.plus(c)
+                diffs[j] = b.minus(c)
+                dc = dc.plus(sums[j])
+            }
+            paired_sums(work[offset + i], dc, sums[..h], diffs[..h], p.roots, mut y)
+            for k in 0..r { work[offset + i + k * n] = y[k] }
+        }
+    }
+}
+
+priv fn opening_space(p: Composite) -> u64 {
+    let extra = match p.base { .Direct(_) => 0u64, .Rader(c) => c.slot.len() }
+    p.opening.order.len() * ((p.opening.first + 3) / 4) + extra
+}
+
+/// Four Rader convolutions share an exact period. A DIF transform of
+/// the kernel at setup leaves it in the order the DIT pass expects.
+/// Gather inverse powers on the way in, read forward powers on the way out.
+priv fn cycle_columns(p: ColumnCycle, x: [Complex], mut y: [Quad])
+    requires y.len() == p.response.len() + 1 && p.source.len() == p.response.len() {
+    let m = p.source.len()
+    let dc = Quad.gather(x, 0)
+    for j in 0..m { y[j] = partial_group(x, p.source[j]) }
+    reverse_packets(p.cycle, mut y[..m])
+    y[m] = dc.plus(y[0])
+    for j in 0..m {
+        let z = y[j].times(p.response[j])
+        y[j] = Quad { re: z.re, im: -z.im }
+    }
+    packet_passes(p.cycle, mut y[..m])
+    for j in 0..m {
+        y[j] = Quad { re: dc.re + y[j].re, im: dc.im - y[j].im }
+    }
+}
+
+/// Four columns share the same multipliers. Repeating the last few
+/// columns avoids a separate scalar tail and does not mix lanes.
+priv fn odd_transform(plan: Composite, mut x: [Complex], mut work: [Quad])
+    requires plan.opening.order.len() >= 2 && plan.opening.first >= 11
+    requires x.len() == plan.opening.first * plan.opening.order.len() && work.len() == opening_space(plan) {
+    let p: view Opening = plan.opening
+    let n = p.order.len()
+    let packets = (p.first + 3) / 4
+    let y = [quad_zero(); 32]
+    let total = packets * n
+    for j in 0..(n + 3) / 4 {
+        let k = if n >= 4 { std.num.min(j * 4, n - 4) } else { 0u64 }
+        match plan.base {
+            .Direct(roots) => odd_butterfly(x[k..], n, roots, mut y, p.first / 2)
+            .Rader(c) => cycle_columns(c, x[k..], mut work[total..])
+        }
+        let at0 = p.order[k]
+        let at1 = p.order[k + 1]
+        let at2 = p.order[std.num.min(k + 2, n - 1)]
+        let at3 = p.order[std.num.min(k + 3, n - 1)]
+        for i in 0..packets {
+            let j = std.num.min(4 * i, p.first - 4)
+            let (a, b, c, d) = match plan.base {
+                .Direct(_) => rows(y[j], y[j + 1], y[j + 2], y[j + 3])
+                .Rader(c) => rows(work[total + c.slot[j]], work[total + c.slot[j + 1]],
+                                  work[total + c.slot[j + 2]], work[total + c.slot[j + 3]])
+            }
+            work[at0 + i] = a
+            work[at1 + i] = b
+            if n >= 3 { work[at2 + i] = c }
+            if n >= 4 { work[at3 + i] = d }
+        }
+    }
+    packet_passes(p.stages, mut work[..total])
+    for j in 0..n {
+        let start = j * p.first
+        for i in 0..packets - 1 { work[j * packets + i].scatter(mut x, start + 4 * i) }
+        let last = work[j * packets + packets - 1]
+        last.scatter(mut x, start + p.first - 4)
+    }
+}

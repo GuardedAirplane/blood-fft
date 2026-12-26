@@ -14,6 +14,14 @@ pub layer Tasks: fft.real.Dispatch needs { std.tasks.Tasks } {
 
     fn lines(d: fft.real.Dimension, mut data: [fft.real.Complex], mut pool: [fft.real.Worker],
              inverse: bool, lines: u64, chunk: u64, block: u64) {
+        let plane = d.plane_size()
+        if plane > 0 && data.len() / plane >= pool.len() {
+            let size = ceiling(data.len() / plane, pool.len()) * plane
+            std.tasks.par_for_chunks_mut(mut data, size, |_index: u64, mut part: [fft.real.Complex]| -> () {
+                d.planes(mut part, inverse)
+            })
+            return
+        }
         std.tasks.par_for_chunks_mut(mut pool, 1, |index: u64, mut slot: [fft.real.Worker]| -> () {
             let from = index * chunk
             slot[0].lines(d, data, from, std.num.min(lines - from, chunk), inverse)

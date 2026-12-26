@@ -3,7 +3,7 @@
 Install [the core](../README.md#quick-start) and grant FFI only to this optional package. Build on 64-bit Linux with OpenCL headers and a linkable OpenCL loader, or on macOS with the OpenCL framework. The core and DSP packages need neither.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path gpu --name fft.gpu --allow-ffi
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path gpu --name fft.gpu --allow-ffi
 ```
 
 ```blood
@@ -32,6 +32,8 @@ test "two resident complex rows" {
 - `.RequireGpu` fails with `.Unavailable` if a valid shape is unsupported on the GPU or device setup fails. Use this for GPU tests. The kernel supports powers of two from 2 through 4096, one work group per row. It needs an online OpenCL C 1.2 compiler and at least 8n bytes of local memory. Setup checks the compiled kernel’s local memory, first-axis and work-group limits, device address width and maximum allocation. A later driver or resource failure still returns `.Execution`.
 - `.PreferGpu` (default) tries that device once and falls back to the synchronous Blood single-precision complex plan. Check `on_gpu()` before assuming acceleration. The optional fourth argument is a zero-based GPU ordinal across OpenCL platforms, default 0. The backend enumerates up to 32 platforms and the first 32 GPUs on each.
 - `.Cpu` skips discovery. Both CPU paths accept arbitrary positive lengths within the total limit of 2³⁰ complex elements and available memory. The package still links OpenCL. For machines without a loader, use the [core complex plan](transforms.md) directly.
+
+At lengths of 256 and above the planner first tries a Stockham kernel with 16 points per work item. The first pass uses radix 2, 4, 8 or 16 and subsequent passes use radix 16. If compilation, kernel creation or the device limit checks fail, setup retries the smaller radix kernel used for short rows. Both implementations stay on the selected device. Execution errors propagate to the caller. See [completed GPU timings](performance-041.md#gpu-batches) for the cost of setup, execution and transfers.
 
 For repeated circular filtering, upload one row of n interleaved complex gains with `set_filter`. The blocking call copies the gains once for all rows and subsequent batches. `enqueue_filtered` computes the forward FFT and multiplies each output bin by its gain in the same kernel. Queue a normalized inverse to return to the time domain. The example multiplies by i, rotating every complex sample by a quarter turn. Ordinary `enqueue` ignores the gains.
 

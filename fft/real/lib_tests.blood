@@ -138,7 +138,7 @@ test "the packed path rejects malformed slices without a partial write" {
 test "real prime inverses preserve the sign of an independent imaginary bin" {
     // The final bin of an odd length is not a real Nyquist endpoint.
     // Exercise both cyclic and zero-padded Rader convolutions.
-    let sizes: Vec<u64> = [17, 19, 257, 997, 4093, 65537]
+    let sizes: Vec<u64> = [17, 19, 37, 67, 97, 257, 997, 4093, 65537]
     for n in sizes {
         let p = Plan.new(n)?
         let z = empty_bins(p)
@@ -155,7 +155,7 @@ test "real prime inverses preserve the sign of an independent imaginary bin" {
 }
 
 test "mixed and prime plans reuse scratch across unrelated inputs" {
-    let sizes: Vec<u64> = [49, 98, 224, 448, 480, 997, 1000, 1536, 1920, 44100, 48000, 65537]
+    let sizes: Vec<u64> = [49, 74, 88, 98, 121, 185, 224, 286, 310, 407, 448, 480, 997, 1000, 1331, 1536, 1920, 44100, 48000, 65537]
     for n in sizes {
         let p = Plan.new(n)?
         let x = Vec.filled(n, 0.0f64)

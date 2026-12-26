@@ -26,8 +26,19 @@ def broad():
     return sorted(set(range(1, 2049)) | set(rng.sample(range(2049, 32768), 256)) | KNOWN)
 
 
-# Also exclude lengths covered by the independent correctness suite.
-REFERENCE_ONLY = {2205, 3584, 12288, 16381, 32768}
+def wide_rows():
+    """All lengths in the eight-lane diagnostic, independent of CPU profile."""
+    for n in range(256, 65536, 64):
+        rest = n
+        for p in (2, 3, 5):
+            while rest % p == 0:
+                rest //= p
+        if rest == 1:
+            yield n
+
+
+# Exclude the numerical references and family sweep without changing Broad.
+REFERENCE_ONLY = {2205, 3584, 12288, 16381, 32768, *wide_rows()}
 
 
 def reserve(path, prior):

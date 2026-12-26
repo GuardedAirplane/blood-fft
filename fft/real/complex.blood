@@ -29,7 +29,8 @@ pub fn Planner.complex(shape: [u64], axes: [u64],
         let old = needs.width
         include_axis(mut needs, axis)
         if stride == 1 && axis_width(axis) == n { needs.width = old }
-        transforms.push(Dimension { axis: move axis, stride, block: 1 })
+        let strips = columns(axis, stride, mut needs)
+        transforms.push(Dimension { axis: move axis, stride, block: 1, strips: move strips })
         stride *= n
     }
     ComplexPlan {
@@ -73,6 +74,36 @@ priv fn transform_complex(axes: [Dimension], mut line: [Complex], mut work: Scra
     scale_bins(mut data, scale)
 }
 
+/// A dense leading axis can feed the packet workspace straight from
+/// the caller. Read the whole row before writing any result, including
+/// in-place execution. Conjugation and inverse scaling ride on the I/O.
+priv fn complex_packets(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f64)
+    requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
+    if fft is .Binary(p) {
+        if src.is_empty() { visit_groups(p.order, mut w, [], dst, false, inverse) }
+        else { visit_groups(p.order, mut w, [], src, false, inverse) }
+        finish_packed(mut w, p.twiddles)
+    } else if fft is .Packets(p) {
+        if src.is_empty() { packet_transform(p, dst, mut w, inverse) }
+        else { packet_transform(p, src, mut w, inverse) }
+    }
+    if inverse {
+        let by = std.simd.f64x4.splat(gain / dst.len().to_f64())
+        for j in 0..w.len() {
+            let v = w[j]
+            Quad { re: v.re * by, im: -v.im * by }.scatter(mut dst, 4 * j)
+        }
+    } else if gain != 1.0 {
+        let by = std.simd.f64x4.splat(gain)
+        for j in 0..w.len() {
+            let v = w[j]
+            Quad { re: v.re * by, im: v.im * by }.scatter(mut dst, 4 * j)
+        }
+    } else {
+        for j in 0..w.len() { w[j].scatter(mut dst, 4 * j) }
+    }
+}
+
 priv fn ComplexPlan.execute(mut p: ComplexPlan, src: [Complex], mut dst: [Complex], inverse: bool, in_place: bool)
     fails { fft.TransformError } {
     let scale = fft_scale(p.norm, inverse, p.layout.volume)
@@ -82,8 +113,23 @@ priv fn ComplexPlan.execute(mut p: ComplexPlan, src: [Complex], mut dst: [Comple
     let length = if in_place { dst.len() } else { src.len() }
     if length < from.span || dst.len() < to.span { fail .Length }
     if g.direct() {
-        if !in_place { from.gather(src, mut dst[..from.count]) }
-        transform_complex(p.axes, mut p.line, mut p.scratch, mut dst[..from.count], inverse, scale)
+        let first = 0u64
+        if !p.axes.is_empty() {
+            let a = p.axes[0].axis
+            let n = a.n
+            if a.m == n && p.axes[0].stride == 1 && (a.fft is .Binary(_) || a.fft is .Packets(_)) {
+                let gain = if p.axes.len() == 1 { scale } else { 1.0 }
+                for j in 0..from.count / n {
+                    let start = n * j
+                    let input = if in_place { src[..0] } else { src[start..start + n] }
+                    complex_packets(a.fft, input, mut dst[start..start + n], mut p.scratch.packets[..n / 4], inverse, gain)
+                }
+                if p.axes.len() == 1 { return }
+                first = 1
+            }
+        }
+        if first == 0 && !in_place { from.gather(src, mut dst[..from.count]) }
+        transform_complex(p.axes[first..], mut p.line, mut p.scratch, mut dst[..from.count], inverse, scale)
     } else {
         if in_place { from.gather(dst, mut p.stage) }
         else { from.gather(src, mut p.stage) }

@@ -1,5 +1,7 @@
 # Precision measurements
 
+These are historical measurements. See the [v0.4.1 comparison](performance-041.md#fixed-point-transforms) for the updated kernels and matched workloads.
+
 Use [mixed storage](precision.md) when reducing I/O is the goal. At 1,024 real samples, converting f16 input to f32 bins and the corresponding independent inverse took a combined 1.61 µs on Intel and 1.72 µs on Apple. With E4M3FN output a long normalized inverse lost as much as 35.2% in relative L2 because small results round to zero. Keeping f32 output avoids that last quantization.
 
 The complex fixed-point implementation favors rounded, saturating arithmetic. CMSIS-DSP was substantially faster, particularly with NEON. The fixed-point Blood plans had lower errors on the 32-point panel. Double-double fell between FFTW long double and FFTW quad in both speed and accuracy on Intel. Software binary128 was slower than FFTW quad. The latter reuses a plan.

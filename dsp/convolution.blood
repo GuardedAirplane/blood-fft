@@ -21,13 +21,13 @@ pub struct Convolver {
     priv draining: bool
 }
 
-pub fn Convolver.new(taps: [f64], block: u64, method: Method = .OverlapAdd)
+pub fn Convolver.new(taps: [f64], block: u64, method: Method = .OverlapAdd, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw()))
     -> Convolver fails { Error } {
     if block == 0 || taps.is_empty() || block > 1073741824 || taps.len() > 1073741824 { fail .Shape }
     let width = if method is .Partitioned { std.num.min(block, taps.len()) } else { taps.len() }
     let parts = 1 + (taps.len() - 1) / width
     let n = padded(block + width - 1)?
-    let plan = fft.real.Plan.new(n) ?? { fail .Shape }
+    let plan = fft.real.Plan.new(n, cpu) ?? { fail .Shape }
     let m = plan.bins()
     let time = Vec.filled(n, 0.0f64)
     let kernels = Vec.filled(parts * m, zero())

@@ -3,7 +3,7 @@
 Add [the core](../README.md#quick-start) and the matching package. Use `fft.dsp` with `fft.real.Complex` for f64, or `fft.dsp.single` with `fft.real.single.Complex` for f32. Both support the same operations. No extra services or C libraries are needed.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path dsp --name fft.dsp
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path dsp --name fft.dsp
 ```
 
 ## Blocks, latency and tails

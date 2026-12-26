@@ -3,7 +3,7 @@
 namespace fft.bridge
 
 pub const ABI: u32 = 1
-pub const VERSION: u32 = 0x000400
+pub const VERSION: u32 = 0x000401
 
 @export("bfft_abi")
 pub fn abi() -> u32 { ABI }
@@ -45,7 +45,7 @@ pub fn rows(n: u64, inverse: u32, mut data: [f64]) -> i32 {
 pub fn rfft(x: [f64], mut spectrum: [f64]) -> i32 {
     if x.is_empty() || x.len() > 1073741824 { return -1 }
     if spectrum.len() != 2 * (x.len() / 2 + 1) { return -2 }
-    let plan = fft.real.Plan.new(x.len()) ?? { return -1 }
+    let plan = fft.real.Plan.new(x.len(), .Portable) ?? { return -1 }
     let bins = buffer(plan.bins())
     plan.forward(x, mut bins) ?? { return -2 }
     pack(bins, mut spectrum)
@@ -56,7 +56,7 @@ pub fn rfft(x: [f64], mut spectrum: [f64]) -> i32 {
 pub fn irfft(spectrum: [f64], mut x: [f64]) -> i32 {
     if x.is_empty() || x.len() > 1073741824 { return -1 }
     if spectrum.len() != 2 * (x.len() / 2 + 1) { return -2 }
-    let plan = fft.real.Plan.new(x.len()) ?? { return -1 }
+    let plan = fft.real.Plan.new(x.len(), .Portable) ?? { return -1 }
     let bins = buffer(plan.bins())
     unpack(spectrum, mut bins)
     plan.inverse(bins, mut x) ?? { return -3 }

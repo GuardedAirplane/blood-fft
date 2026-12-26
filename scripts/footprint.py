@@ -41,12 +41,11 @@ pub fn main() -> u8 {{
         setup = f"let p = {namespace}.{kind}.new({shapes[kind]}) ?? {{ return 1 }}"
         quarter = 256
     else:
-        # A multiple of four with a residual prime factor. Both the fused
-        # and general Bluestein implementations are candidates.
-        setup = f"let request = {namespace}.Planner.row(1540) ?? {{ return 1 }}\n"
+        # Two residual primes keep both fused and general Bluestein eligible.
+        quarter = 37 * 37
+        setup = f"let request = {namespace}.Planner.row({4 * quarter}) ?? {{ return 1 }}\n"
         if kind == "Search":
             if wasm:
-                # Blood 0.0.22 cannot link Clock.Live on wasm32-wasip1.
                 # Exercise the deterministic fallback with an injected clock.
                 setup += """let initial = request.choice()
 provide { std.sys.Clock.Fixed } {
@@ -60,7 +59,6 @@ provide { std.sys.Clock.Fixed } {
 let bytes = request.save(key)
 if !request.restore(key, bytes) { return 1 }
 let p = request.plan() ?? { return 1 }"""
-        quarter = 385
     # A unit impulse at offset one has value -i at a quarter of the row.
     body = f"""{setup}
 let x = Vec.filled(p.len(), 0.0f{bits})
@@ -107,8 +105,11 @@ def run(out, args):
             cases += [(32, "PowerOfTwoPlan"), (64, "PowerOfTwoPlan")]
         if label == "after" and args.planner:
             cases += [(64, "Planner"), (64, "Search")]
-        if label == "after" and args.transforms:
-            cases += [(b, name) for name in ("ComplexPlan", "RealPlan", "TrigPlan") for b in (32, 64)]
+        if args.transforms:
+            # Historical baselines can predate one or more transform APIs.
+            for name, module in (("ComplexPlan", "complex"), ("RealPlan", "spectrum"), ("TrigPlan", "trig")):
+                if label == "after" or (source / "fft/real" / f"{module}.blood").is_file():
+                    cases += [(b, name) for b in (32, 64)]
         for bits, kind in cases:
             measure(out / f"{label}-f{bits}-{kind}", source, bits, kind, args)
 

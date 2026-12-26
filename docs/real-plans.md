@@ -27,7 +27,7 @@ Each namespace provides the same constructors, `len()`, `bins()`, `forward(input
 | `ParallelPlan.new(shape, workers)` | Same as NdPlan | Rows and then independent lines along outer axes |
 | `ParallelPlan.batch(n, count, workers)` | count independent contiguous rows of n values | Parallel across rows, with no transform between rows |
 
-For a small application with fixed power-of-two blocks, use the narrower plan. It calls the same packed kernels and rejects other lengths with `Error.UnsupportedLength`. Use `Plan` for all positive lengths, including 1.
+For fixed power-of-two blocks, `PowerOfTwoPlan` retains the compact four-lane binary implementation and rejects other lengths with `Error.UnsupportedLength`. Use `Plan` for all positive lengths, including 1, and for the additional reverse-stage and eight-lane paths on eligible inputs.
 
 ```blood
 test "small audio block" {
@@ -45,7 +45,7 @@ test "small audio block" {
 Keep the core dependency. Add `.Scheduler` to the application's `caps` and grant it only to the task adapter. All FFT dependencies must resolve to the same revision. Update the tag for all installed FFT packages together, then run `blood pkg update`.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path parallel --name fft.parallel --caps Scheduler
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path parallel --name fft.parallel --caps Scheduler
 blood check
 ```
 
@@ -66,6 +66,19 @@ test "independent blocks" {
 
 Worker count is a positive upper bound on private workspaces, capped at the number of real rows. The runtime decides how many execute simultaneously. Use the serial plans for small grids. The parallel variants have extra scheduling, storage and data movement costs. A single large binary row can use the explicit parallel methods on `Plan`, which process four independent quarters at lengths of 65,536 or above. Other lengths and single-threaded runtimes fall back to serial processing.
 
+For independent rows, the standard adapter writes directly to disjoint output tiles when `local_rows()` is true. Each task reuses its local arrays across the tile. Budget up to **32 KiB in f64 or 16 KiB in f32** for those arrays, plus other stack use. The limits depend on the row engine.
+
+| Engine | Largest local scratch |
+|---|---|
+| Four-lane packets | 512 packets |
+| Eight-lane f32 packets | 256 packets |
+| Real Stockham | Two buffers of 256 four-lane packets each |
+| Real Rader | 2,048 real samples of convolution workspace and 256 four-lane packets |
+
+Other rows use the plan’s worker buffers. For grid inverses, the first outer transform reads directly from your spectrum. Later passes reuse staging. The input remains unchanged.
+
+Custom Dispatch providers should pass the dimension unchanged to `Worker.lines`. It borrows the input for the duration of the call. Check `plane_size()` before using `planes`. A zero size requests the line path. The low-level `forward_rows` and `inverse_rows` methods are for adapters with complete tiles and `local_rows()` true. The plan validates batch endpoints or projects grid endpoints before calling the adapter.
+
 ## Adaptive planning
 
 Use **Instant** for low setup cost. All existing constructors use deterministic policies. For more control, create a `Planner`, then build a plan once outside the processing loop. A planner stores choices and shape data. Only the resulting plan owns tables and scratch space.
@@ -83,11 +96,18 @@ test "reuse an Instant choice" {
 }
 ```
 
-The default CPU profile is `.Portable`. Pass a known `.Neon`, `.Avx2` or `.Avx512` as the last argument to `Plan.new`, `PowerOfTwoPlan.new` or a planner constructor. These hints affect locality and scheduling only. **Build for the oldest CPU that can load the program.** Blood's default x86-64 target requires v3 even with a Portable plan. Use `BLOOD_CPU=generic` for older machines. On x86 this can incur expensive scalar math calls. See the [generic build option](portability.md#native-applications).
+Real plans choose a [host profile](portability.md#automatic-scheduling) at construction. The public default reads the architecture at the call site. A library without permission to query its host can take a profile from the application or pass `.Portable`. To pin a schedule, supply `.Portable`, `.Neon`, `.Avx2` or `.Avx512` as the final CPU argument. The compact `PowerOfTwoPlan` retains its portable default and one packed kernel family. The C ABI uses a fixed portable profile.
 
-On v0.1.0, `fft.cpu_for(std.os.host_arch())` assumes v3 for x86-64. In v0.2.0 it conservatively returns Portable there unless Blood confirms v4 support. On a guaranteed v3 build, use `fft.cpu_for(std.os.host_arch_raw(), true)`. [Build and selection examples](portability.md) include a separate scalar WebAssembly fallback.
+The profile can change operation order and last-bit rounding. Pin the profile and compiler settings for repeatability. It cannot make a v3 binary run on an older x86 machine. [Choose a compatible build](portability.md) first.
 
-The default now uses a portable tiling threshold on every OS. On the [tested Intel Linux system](planning.md#sensitivity-to-worker-limits), both default row constructors slowed down for 262,144 and 524,288 f64 samples. Passing `.Avx2` restores the tiled opening at those lengths. Use a planner to pass a profile for grids and batches.
+```blood
+test "inspect and pin a scheduling profile" {
+    let automatic = fft.real.Planner.row(512)?
+    assert automatic.profile() == fft.host_profile(std.os.host_arch_raw())
+    let fixed = fft.real.Planner.row(512, 1, .Portable)?
+    assert fixed.profile() == .Portable
+}
+```
 
 | Request | Materialize | Behavior |
 |---|---|---|
@@ -95,17 +115,17 @@ The default now uses a portable tiling threshold on every OS. On the [tested Int
 | `Planner.grid(shape)` or `Planner.batch(n, count)` | `p.serial()?` | Serial, including independent batches |
 | Any of these with a worker limit, e.g. `Planner.row(n, 4, .Neon)` | `p.parallel()?` | Requires a Dispatch provider when executing, even if the choice uses one worker |
 
-`p.choice()` reports the row kernel, preferred tiling and grid block, and worker budget. `p.select(0)` resets to Instant. The planner considers up to 64 row workspaces, bounded by the requested workers and row count. Large binary rows can instead issue four quarter tasks with an untiled opening. If a smaller budget would be exceeded by the available pool, the plan executes serially. Grid blocks can shrink at stride boundaries. If the tile would exceed 64 KiB the plan processes one line at a time.
+`p.profile()` reports the resolved schedule. `p.choice()` reports the row kernel, preferred tiling and grid block, and worker budget. `p.select(0)` resets to Instant. The planner considers up to 64 row workspaces, bounded by the requested workers and row count. Large binary rows can instead issue four quarter tasks after either a tiled or a sequential opening. If a smaller budget would be exceeded by the available pool, the plan executes serially. Grid blocks can shrink at stride boundaries. If the tile would exceed 64 KiB the plan falls back to the default traversal. This can process four adjacent columns together on smooth outer axes from 12 through 1,024.
 
-**Instant may choose one worker at any size.** `.Portable` always does. On v0.1.0, `.Avx2` and `.Avx512` only split Rader batches with at least 256 KiB of estimated convolution work. In v0.2.0 they also split grids of at least 1 MiB with at least eight rows, eight samples per row and a budget of four or more. `.Neon` uses the same batch rule and also considers parallel execution from 256 KiB of real input. Instant uses at most four workers. In v0.2.0 WebAssembly plans always use one. Compare `ParallelPlan.new`, `ParallelPlan.batch` or `search_parallel` with the actual pool width and memory budget.
+**Instant may choose one worker at any size.** `.Portable` always does. Rader batches with at least 256 KiB of estimated convolution work can use multiple workers on native CPU profiles. With at least four workers available, `.Avx2` and `.Avx512` split grids of at least 1 MiB. They keep single rows serial under Instant. A timed search can still try splitting them. Grids need at least eight rows and eight samples per row. Ordinary batches can use explicit parallel execution or timed search. `.Neon` also considers parallel execution from 256 KiB of real input. Instant uses at most four workers. WebAssembly plans always use one. Compare `ParallelPlan.new`, `ParallelPlan.batch` or `search_parallel` with the actual pool width and memory budget.
 
 ### Optional offline search and files
 
 Install only the adapters you need, at the same tag as the core. Add `.Clock` for timing and `.Fs` for files to the application's capabilities. Neither adapter depends on the other.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path tune --name fft.tune --caps Clock
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path cache --name fft.cache --caps Fs
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path tune --name fft.tune --caps Clock
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path cache --name fft.cache --caps Fs
 blood check
 ```
 
@@ -136,9 +156,9 @@ test "compare worker counts" {
 }
 ```
 
-**Measured** tries at most four choices through 2²¹ real points. **Exhaustive** tries every enumerated choice regardless of size. Each trial builds one temporary plan, warms up and times three or seven groups of at most 32 normalized pairs on disposable data. These are work limits, with no wall-time guarantee. Search returns the number tried. A single choice, an oversized Measured request or a clock that fails to advance leaves Instant selected. Use `search` for a worker limit of one and `search_parallel` for other limits. Timing noise can select a slower alternative. Live-clock tuning was verified on Linux and macOS. With Blood 0.0.22 on WASI, use Instant or restore a compatible record. The live clock failed to link in our WASI test. See [planning measurements](planning.md).
+**Measured** tries at most four choices through 2²¹ real points. **Exhaustive** tries every enumerated choice regardless of size. Each trial builds one temporary plan, warms up and times three or seven groups of at most 32 normalized pairs on disposable data. These are work limits, with no wall-time guarantee. Search returns the number tried. A single choice, an oversized Measured request or a clock that fails to advance leaves Instant selected. Use `search` for a worker limit of one and `search_parallel` for other limits. Timing noise can select a slower alternative. Live-clock tuning was verified on Linux and macOS. With Blood 0.0.23 on WASI, use Instant or restore a compatible record. The live clock failed to link in our WASI test (missing `__wasi_clock_time_get`). See [planning measurements](planning.md).
 
-Cache only choices. Rebuild saved choices after an upgrade. Records from v0.1.0, v0.2.0 and v0.3.0 miss in v0.4.0. Replace the example IDs with nonzero application fingerprints of the architecture, CPU model, features, cache and pool configuration, and of your exact build including compiler options. Change them whenever those inputs change. With either ID set to zero, `p.save` returns an empty byte vector. In that case `p.restore`, `fft.cache.save` and `fft.cache.load` return false without accessing storage. A hit still constructs fresh tables and workspaces. The record also binds the library and format versions, target OS, CPU profile, precision, complete shape, row-major strides, layout, inverse scaling and requested worker limit. Incompatible data returns false without changing the selection. Treat file errors such as a missing or oversized file as a miss if appropriate. File saves use atomic replacement without a power-loss durability guarantee. Keep caches in an application-controlled directory. Records are validated choices, without authentication.
+Cache only choices. Rebuild saved choices after an upgrade. Records from v0.1.0, v0.2.0, v0.3.0 and v0.4.0 miss in v0.4.1. Replace the example IDs with nonzero application fingerprints of the architecture, CPU model, features, cache and pool configuration, and of your exact build including compiler options. Change them whenever those inputs change. With either ID set to zero, `p.save` returns an empty byte vector. In that case `p.restore`, `fft.cache.save` and `fft.cache.load` return false without accessing storage. A hit still constructs fresh tables and workspaces. The record also binds the library and format versions, target OS, CPU profile, precision, complete shape, row-major strides, layout, inverse scaling and requested worker limit. Incompatible data returns false without changing the selection. Treat file errors such as a missing or oversized file as a miss if appropriate. File saves use atomic replacement without a power-loss durability guarantee. Keep caches in an application-controlled directory. Records are validated choices, without authentication.
 
 ## Migrating from rfft
 
@@ -157,24 +177,36 @@ Cache only choices. Rebuild saved choices after an upgrade. Records from v0.1.0,
 
 ## Implementation
 
-[The one-dimensional planner](../fft/real/planner.blood) chooses an algorithm at construction. All four paths return the same natural-order bins and normalized inverse.
+[The one-dimensional planner](../fft/real/planner.blood) chooses an algorithm at construction. All paths return the same natural-order bins and normalized inverse.
 
-- [Power-of-two transforms](../fft/real/lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters. For large working sets the planner tiles the opening permutation and combines the last forward stage with the real split. It uses the CPU profile and scalar size to choose the crossover.
-- The mixed-radix SIMD path keeps groups of four complex values together from the opening pass through the real split. It handles the remaining multiples of eight with at least 32 real points and no prime factor above seven.
-- [Real Rader transforms](../fft/real/prime.blood) use one real convolution for prime lengths of 37 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. When the period is a power of two, the convolution fits exactly. Other periods need padding.
-- [General transforms](../fft/real/mixed.blood) handle the other lengths and complex axes. Even rows pack real samples in pairs. Unsupported factors use Bluestein's padded convolution or a cyclic convolution at complex lengths 257 and 65,537. [Grid plans](../fft/real/grid.blood) share immutable tables while workers own disjoint storage.
+- [Direct real Stockham passes](../fft/real/stockham.blood) process four real sequences together. Each pass stores only the nonnegative frequencies and the final radix writes natural bin order. Two scratch buffers and the rotations take at most three real rows of element storage. On fused Neon profiles the planner uses this path for binary lengths from 128 through 32 KiB of input. On wide x86 profiles it covers 128–512 in f32 and 128–1,024 in f64. The [kernel measurements](roofline.md) explain the crossover.
+- [Packed power-of-two transforms](../fft/real/lib.blood) combine digit permutation with the opening pass. Small transforms through 64 points need no scratch buffer. Large transforms split into cache-local quarters. For large working sets the planner tiles the opening permutation and combines the last forward stage with the real split. It uses the CPU profile and scalar size to choose the crossover.
+- The mixed-radix SIMD path normally keeps groups of four complex values together from the opening pass through the real split. It handles the remaining multiples of eight with at least 32 real points and no prime factor above seven.
+- [Folded real transforms](../fft/real/folded.blood) handle other smooth rows with at least four independent opening butterflies. They choose the largest divisor among 7, 6, 5 and 3 that leaves at least four groups. A single vector holds the independent frequencies from each group. The planner reports this as `.General`. Choosing `.General` for an eligible row that defaults to `.Packets` also uses this folded layout.
+- The [paired real opening](fft-costs.md#keep-only-the-independent-frequencies) also uses the folded layout when removing every factor of 2, 3, 5 and 7 leaves one prime from 11 through 31 and at least four columns. On even rows the planner keeps the packed half-length transform if folding would increase packet storage by [more than 25% and at least 8 KiB](fft-costs.md#count-the-packets-in-later-stages). For example, a 55-point row has five columns of 11 samples. Each column needs six independent frequencies. Two four-lane packets hold them, repeating two lanes with the same phases.
+- The [folded cyclic opening](fft-costs.md#use-the-exact-period-when-enough-columns-fit) handles selected lengths of the form r × p, with r from 3 through 7 and p a prime from 37 through 8,192. A real radix-r butterfly leaves at most four independent values, so one four-lane Rader convolution handles them together. The choice depends on the factors of p − 1 and the width of the alternative padded transform. The planner reports `.General`.
+- [Real Rader transforms](../fft/real/prime.blood) use one real convolution for prime lengths of 37 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. If the period is divisible by 32 and has only factors 2, 3, 5 and 7, the convolution fits exactly. Otherwise the plan chooses a padded width that covers positive and negative lags.
+- [General transforms](../fft/real/mixed.blood) handle the other lengths and complex axes. Even rows pack real samples in pairs. Odd axes up to 31 with factors above seven use small direct tables of paired sines and cosines. For composites, [the opening pass](../fft/real/factor.blood) strips factors of 2, 3, 5 and 7, then extracts additional prime factors from 11 through 31. Each of these additional stages reuses the paired butterfly. When the remaining factor is a prime through 31, four columns share paired sums. For a remaining prime through 8,192, they share a cyclic Rader convolution when its period has only factors 2, 3, 5 and 7. The period can also include [one extra prime from 11 through 31](performance-041.md#one-more-factor-in-a-rader-convolution) in a full complex transform if enough lanes are active to cover the extra work. Both paths require at least two columns. For primes above 1,024 the planner requires [at least three](fft-costs.md#use-the-exact-period-when-enough-columns-fit). Count columns after packing for even rows.
+- A complex prime length of at least 37 can also use Rader directly if its period has only factors 2, 3, 5 and 7 and is divisible by four. Remaining unsupported lengths use Bluestein's padded convolution. For odd real rows, only the first half of the spectrum is needed. A rectangular convolution needs n + floor(n/2) slots and its adjoint handles the inverse. The fused f32 path processes [four chirp rotations at a time](roofline.md#four-bin-rotations-for-odd-real-rows). For the packed even case the minimum is 2m − 1 for m = n/2. For a complex convolution the planner tries 9/16, 5/8, 3/4, 25/32 and 27/32 of the next power of two, in order, before using the full width. The width must cover all lags and leave enough lanes for the opening and final radix-four stage. Padded real Rader convolutions try only 5/8 and 3/4 before the full width.
 
-[The plan API](../fft/real/plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. For example, Blood 0.0.22 proves all 47 index operations inside the loops of the radix 2, 3, 5 and 7 packet butterflies in each precision. Run `blood profile --prove fft/real/lib.blood --limit 2000` to inspect the individual sites. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
+  When the live input fits in half the padded line, the convolution can supply zeros directly to the opening butterflies. The reverse permutation can independently omit stores above the midpoint for short outputs. [See timings](performance-041.md#skipping-padding-in-chirp-convolutions). Small convolutions keep the product in vector form between FFTs. For the four-lane kernel, the second transform reads a contiguous buffer at 2,048 packets and above to avoid scattered final stores. The eight-lane f32 kernel keeps the product in packet order throughout its supported range.
+- [Grid plans](../fft/real/grid.blood) share immutable tables while workers own disjoint storage. On power-of-two axes from 32 to 1,024, groups of four or eight columns combine the final butterfly with the output store. `fft.real.single.Planner.grid` can use eight columns with `.Avx2` or `.Avx512` on fused builds. `NdPlan.new` selects the host profile by default. Pass `.Portable` to keep four-column strips. A complete strip must fit in both the row and the current worker tile. Planning for eight columns reserves up to 64 KiB of extra scratch for the serial fallback and up to 64 KiB per worker whose tile can contain a complete strip.
+
+  If an axis with a four-column kernel has at most 128 entries and at least as many independent planes as active workers, the task adapter can transform whole planes in place with four lanes. This saves one dispatch and a scatter per axis and uses at most 10 KiB of temporary arrays per task.
+
+[The plan API](../fft/real/plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. For example, Blood can prove bounds for adjacent packet accesses when the butterfly specifies its input span. Run `blood profile --prove fft/real/lib.blood --limit 2000` to inspect the individual sites. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
 
 [Double-precision](../fft/real/vectors.blood) and [single-precision](../fft/real/single/vectors.blood) vector helpers differ in lane width. For real coefficients on fused native builds, all four real and four imaginary components fit into one eight-lane f32 vector. The f64 helpers use two four-lane vectors. The two files are maintained by hand.
 
 The implementation builds on the [Cooley–Tukey decomposition](https://doi.org/10.1090/S0025-5718-1965-0178586-1), [Rader’s prime-length transform](https://doi.org/10.1109/PROC.1968.6477) and [Bluestein’s chirp convolution](https://doi.org/10.1109/TAU.1970.1162132). The Blood kernels and adapters live in this repository. The [comparison libraries](../bench/suite/README.md#adding-comparators) are external benchmark tools with their own licenses. No vendor source or binaries are bundled.
 
-Apart from the vector helpers, the transform code is shared across precisions. [The generator](../scripts/precision.py) derives the checked-in f32 files from f64 sources. The f32 planner evaluates sine and cosine in f64 and rounds the base rotations to f32. The packed radix-four stages derive their squared and cubed rotations with f32 multiplication. Run `python3 scripts/precision.py` after changing shared code.
+Outside that Stockham range, on fused `.Avx2` and `.Avx512` profiles the [eight-lane f32 engine](../fft/real/single/wide.blood) handles lengths divisible by 64 from 256 up to but excluding 65,536 whose only prime factors are 2, 3 and 5. It keeps real and imaginary components in separate eight-lane vectors. The same engine serves the padded convolution in a real row when its complex width is at least 128, divisible by 32 and has only those factors. The [convolution](fft-costs.md#keep-the-convolution-in-vector-order) can keep the product in vector order at larger widths too. The 65,536 limit on this optimization applies to the real row itself. The compact `PowerOfTwoPlan` stays on the four-lane path. Short binary and eligible mixed inverses can run their butterflies in reverse stage order and write samples directly in the last permutation. Rounding may change across profiles or versions.
+
+Apart from the vector helpers and that f32 kernel, the transform code is shared across precisions. [The generator](../scripts/precision.py) derives the checked-in f32 files from f64 sources. The f32 planner evaluates sine and cosine in f64 and rounds the base rotations to f32. The eight-lane plan evaluates each power in f64. The four-lane packed radix-four stages derive their squared and cubed rotations with f32 multiplication. Run `python3 scripts/precision.py` after changing shared code.
 
 ## Development
 
-Use Blood 0.0.22, Git, Clang and Python with NumPy. For reproducible testing we use LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. WebAssembly checks also need wasm-ld and either Node 26.15.1 or Bun 1.5.0. Rust 1.101.0 is only used for benchmark comparisons. The [Rust toolchain file](../rust-toolchain.toml) selects this release when using rustup.
+Use Blood 0.0.23, Git, Clang and Python with NumPy. For reproducible testing we use LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. WebAssembly checks also need wasm-ld and either Node 26.15.1 or Bun 1.5.0. Rust 1.101.0 is only used for benchmark comparisons. The [Rust toolchain file](../rust-toolchain.toml) selects this release when using rustup.
 
 On Linux x86-64, [the CI script](../scripts/ci-linux.sh) downloads checksum-verified tools into a temporary directory. It expects Node, Bash, Git, curl, tar, unzip, zstd, and the system C development tools. The [GitHub Actions workflow](../.github/workflows/test.yml) runs in a Node container and sets `FFT_MEMORY_TEST=guard` to run Blood's overflow and underflow guards in place of AddressSanitizer. Both environments run UndefinedBehaviorSanitizer. Run the commands below on a host to include AddressSanitizer and, where supported, leak detection.
 

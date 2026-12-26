@@ -1,10 +1,10 @@
 # Choosing precision
 
-Use the same release tag for every FFT dependency in a Blood 0.0.22 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
+Use the same release tag for every FFT dependency in a Blood 0.0.23 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path fft --name fft
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path precision --name fft.precision
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path precision --name fft.precision
 ```
 
 | Use case | Plan or call | Arithmetic | Supported lengths |
@@ -69,7 +69,15 @@ test "Q15 constant" {
 
 Use `Complex<i16>` for Q1.15 and `Complex<i32>` for Q1.31. A raw integer k stands for k/2ᵇ with b equal to 15 or 31. Both intervals are [−1, 1 − 2⁻ᵇ]. For a real value, multiply by 2ᵇ, round to nearest even and clamp before casting. The plan takes raw integers.
 
-Each radix-two stage computes (a ± wb)/2, rounds once to nearest even per component and saturates to the signed range. Roots are computed in f64 during planning and rounded to multiples of 2⁻³¹, including exact +1. Execution uses signed integer products and sums. Each rotated component fits in i64 because |cos| + |sin| ≤ √2 before coefficient rounding. The scaled add splits off the quotient and remainder before combining with a. Inputs with both components near full scale can still clip. Both directions include 1/n, so a round trip gives approximately x/n. Restoring gain cannot recover values already rounded to zero.
+Each radix-two stage computes (a ± wb)/2, rounds once to nearest even per component and saturates to the signed range. Roots are computed in f64 during planning and rounded to multiples of 2⁻³¹, including exact +1. The first two stages use sums, differences and quarter turns. They keep both rounding steps. The [integer path](../precision/fixed.blood) handles WebAssembly, lengths below 16 and stages beyond a 4,096-point tile. Each rotated component fits in i64 because |cos| + |sin| ≤ √2 before coefficient rounding. Shifting the product by one before adding the scaled input avoids overflow. The discarded bit distinguishes an exact tie from a value just above it.
+
+The native [four-lane path](../precision/rotation.blood) uses binary64 with default IEEE nearest-even rounding. Keep reassociation disabled. A Q15 butterfly with Q31 roots fits exactly. For Q31, each coefficient splits at bit 16. The upper product plus the scaled input fits in 53 significant bits. Adding 1.5 × 2⁵² places this sum where adjacent binary64 values differ by one. Subtracting the bias gives a nearby integer k. The residual plus the lower product has magnitude at most 32,768.5 and is exactly representable in units of 2⁻³². The two unrounded components sum to the input a, so the second uses the integer a − k and the opposite residual. Adding each signed residual to its own biased integer rounds ties with the correct parity for each output. The opening stages need no clamp for a mean of two inputs. A halved difference can round to +1, so the upper clamp also covers differences introduced by quarter turns.
+
+The packed path measures the largest absolute component after the first two stages. If it is at most 11/16 of full scale, every complex magnitude is bounded by 11√2/16 of full scale. The normalized butterfly cannot increase the largest magnitude with an exact unit root. Rounding a root adds at most √2 × 2⁻³² in modulus before multiplication. Even for a full-scale Q31 complex input the resulting change after division by two is at most 0.5 in raw units. Rounding the output adds at most √2/2. The margin exceeds 900 raw units even for Q15, so fewer than two units of growth per stage over at most 30 stages cannot reach saturation. These tiles skip the clamps.
+
+The packed table holds 128 bytes per group of four rotations, up to 1,023 groups (130,944 bytes). Plans above 4,096 also retain the scalar roots. The native vector workspace uses 2 KiB of stack for lengths 16 through 128, 16 KiB through 1,024 and 64 KiB above that. Allow additional stack for the caller and other function frames. Execution allocates no heap storage.
+
+Inputs with both components near full scale can still clip. Both directions include 1/n, so a round trip gives approximately x/n. Restoring gain cannot recover values already rounded to zero.
 
 ## Double-double
 
@@ -94,7 +102,7 @@ For both `DoublePlan` and `HalfPlan`, a non-finite result returns `Error.NonFini
 This separate package requires explicit FFI permission and thread-local [MPFR](https://www.mpfr.org/mpfr-current/mpfr.html) 4.2 or newer plus GMP. With headers and libraries on the compiler's default paths, use the same tag as above.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path wide --name fft.wide --allow-ffi
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path wide --name fft.wide --allow-ffi
 ```
 
 ```blood

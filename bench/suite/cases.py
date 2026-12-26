@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -26,8 +27,97 @@ def broad():
     return sorted(set(range(1, 2049)) | set(rng.sample(range(2049, 32768), 256)) | KNOWN)
 
 
-# Also exclude lengths covered by the independent correctness suite.
-REFERENCE_ONLY = {2205, 3584, 12288, 16381, 32768}
+def wide_rows():
+    """All lengths in the eight-lane diagnostic, independent of CPU profile."""
+    for n in range(256, 65536, 64):
+        rest = n
+        for p in (2, 3, 5):
+            while rest % p == 0:
+                rest //= p
+        if rest == 1:
+            yield n
+
+
+def folded_rows():
+    """Smooth real rows with a half-spectrum opening under the default planner."""
+    for n in range(12, 131072):
+        if n >= 32 and n % 8 == 0:
+            continue  # Complete packets have priority.
+        if not any(n % r == 0 and n // r >= 4 for r in (7, 6, 5, 3)):
+            continue
+        rest = n
+        for p in (2, 3, 5, 7):
+            while rest % p == 0:
+                rest //= p
+        if rest == 1:
+            yield n
+
+
+def paired_rows():
+    """Even rows that vary the number and kind of stages after a real opening."""
+    for prime in (11, 13, 17, 19, 23, 29, 31):
+        for odd in (1, 3, 5, 7, 9, 15, 21, 35, 49):
+            for exponent in range(1, 14):
+                columns = odd << exponent
+                if 64 <= columns <= 8192:
+                    yield prime * columns
+
+
+def cycle_rows():
+    """All folded cyclic candidates and longer complex column diagnostics."""
+    for p in range(37, 8193, 2):
+        if any(p % d == 0 for d in range(3, math.isqrt(p) + 1, 2)):
+            continue
+        rest = p - 1
+        for d in (2, 3, 5, 7):
+            while rest % d == 0:
+                rest //= d
+        if rest not in (1, 11, 13, 17, 19, 23, 29, 31):
+            continue
+        for columns in range(3, 8):
+            yield columns * p
+        if p > 1024:
+            for groups in (4, 5, 7, 8):
+                if rest == 1 or (16 + rest) * ((groups + 3) // 4) <= 12 * groups:
+                    yield 2 * groups * p
+
+
+def batch_rows():
+    """Direct-write, prime, short-tile and worker-storage cases."""
+    for n in (512, 997, 1024, 2048, 4096, 8192):
+        for rows in (8, 16, 32, 64, 128):
+            if rows * n <= 524288:
+                yield rows, n
+
+
+def supplemental_shapes():
+    """Smooth grid axes and large batches used in the development panels."""
+    for n in range(12, 1025):
+        rest = n
+        for d in (2, 3, 5, 7):
+            while rest % d == 0:
+                rest //= d
+        if rest == 1:
+            yield n, 64
+    for rows in (8, 16, 32, 64, 128):
+        for length in (1024, 1440, 2048, 3072, 4096):
+            if rows * length >= 65536:
+                yield rows, length
+
+
+# Explicit development cases in the draw range that are outside Broad.
+# Keep the extra measurements out of validation without changing the panel.
+PADDED_ROWS = {
+    37137, 39867, 42599, 48061, 50791, 53521, 55706, 57671, 59802, 60949,
+    63898, 64225, 72092, 74275, 76186, 79735, 80282, 85197, 86510, 91422,
+    96119, 96340, 101583, 107043, 111412, 115345, 119604, 121897, 127796, 128451,
+}
+REFERENCE_ONLY = {
+    2205, 3584, 12288, 16381, 24578, 32768,
+    *(math.prod(shape) for shape in (*GRIDS, *BATCHES, *batch_rows(), *supplemental_shapes())),
+    7 * 48 * 512, 384 * 512, 4 * 128 * 55, 256 * 480, 11 * 32 * 127, 9 * 27 * 320, 64 * 62, 64 * 64, 1024 * 126,
+    *wide_rows(), *folded_rows(), *paired_rows(), *cycle_rows(), *PADDED_ROWS,
+}
 
 
 def reserve(path, prior):

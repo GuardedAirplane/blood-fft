@@ -10,10 +10,18 @@ pub struct Plan {
 }
 
 priv enum Engine {
-    Binary(Packed)
-    Smooth(SmoothPlan)
+    Packet(PacketRow)
+    Stockham(Stockham)
     Prime(RealRader)
     General(RealAxis)
+}
+
+priv enum PacketRow {
+    Binary(Packed)
+    Smooth(SmoothPlan)
+    Folded(Opening)
+    Paired(RealPairs)
+    Cyclic(CyclicRow)
 }
 
 priv struct Workspace {
@@ -23,7 +31,7 @@ priv struct Workspace {
     scratch: Scratch
 }
 
-priv fn Workspace.new(quads: u64, width: u64) -> Workspace {
+fn Workspace.new(quads: u64, width: u64) -> Workspace {
     Workspace {
         real: Vec.new()
         quads: Vec.filled(quads, quad_zero())
@@ -33,23 +41,55 @@ priv fn Workspace.new(quads: u64, width: u64) -> Workspace {
 }
 
 /// Accept any positive length through 2^30, subject to available memory.
-pub fn Plan.new(n: u64, cpu: fft.Cpu = .Portable) -> Plan fails { Error } {
+pub fn Plan.new(n: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Plan fails { Error } {
     let valid = Length.check(n) ?? { fail .UnsupportedLength }
     make_plan(valid, instant_row(valid, cpu))
 }
 
 priv fn make_plan(n: u64, pick: Row) -> Plan {
+    if pick.kernel is .Binary && prefer_stockham(n, pick.cpu) { return stockham_plan(n) }
     if pick.kernel is .Binary {
-        return Plan { n, engine: .Binary(make_packed(n / 2, true, pick.tiled)), work: Workspace.new(binary_scratch(n), 0) }
+        return Plan { n, engine: .Packet(.Binary(make_packed(n / 2, true, pick.tiled))), work: Workspace.new(binary_scratch(n), 0) }
     }
     if pick.kernel is .Packets {
-        return Plan { n, engine: .Smooth(make_smooth(n / 2)), work: Workspace.new(n / 8, 0) }
+        return Plan { n, engine: .Packet(.Smooth(make_smooth(n / 2))), work: Workspace.new(n / 8, 0) }
     }
     if pick.kernel is .Rader {
         let width = rader_width(n - 1)
         let work = Workspace.new(width / 8, 0)
         work.real = Vec.filled(width, 0.0f64)
         return Plan { n, engine: .Prime(make_real_rader(n, pick.generator)), work: move work }
+    }
+    // Fold the real opening when at least four butterflies can share
+    // each rotation and the remaining passes have only smooth factors.
+    let residual = smooth_residual(n)
+    if folded_cycle(n, residual) {
+        let row = cyclic_row(n / residual, residual)
+        return Plan { n, engine: .Packet(.Cyclic(move row)), work: Workspace.new(residual, 0) }
+    }
+    // A residual from 11 through 31 must itself be prime.
+    if residual >= 11 && residual <= 31 && n / residual >= 4 {
+        let count = packet_count(.Folded, n, residual)
+        // An even row can instead pack adjacent inputs into a half-length
+        // complex FFT. Overlapping tails can add a packet per two
+        // columns on every later pass. Keep the cheaper real opening
+        // unless those passes grow by over a quarter and at least 8 KiB.
+        // Of the supported primes, only 11 exceeds the relative limit.
+        let packed = if n % 2 == 0 { packet_count(.Packed, n / 2, residual) } else { count }
+        let fits = count <= packed + packed / 4
+        if fits || (count - packed) * std.mem.size_of<Quad>() < 8192 {
+            let pairs = RealPairs { opening: make_opening(n, residual, .Folded), roots: paired_roots(residual) }
+            return Plan { n, engine: .Packet(.Paired(move pairs)), work: Workspace.new(count, 0) }
+        }
+    }
+    if n >= 12 && residual == 1 {
+        let r = if n >= 28 && n % 7 == 0 { 7u64 }
+                else if n >= 24 && n % 6 == 0 { 6u64 }
+                else if n >= 20 && n % 5 == 0 { 5u64 }
+                else if n % 3 == 0 { 3u64 } else { 0u64 }
+        if r != 0 {
+            return Plan { n, engine: .Packet(.Folded(make_opening(n, r, .Folded))), work: Workspace.new(n / r, 0) }
+        }
     }
     let general = make_real_axis(n, pick.kernel)
     let width = axis_width(general.axis)
@@ -63,7 +103,7 @@ pub fn Plan.bins(p: Plan) -> u64 { p.n / 2 + 1 }
 /// Negative-exponent transform. DC and the even-length Nyquist bin are real.
 pub fn Plan.forward(mut p: Plan, input: [f64], mut bins: [Complex]) fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
-    p.engine.forward(mut p.work, input, mut bins)
+    engine_forward(p.engine, mut p.work, input, mut bins)
 }
 
 priv fn validate_inverse(n: u64, bins: [Complex], length: u64) fails { Error } {
@@ -75,31 +115,147 @@ priv fn validate_inverse(n: u64, bins: [Complex], length: u64) fails { Error } {
 /// Validate endpoints before modifying the output. Odd lengths have no Nyquist bin.
 pub fn Plan.inverse(mut p: Plan, bins: [Complex], mut output: [f64]) fails { Error } {
     validate_inverse(p.n, bins, output.len())?
-    p.engine.inverse(mut p.work, bins, mut output)
+    engine_inverse(p.engine, mut p.work, bins, mut output)
 }
 
-priv fn Engine.forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Complex]) {
+/// A packet row needs only one scratch slice. Both the plan and the task
+/// adapter use these kernels, including the same inverse traversal policy.
+priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f64], mut bins: [Complex]) {
     match e {
-        .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
+        .Binary(p) => packed_forward(p, mut work, input, mut bins)
         .Smooth(p) => {
-            smooth_transform(p, input, mut w.quads)
-            separate(w.quads, p.turns, mut bins)
+            smooth_transform(p, input, mut work)
+            separate(work, p.turns, mut bins)
         }
+        .Folded(p) => folded_forward(p, mut work, input, mut bins)
+        .Cyclic(p) => cyclic_forward(p, mut work, input, mut bins)
+        .Paired(p) => pairs_forward(p.opening, p.roots, mut work, input, mut bins)
+    }
+}
+
+priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut output: [f64]) {
+    match e {
+        .Binary(p) => {
+            if p.size >= 64 && reverse_in_cache(work.len()) { reverse_fft(p, mut work, bins, mut output) }
+            else { packed_inverse(p, mut work, bins, mut output) }
+        }
+        .Smooth(p) => smooth_inverse(p, mut work, bins, mut output)
+        .Folded(p) => folded_inverse(p, mut work, bins, mut output)
+        .Cyclic(p) => cyclic_inverse(p, mut work, bins, mut output)
+        .Paired(p) => pairs_inverse(p.opening, p.roots, mut work, bins, mut output)
+    }
+}
+
+priv fn engine_forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Complex]) {
+    match e {
+        .Stockham(p) => stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
+        .Packet(p) => p.forward(mut w.quads, input, mut bins)
         .Prime(p) => prime_forward(p, mut w.real, mut w.quads, input, mut bins)
         .General(p) => general_forward(p, mut w.line, mut w.scratch, input, mut bins)
     }
 }
 
-priv fn Engine.inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f64]) {
+priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f64]) {
     match e {
-        .Binary(p) => packed_inverse(p, mut w.quads, bins, mut output)
-        .Smooth(p) => {
-            merge(bins, p.turns, mut output)
-            smooth_transform(p, output, mut w.quads)
-            unpack(w.quads, mut output)
-        }
+        .Stockham(p) => stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
+        .Packet(p) => p.inverse(mut w.quads, bins, mut output)
         .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
+    }
+}
+
+/// The adapter can lend a task its destination directly if the row
+/// scratch fits in a bounded local array. Wider rows use Worker storage.
+pub fn Plan.local_rows(row: Plan) -> bool {
+    if row.engine is .Stockham(_) { return row.work.quads.len() <= 256 }
+    if row.engine is .Prime(_) { return row.work.real.len() <= 2048 }
+    row.engine is .Packet(_) && row.work.quads.len() <= 512
+}
+
+priv fn packet_forward_tile(p: PacketRow, n: u64, mut tmp: [Quad], input: [f64], mut out: [Complex]) requires n > 0 {
+    let m = n / 2 + 1
+    for j in 0..input.len() / n {
+        p.forward(mut tmp, input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+    }
+}
+
+/// Transform a complete group of rows into an exclusive output tile.
+pub fn Plan.forward_rows(row: Plan, input: [f64], mut out: [Complex])
+    requires row.n > 0 && input.len() <= 1073741824
+    requires row.local_rows() && input.len() % row.n == 0 && input.len() / row.n * row.bins() == out.len() {
+    let n = row.n
+    let m = n / 2 + 1
+    if row.engine is .Packet(p) {
+        let size = row.work.quads.len()
+        assert size <= 512
+        if size <= 128 {
+            let tmp = [quad_zero(); 128]
+            return packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+        }
+        let tmp = [quad_zero(); 512]
+        packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+    } else if row.engine is .Stockham(p) {
+        let size = row.work.quads.len()
+        assert size <= 256
+        let a = [quad_zero(); 256]
+        let b = [quad_zero(); 256]
+        for j in 0..input.len() / n {
+            stockham_forward(p, mut a[..size], mut b[..size],
+                              input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+        }
+    } else if row.engine is .Prime(p) {
+        let width = row.work.real.len()
+        assert width <= 2048
+        let samples = [0.0f64; 2048]
+        let packets = [quad_zero(); 256]
+        for j in 0..input.len() / n {
+            prime_forward(p, mut samples[..width], mut packets[..width / 8],
+                          input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+        }
+    }
+}
+
+priv fn packet_inverse_tile(p: PacketRow, n: u64, mut tmp: [Quad], bins: [Complex], mut output: [f64]) requires n > 0 {
+    let m = n / 2 + 1
+    for j in 0..output.len() / n {
+        p.inverse(mut tmp, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+    }
+}
+
+/// Adapter operation on complete rows. The plan validates the entire
+/// batch or projects grid endpoints before dispatching any tile.
+pub fn Plan.inverse_rows(row: Plan, bins: [Complex], mut output: [f64])
+    requires row.n > 0 && output.len() <= 1073741824
+    requires row.local_rows() && output.len() % row.n == 0 && output.len() / row.n * row.bins() == bins.len() {
+    let n = row.n
+    let m = n / 2 + 1
+    if row.engine is .Packet(p) {
+        let size = row.work.quads.len()
+        assert size <= 512
+        if size <= 128 {
+            let tmp = [quad_zero(); 128]
+            return packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+        }
+        let tmp = [quad_zero(); 512]
+        packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+    } else if row.engine is .Stockham(p) {
+        let size = row.work.quads.len()
+        assert size <= 256
+        let a = [quad_zero(); 256]
+        let b = [quad_zero(); 256]
+        for j in 0..output.len() / n {
+            stockham_inverse(p, mut a[..size], mut b[..size],
+                              bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+        }
+    } else if row.engine is .Prime(p) {
+        let width = row.work.real.len()
+        assert width <= 2048
+        let samples = [0.0f64; 2048]
+        let packets = [quad_zero(); 256]
+        for j in 0..output.len() / n {
+            prime_inverse(p, mut samples[..width], mut packets[..width / 8],
+                          bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+        }
     }
 }
 
@@ -107,18 +263,18 @@ priv fn Engine.inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
 /// and other factorizations use the same serial path as forward and inverse.
 pub fn Plan.forward_parallel(mut p: Plan, input: [f64], mut bins: [Complex]) needs { Dispatch } fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
-    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Binary(table) {
+    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Packet(.Binary(table)) {
         return parallel_forward(table, mut p.work.quads, input, mut bins)
     }
-    p.engine.forward(mut p.work, input, mut bins)
+    engine_forward(p.engine, mut p.work, input, mut bins)
 }
 
 pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f64]) needs { Dispatch } fails { Error } {
     validate_inverse(p.n, bins, output.len())?
-    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Binary(table) {
+    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Packet(.Binary(table)) {
         return parallel_inverse(table, mut p.work.quads, bins, mut output)
     }
-    p.engine.inverse(mut p.work, bins, mut output)
+    engine_inverse(p.engine, mut p.work, bins, mut output)
 }
 
 /// Per-worker mutable state is separate from the immutable plan tables.
@@ -130,20 +286,9 @@ priv fn row_workspace(row: Plan) -> Workspace {
 }
 
 priv fn row_forward(row: Plan, mut work: Workspace, x: [f64], mut z: [Complex]) {
-    row.engine.forward(mut work, x, mut z)
+    engine_forward(row.engine, mut work, x, mut z)
 }
 
 priv fn row_inverse(row: Plan, mut work: Workspace, z: [Complex], mut x: [f64]) {
-    row.engine.inverse(mut work, z, mut x)
-}
-
-/// Internal rows with lengths and endpoint reality established by construction.
-priv fn row_forward_inner(mut p: Plan, input: [f64], mut bins: [Complex])
-    requires input.len() == p.n && bins.len() == p.n / 2 + 1 {
-    p.engine.forward(mut p.work, input, mut bins)
-}
-
-priv fn row_inverse_inner(mut p: Plan, bins: [Complex], mut output: [f64])
-    requires output.len() == p.n && bins.len() == p.n / 2 + 1 {
-    p.engine.inverse(mut p.work, bins, mut output)
+    engine_inverse(row.engine, mut work, z, mut x)
 }

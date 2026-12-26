@@ -37,3 +37,32 @@ test "reuse nonuniform and zoom plans without allocations or stale sums" {
     for v in y { assert v.re == 0.0 && v.im == 0.0 }
     for v in z { assert v.re == 0.0 && v.im == 0.0 }
 }
+
+test "Gaussian stencils wrap across zero at both bandwidth and tolerance limits" {
+    for modes in [1u64, 16, 17, 1024] {
+        for tol in [0.01f64, 1e-6, 1e-12] {
+            // These points straddle the right-hand extension of the grid.
+            let positions = [-0.5f64, -1.0 / 4096.0, 0.0, 1.0 / 4096.0, 0.5]
+            let p = Nufft.new(positions, modes, tol)?
+            let z = Vec.filled(modes, zero())
+            let x = Vec.filled(positions.len(), zero())
+            for i in 0..positions.len() {
+                std.slice.fill(mut x, zero())
+                x[i].re = 1.0
+                p.type1(x, mut z)?
+                for j in 0..modes {
+                    let k = j.to_i64() - (modes / 2).to_i64()
+                    let (s, c) = (-std.f64.TAU * k.to_f64() * positions[i]).sin_cos()
+                    assert (z[j].re - c).abs() < tol && (z[j].im - s).abs() < tol
+                }
+            }
+            std.slice.fill(mut z, zero())
+            z[0].re = 1.0
+            p.type2(z, mut x)?
+            for i in 0..positions.len() {
+                let (s, c) = (-std.f64.TAU * (modes / 2).to_f64() * positions[i]).sin_cos()
+                assert (x[i].re - c).abs() < tol && (x[i].im - s).abs() < tol
+            }
+        }
+    }
+}

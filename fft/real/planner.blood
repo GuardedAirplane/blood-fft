@@ -7,6 +7,7 @@ pub enum Kernel { Binary, Packets, Rader, General, Chirp, HalfChirp }
 
 @derive(Copy)
 priv struct Row {
+    cpu: fft.Cpu
     kernel: Kernel
     tiled: bool
     generator: u64
@@ -26,22 +27,25 @@ priv type Length = u64 where self > 0 && self <= 1073741824
 priv fn instant_row(size: Length, cpu: fft.Cpu) -> Row {
     let n: u64 = size
     if n >= 2 && (n & (n - 1)) == 0 {
-        return Row { kernel: .Binary, tiled: prefer_tiles(n, cpu), generator: 0 }
+        return Row { cpu, kernel: .Binary, tiled: prefer_tiles(n, cpu), generator: 0 }
     }
     if n % 2 == 0 && can_pack(n / 2) {
-        return Row { kernel: .Packets, tiled: false, generator: 0 }
+        return Row { cpu, kernel: .Packets, tiled: false, generator: 0 }
     }
     let generator = prime_generator(n)
-    if generator != 0 { return Row { kernel: .Rader, tiled: false, generator } }
+    if generator != 0 { return Row { cpu, kernel: .Rader, tiled: false, generator } }
     let count = if n % 2 == 0 { n / 2 } else { n }
     let m = convolution_size(count)
-    if m > count && count != 257 && count != 65537 {
-        if count == n && n + n / 2 <= m / 2 {
-            return Row { kernel: .HalfChirp, tiled: false, generator: 0 }
+    if m > count && odd_opening(count, count == n) == 0 && (count > 31 || count % 2 == 0) && packet_generator(count) == 0 {
+        if folded_cycle(n, smooth_residual(n)) {
+            return Row { cpu, kernel: .General, tiled: false, generator: 0 }
         }
-        return Row { kernel: .Chirp, tiled: false, generator: 0 }
+        if count == n {
+            return Row { cpu, kernel: .HalfChirp, tiled: false, generator: 0 }
+        }
+        return Row { cpu, kernel: .Chirp, tiled: false, generator: 0 }
     }
-    Row { kernel: .General, tiled: false, generator: 0 }
+    Row { cpu, kernel: .General, tiled: false, generator: 0 }
 }
 
 @derive(Copy, Eq)
@@ -67,15 +71,18 @@ pub struct Planner {
     priv selected: u64
 }
 
-pub fn Planner.row(n: u64, workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+/// Resolved cost model, also part of the saved plan identity.
+pub fn Planner.profile(p: Planner) -> fft.Cpu { p.cpu }
+
+pub fn Planner.row(n: u64, workers: u64 = 1, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Planner fails { Error } {
     planner([n], .Row, workers, cpu)?
 }
 
-pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Planner fails { Error } {
     planner([count, n], .Batch, workers, cpu)?
 }
 
-pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = .Portable) -> Planner fails { Error } {
+pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Planner fails { Error } {
     planner(shape, .Grid, workers, cpu)?
 }
 
@@ -115,6 +122,9 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     // independent work on both sides of the transpose to amortize the pool.
     let grid = layout is .Grid && rows >= 8 && n >= 8
     let wide_grid = grid && max_workers >= 4 && cpu.vector_bytes() >= 32 && bytes >= 1048576
+    // Keep the sequential path for cache-resident rows. Tasks always
+    // pay for dispatch. Only rows outside the local packet limit also
+    // need a separate copy from the worker's private tile.
     if wide_grid || (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)
     }
@@ -169,7 +179,7 @@ pub fn Planner.select(mut p: Planner, index: u64) -> bool {
 
 priv fn selected_row(p: Planner) -> Row {
     let c = p.choice()
-    Row { kernel: c.kernel, tiled: c.tiled, generator: p.generator }
+    Row { cpu: p.cpu, kernel: c.kernel, tiled: c.tiled, generator: p.generator }
 }
 
 /// Materialize a single serial row without linking grid or task code.
@@ -199,7 +209,7 @@ priv fn record(p: Planner, key: fft.CacheKey, index: u64) -> Vec<u8> requires in
     let c = p.choices[index]
     let b = std.bytes.Bytes.new()
     b.push_u64_le(index)
-    b.push_str("fft/0.4.0/1/real/interleaved/unit-stride/inverse-scaled")
+    b.push_str("fft/0.4.1/1/real/interleaved/unit-stride/inverse-scaled")
     b.push_u64_le(key.machine)
     b.push_u64_le(key.build)
     b.push_u64_le(std.os.target_os().to_u64())

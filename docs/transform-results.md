@@ -1,5 +1,7 @@
 # Transform checks and costs
 
+These are historical measurements. See the [v0.4.1 comparison](performance-041.md#complex-and-real-to-real-transforms) for the updated kernels and matched workloads.
+
 These are single-worker measurements of the [new plans](transforms.md) on an Intel Core Ultra 9 275HX (Linux, pinned to one logical CPU) and Apple M4 Pro (macOS, default scheduling). Blood 0.0.22 used full LTO, opt 3 and the Avx2 or Neon locality hint where supported. Both C++ adapters used native CPU optimization and O3. See the [row driver](../bench/suite/README.md#transform-rows) for reproduction on development lengths.
 
 ## Warm execution

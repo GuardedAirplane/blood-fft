@@ -10,8 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def native_profile():
     """Blood expression for probes compiled and run on the same host."""
-    v3 = os.environ.get("BLOOD_CPU", "") in ("", "x86-64-v3", "x86-64-v4")
-    return f"fft.cpu_for(std.os.host_arch_raw(), {str(v3).lower()})"
+    return "fft.host_profile(std.os.host_arch_raw())"
 
 
 def workspace(folder, source_root, *, parallel=False, executable=False, tune=False):
@@ -48,7 +47,7 @@ def workspace(folder, source_root, *, parallel=False, executable=False, tune=Fal
         caps = ", caps: [.Scheduler]" if parallel else ""
         deps.append('Dep { name: "rfft"' + caps + ' }')
     (folder / "workspace.blood").write_text(
-        'Workspace { members: [' + ", ".join(members) + '], toolchain: "0.0.22" }\n'
+        'Workspace { members: [' + ", ".join(members) + '], toolchain: "0.0.23" }\n'
     )
     entry = "main" if executable else "root"
     ffi = '' if executable else ', ffi: Ffi { symbols: ["trial_*"] }'

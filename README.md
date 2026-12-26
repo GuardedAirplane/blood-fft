@@ -1,9 +1,9 @@
 # <img src="docs/fft.png" width="56" height="56" alt=""> Blood FFT
 
-Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.22. The MIT-licensed core has no external dependencies, FFI or capability requirements.
+Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.23. The MIT-licensed core has no external dependencies, FFI or capability requirements.
 
 - [Real and complex FFTs](docs/transforms.md) support arbitrary lengths, multidimensional arrays, selected axes, signed strides and in-place transforms. DCT and DST types I–IV and Hartley transforms are included.
-- [Reusable plans](docs/real-plans.md) own the tables and scratch space. Add parallel batches, offline tuning or a plan cache independently.
+- [Reusable real plans](docs/real-plans.md) select an Arm, x86 or portable schedule at construction and own their scratch space. Add parallel batches, offline tuning or a plan cache independently.
 - [Precision options](docs/precision.md) include f32 and f64, mixed storage, Q15 and Q31, and double-double. Only the optional binary128 and wider package requires MPFR and GMP.
 - [Streaming DSP](docs/streaming.md) includes STFT and inverse, overlap-add, overlap-save, partitioned convolution and correlations.
 - [GPU batches](docs/gpu.md) keep complex f32 rows and filters resident on OpenCL devices, with explicit transfers and optional CPU fallback.
@@ -12,31 +12,32 @@ Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.22.
 
 ## Performance
 
-For f32, Blood used **18% less time than RealFFT on Intel** and **50% less on Apple silicon** at the median. Median ratios favored PFFFT on both hosts in both precisions, with a close result for Intel f64.
+On Blood **0.0.23**, a real forward and normalized inverse with one worker took a median **0.67× / 0.57×** the time of RealFFT on the Intel Core Ultra 9 275HX and **0.33× / 0.44×** on the Apple M4 Pro (f32 / f64, 2,323 lengths). Blood was over 3% slower on 177 / 114 Intel lengths and 54 / 87 Apple lengths.
 
-The v0.2.0 CPU table shows **Blood time ÷ library time** for a warm real forward transform and normalized inverse with one worker and reused plans. **Below 1× favors Blood.** Each row covers the same shapes in both precisions. The set of shapes varies by library.
+The **32-shape Focus panel** also includes batches and grids. Each entry is median **Blood time ÷ library time** for a warm pair with one worker. **Below 1× favors Blood.** Counts show matched shapes per precision. A dash means no measurement.
 
 | Library | Shapes | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
 |---|---:|---:|---:|---:|---:|
-| RealFFT / RustFFT | 27 | 0.82× | 0.70× | 0.50× | 0.60× |
-| PFFFT | 19 | 1.17× | 1.04× | 1.15× | 1.06× |
-| FFTW ESTIMATE | 32 | 0.56× | 0.78× | — | — |
-| FFTW MEASURE | 7 | 0.79× | 0.96× | — | — |
-| oneMKL | 32 | 1.18× | 0.96× | — | — |
-| AOCL-FFTZ | 32 | 1.06× | 0.81× | — | — |
-| CMSIS-DSP | 7 | — | — | 1.29× | 0.49× |
-| Accelerate vDSP | 17 | — | — | 0.86× | 0.55× |
+| RealFFT / RustFFT | 27 | 0.68× | 0.61× | 0.43× | 0.52× |
+| PFFFT | 19 | 0.94× | 0.88× | 0.88× | 0.87× |
+| PocketFFT | 32 | 0.30× | 0.31× | 0.26× | 0.43× |
+| FFTW ESTIMATE | 32 | 0.46× | 0.65× | 0.59× | 0.78× |
+| FFTW MEASURE | 7 | 0.71× | 0.82× | 0.75× | 0.88× |
+| oneMKL | 32 | 1.06× | 0.83× | — | — |
+| AOCL-FFTZ | 32 | 0.82× | 0.67× | — | — |
+| CMSIS-DSP | 7 | — | — | 0.98× | 0.38× |
+| Accelerate vDSP | 17 | — | — | 0.74× | 0.53× |
 
-These are median ratios from the Focus benchmarks on an Intel Core Ultra 9 275HX and Apple M4 Pro. A dash means no measurement. In an [earlier four-worker run](https://github.com/GuardedAirplane/blood-fft/commit/2554af6a7a253f98c88187133a46e90009d85a21) on Intel, Blood took 3.32× the time of oneMKL for f32 and 2.72× for f64 across 11 shapes. See [workloads, setup costs and timing ranges](docs/portability-results.md).
+With **four workers available** on Intel, Blood took 1.91× / 2.02× the time of oneMKL across 11 shapes. The three run medians ranged from 1.79–2.15× / 1.89–2.06×. Against FFTW ESTIMATE the ratios were 0.51× / 0.55×, with run medians of 0.27–0.62× / 0.53–0.55×. See [CPU results, variation and code size](docs/roofline.md) and the [benchmark method](bench/suite/README.md).
 
-In v0.3.0 on an RTX 5090 Laptop GPU, resident f32 complex forward transforms took **1.34× the time of both cuFFT and VkFFT** at the median over four shapes. Ratios ranged from 1.13× to 1.65× against cuFFT and 1.10× to 1.59× against VkFFT. With transfers the medians were **1.03× and 1.00×**, respectively. See [GPU timings](bench/gpu/README.md) and [v0.4.0 results and limits](docs/advanced-results.md).
+In the [earlier GPU run](docs/performance-041.md#gpu-batches) on an RTX 5090 Laptop, resident complex f32 forward transforms took **1.04× the time of cuFFT and 1.03× that of VkFFT** across four shapes. With transfers those ratios were 1.02× and 1.00×. See also [nonuniform FFTs](docs/performance-041.md#nonuniform-transforms) and [MPI and file workloads](docs/advanced-results.md#mpi-and-file-throughput).
 
 ## Quick start
 
 Add the core to your project. Pin all FFT packages to the same tag and commit `package.lock`.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path fft --name fft
 blood check
 ```
 

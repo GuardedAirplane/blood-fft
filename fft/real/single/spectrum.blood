@@ -11,13 +11,13 @@ pub struct RealPlan {
     priv spectrum: Vec<Complex>
 }
 
-pub fn RealPlan.new(n: u64, norm: fft.Norm = .Backward, cpu: fft.Cpu = .Portable)
+pub fn RealPlan.new(n: u64, norm: fft.Norm = .Backward, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw()))
     -> RealPlan fails { fft.TransformError } {
     Planner.real([n], [0], [], [], norm, cpu)?
 }
 
 pub fn Planner.real(shape: [u64], axes: [u64], input: [i64], output: [i64],
-                    norm: fft.Norm = .Backward, cpu: fft.Cpu = .Portable)
+                    norm: fft.Norm = .Backward, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw()))
     -> RealPlan fails { fft.TransformError } {
     let layout = fft.geometry(shape, axes, input, output, true)?
     let n = Length.check(layout.dims[axes.len() - 1]) ?? { fail .Shape }

@@ -43,9 +43,9 @@ pub struct Correlation {
 }
 
 /// Reserve space for up to max_output lags, rounded up to a power of two.
-pub fn Correlation.new(max_output: u64) -> Correlation fails { Error } {
+pub fn Correlation.new(max_output: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Correlation fails { Error } {
     let n = padded(max_output)?
-    let plan = fft.real.Plan.new(n) ?? { fail .Shape }
+    let plan = fft.real.Plan.new(n, cpu) ?? { fail .Shape }
     Correlation {
         time: Vec.filled(n, 0.0f64)
         left: Vec.filled(plan.bins(), zero()), right: Vec.filled(plan.bins(), zero())

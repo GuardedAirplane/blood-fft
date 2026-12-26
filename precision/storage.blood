@@ -73,7 +73,7 @@ pub struct Plan {
     priv spectrum: Vec<fft.real.single.Complex>
 }
 
-pub fn Plan.new(n: u64, cpu: fft.Cpu = .Portable) -> Plan fails { Error } {
+pub fn Plan.new(n: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Plan fails { Error } {
     let core = fft.real.single.Plan.new(n, cpu) ?? { fail .Length }
     Plan {
         samples: Vec.filled(n, 0.0f32)

@@ -12,16 +12,17 @@ priv fn compare_grid(shape: [u64], workers: u64) needs { fft.real.Dispatch } fai
     assert plan.bins() == multi.bins() && plan.len() == multi.len()
     let x = Vec.filled(plan.len(), 0.0f64)
     let y = Vec.filled(plan.len(), 0.0f64)
+    let serial = Vec.filled(plan.len(), 0.0f64)
     let z = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
     let other = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
     for block in 0..3u64 {
         for j in 0..plan.len() { x[j] = ((j * j + block * j + 11) % 47).to_f64() / 32.0 - 0.7 }
-        grid_roundtrip(mut plan, x, mut z, mut y)?
-        for j in 0..plan.len() { assert (x[j] - y[j]).abs() < 1e-10 }
+        grid_roundtrip(mut plan, x, mut z, mut serial)?
+        for j in 0..plan.len() { assert (x[j] - serial[j]).abs() < 1e-10 }
         multi.forward(x, mut other)?
         for j in 0..z.len() { assert z[j].re == other[j].re && z[j].im == other[j].im }
         multi.inverse(other, mut y)?
-        for j in 0..plan.len() { assert (x[j] - y[j]).abs() < 1e-10 }
+        for j in 0..plan.len() { assert y[j] == serial[j] }
         for j in 0..z.len() { assert z[j].re == other[j].re && z[j].im == other[j].im }
     }
 }
@@ -36,6 +37,14 @@ test "uneven disjoint workers reproduce serial grids with singleton, prime and m
         compare_grid([7, 5, 16], 8)?
         compare_grid([2, 3, 11, 5], 4)?
         compare_grid([8, 32, 64], 3)?
+        compare_grid([7, 21, 20], 3)?
+        compare_grid([4, 128, 55], 4)?
+        compare_grid([16, 17], 2)?
+        compare_grid([15, 3, 16], 3)?
+        compare_grid([42, 17], 4)?
+        compare_grid([100, 29], 4)?
+        compare_grid([32, 31], 3)?
+        compare_grid([128, 3, 16], 5)?
         compare_grid([2, 225], 3)?
         compare_grid([3, 257], 2)?
         compare_grid([5, 224], 3)?
@@ -81,8 +90,90 @@ test "singleton outer dimensions preserve N-D endpoint projection" {
         let x = Vec.filled(4, 0.0f64)
         grid.inverse(z, mut x)?
         for v in x { assert v == 1.0 }
+        for v in mut x { v = std.f64.NAN }
         pool.inverse(z, mut x)?
         for v in x { assert v == 1.0 }
         assert z[2].im == 0.125
+    }
+}
+
+test "wide single-precision batch workers own disjoint packet scratch" {
+    provide { fft.parallel.Pool } {
+        let p = fft.real.single.Planner.batch(960, 7, 3, .Avx2)?
+        for i in 0..p.count() {
+            assert p.select(i)
+            let plan = p.parallel()?
+            let x = Vec.filled(plan.len(), 0.0f32)
+            for j in 0..7u64 { x[960 * j + j] = (j + 1).to_f32() }
+            let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+            plan.forward(x, mut z)?
+            for j in 0..7u64 { assert z[481 * j].re == (j + 1).to_f32() }
+            let y = Vec.filled(x.len(), 0.0f32)
+            plan.inverse(z, mut y)?
+            for j in 0..x.len() { assert (x[j] - y[j]).abs() < 0.00001 }
+        }
+    }
+}
+
+test "partial single-precision strips agree with serial transforms in both directions" {
+    provide { fft.parallel.Pool } {
+        // Twenty-seven bins split across two workers leave eight-lane
+        // and four-lane strips plus a short tail in each tile.
+        // Compare both openings and mixed axes with the portable plan.
+        for outer in [16u64, 32, 42, 64, 128, 256] {
+            let serial = fft.real.single.NdPlan.new([outer, 53], .Portable)?
+            let planner = fft.real.single.Planner.grid([outer, 53], 2, .Avx2)?
+            let x = Vec.filled(serial.len(), 0.0f32)
+            for j in 0..x.len() { x[j] = ((j * j + 11) % 47).to_f32() / 32.0 - 0.7 }
+            let y = Vec.filled(x.len(), 0.0f32)
+            let expected = y.clone()
+            let z = Vec.filled(serial.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+            let other = z.clone()
+            serial.forward(x, mut z)?
+            serial.inverse(z, mut expected)?
+            let kernel = planner.choice().kernel
+            // A one-thread provider can run even a two-worker choice serially.
+            let has_pair = false
+            for i in 0..planner.count() {
+                assert planner.select(i)
+                let choice = planner.choice()
+                if choice.block != 1 || choice.kernel != kernel { continue }
+                if choice.workers == 2 { has_pair = true }
+                let plan = planner.parallel()?
+                for z0 in mut other { z0.re = std.f32.NAN }
+                for sample in mut y { sample = std.f32.NAN }
+                plan.forward(x, mut other)?
+                for k in 0..z.len() { assert z[k].re == other[k].re && z[k].im == other[k].im }
+                plan.inverse(other, mut y)?
+                for j in 0..x.len() { assert expected[j] == y[j] }
+            }
+            assert has_pair || std.os.target() is .Wasm
+        }
+    }
+}
+
+test "inverse grids read independent boundary spectra on either side of the row scratch limit" {
+    provide { fft.parallel.Pool } {
+        for n in [997u64, 1024, 4096, 8192] {
+            let serial = fft.real.NdPlan.new([4, n])?
+            let multi = fft.real.ParallelPlan.new([4, n], 3)?
+            let m = n / 2 + 1
+            let z = Vec.filled(4 * m, fft.real.Complex { re: 0.0, im: 0.0 })
+            let x = Vec.filled(4 * n, 0.0f64)
+            let y = Vec.filled(4 * n, 0.0f64)
+            // Conjugate outer frequencies in the row DC plane produce
+            // a sine wave that is constant across each output row.
+            for sign in [1.0f64, -1.0] {
+                z[m].im = -2.0 * n.to_f64() * sign
+                z[3 * m].im = -z[m].im
+                serial.inverse(z, mut x)?
+                multi.inverse(z, mut y)?
+                let expected = [0.0f64, sign, 0.0, -sign]
+                for j in 0..x.len() {
+                    assert x[j] == y[j] && (x[j] - expected[j / n]).abs() < 1e-12
+                }
+                assert z[m].im == -2.0 * n.to_f64() * sign && z[3 * m].im == -z[m].im
+            }
+        }
     }
 }

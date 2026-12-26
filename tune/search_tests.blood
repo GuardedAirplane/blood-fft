@@ -2,7 +2,7 @@ namespace fft.tune
 
 test "a stopped clock retains Instant and Measured limits setup work" {
     provide { std.sys.Clock.Fixed } {
-        let p = fft.real.Planner.grid([17, 33])?
+        let p = fft.real.Planner.grid([17, 37])?
         let initial = p.choice()
         assert p.count() > 4 && p.select(1)
         assert search(mut p, .Measured)? == 4

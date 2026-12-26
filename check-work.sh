@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PYTHONDONTWRITEBYTECODE=1
 case "$(blood -V)" in
-    "blood 0.0.22 "*) ;;
-    *) echo 'Use the Blood 0.0.22 toolchain.' >&2; exit 1 ;;
+    "blood 0.0.23 "*) ;;
+    *) echo 'Use the Blood 0.0.23 toolchain.' >&2; exit 1 ;;
 esac
 python3 scripts/precision.py --check
 blood check

@@ -1,9 +1,9 @@
 # Complex, strided and real-to-real transforms
 
-Install the core with Blood 0.0.22 and use the same tag for every FFT package.
+Install the core with Blood 0.0.23 and use the same tag for every FFT package.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path fft --name fft
 blood check
 blood test --release --frozen
 ```
@@ -30,7 +30,7 @@ test "unit impulse one sample after the origin" {
 | `RealPlan.new(n, norm, cpu)` | n real samples | floor(n/2) + 1 complex bins |
 | `TrigPlan.new(n, kind, norm, cpu)` | n real values | n real coefficients |
 
-Trailing `norm` and `cpu` default to `.Backward` and `.Portable`. The forward DFT uses exp(−2πijk/n) and natural frequency order. The inverse changes the sign. Call `forward(x, mut y)` or `inverse(y, mut x)` on disjoint buffers. The read side stays intact. Blood's exclusive borrow rules apply even to views of the same owner. For overlapping storage use one mutable slice with `in_place(mut data, .Forward)` or `in_place(mut data, .Inverse)`. Omitting the direction means forward.
+Trailing `norm` defaults to `.Backward`. Real and trigonometric plans use [automatic CPU scheduling](portability.md#automatic-scheduling) unless you pass a profile. The forward DFT uses exp(−2πijk/n) and natural frequency order. The inverse changes the sign. Call `forward(x, mut y)` or `inverse(y, mut x)` on disjoint buffers. The read side stays intact. Blood's exclusive borrow rules apply even to views of the same owner. For overlapping storage use one mutable slice with `in_place(mut data, .Forward)` or `in_place(mut data, .Inverse)`. Omitting the direction means forward.
 
 ## Axes and distances
 
@@ -127,7 +127,7 @@ DCT-I requires at least two samples. At length one, unscaled DCT-II, DST-I and D
 
 ## Limits and migration from v0.1.0
 
-Existing real plan constructors are unchanged. Rebuild saved choices after upgrading and [check the new x86 profile default](portability.md#native-applications). Keep `Plan` for compact real rows, `PowerOfTwoPlan` for the smallest binary-only client and the original planner for parallelism, offline tuning or saved choices. To opt in, change `Plan.new(n)` to `RealPlan.new(n)` or `NdPlan.new(shape)` to `Planner.real(shape, axes, [], [])`. For an N-D transform include all axes in order. A single selected axis uses strict endpoint checks even when replacing a rank-one `NdPlan`. Use the new length queries and handle `fft.TransformError`.
+Existing real plan calls can omit the CPU argument. Rebuild saved choices after upgrading and [check the new host scheduling defaults](portability.md#automatic-scheduling). Keep `Plan` for compact real rows, `PowerOfTwoPlan` for the smallest binary-only client and the original planner for parallelism, offline tuning or saved choices. To opt in, change `Plan.new(n)` to `RealPlan.new(n)` or `NdPlan.new(shape)` to `Planner.real(shape, axes, [], [])`. For an N-D transform include all axes in order. A single selected axis uses strict endpoint checks even when replacing a rank-one `NdPlan`. Use the new length queries and handle `fft.TransformError`.
 
 | Error | Meaning |
 |---|---|
@@ -138,7 +138,7 @@ Existing real plan constructors are unchanged. Rebuild saved choices after upgra
 | `.Length` | Buffer shorter than its required span |
 | `.Endpoint` | Invalid imaginary endpoint in a one-axis real inverse |
 
-Type I and IV use real FFTs of their logical lengths, subject to the same 2³⁰ limit. Types II and III use n-point rows. These limits do not guarantee enough memory. Use finite, suitably scaled inputs so intermediate values are representable. Invalid calls return before writing output.
+Type I uses a real FFT of its logical length. Types II and III use n-point rows. Type IV pairs opposite samples into an n/2-point complex FFT for even n and uses a signed permutation with an n-point real FFT for odd n. Its logical length remains 2n. Each logical extension must fit within 2³⁰ for types I and IV. These limits do not guarantee enough memory. Use finite, suitably scaled inputs so intermediate values are representable. Invalid calls return before writing output.
 
 Construct once per simultaneous stream. Each plan owns reusable scratch and runs serially. A contiguous complex axis can run directly in its destination. A layout that requires reordering stores an index per logical element on each reordered side and stages the data. Irregular higher-rank layouts can require an extra sorted index copy during planning. Real plans reserve a compact spectrum for in-place use. In-place refers to caller storage and does not promise constant auxiliary space.
 

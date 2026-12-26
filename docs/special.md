@@ -3,7 +3,7 @@
 Add [the core](../README.md#quick-start) and the specialist package. Both are pure Blood. These plans operate on `fft.real.Complex` (f64), copy any positions, own their tables and scratch, and allocate nothing during execution. Use a separate plan per concurrent caller. Input and output lengths must match exactly.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.0 --path special --name fft.special
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path special --name fft.special
 ```
 
 ## Nonuniform points
@@ -27,7 +27,15 @@ test "centered modes" {
 
 Choose a finite tolerance from 1e−12 to 0.01. The truncation bound for **each absolute output error** is tolerance times the sum of input magnitudes. Floating-point error is additional, especially with long sums, large values or cancellation. There is no relative guarantee for a nearly zero bin.
 
-Each point uses the nearest cell of a power-of-two grid G ≥ 4M. The remaining phase has magnitude at most π/8. The plan takes the smallest T with (π/8)ᵀ/T! ≤ tolerance, from the integral remainder of the exponential along the imaginary axis. `p.terms()` reports T. Each term uses a weighted gridding or sampling pass and one FFT. Time is O(T (N + G log G)) for N points, storage O(N + G). Accumulation follows input order. Limits are 2³⁰ points and 2²⁸ modes subject to memory. Only types 1 and 2 in one dimension are available.
+The plan spreads each point over a short Gaussian stencil on a periodic grid of G cells. G is the smallest power of two at least max(32, 2M). Type 1 spreads, runs one FFT and corrects each mode for the Gaussian response. Type 2 applies the same correction, runs one unnormalized inverse FFT and samples the grid. A shared table of real weights makes the two directions adjoints. Accumulation order is fixed for a given plan.
+
+**Plan cost.** In v0.4.1, `p.terms()` reports the number T of weights per point (8 to 30). In v0.4.0 it counted Taylor terms and thus FFTs. A call takes O(TN + G log G) time for N points. Reuse the plan to amortize construction. The start index and weights cost 8(T + 1) bytes per point in addition to O(G) grid and FFT storage. At 1e−12 that is 248 bytes per point, up from 24 in v0.4.0. A million points take about 248 MB for the weights and indices alone. Limits are 2³⁰ points and 2²⁸ modes subject to available memory. Only types 1 and 2 in one dimension are available.
+
+### Error bound
+
+Write L = ln(16 / tolerance), a = π² / (2L), R = ceil(√(9L / (8a))) and T = 2R. At grid coordinate u = Gp the plan keeps weights √(a/π) exp(−a(u−j)²) from j = floor(u) − R + 1 through floor(u) + R. The correction at angular frequency ω = 2πk/G is exp(ω²/(4a)), at most exp(L/8) since |ω| ≤ π/2.
+
+For the infinite stencil, Poisson summation gives a sum of shifted Gaussian responses at ω + 2πℓ. The corrected central term is the desired exponential. Each other term has magnitude at most exp(−L|ℓ|), so their sum in magnitude is at most 2 exp(−L)/(1 − exp(−L)). Both omitted spatial tails start at distance at least R. Their combined corrected weight is bounded by 2√(a/π) exp(L/8 − aR²)/(1 − exp(−a(2R + 1))), below 4 exp(−L). Together these bounds are below the requested tolerance per matrix entry. The same absolute bound holds after conjugate transposition. See the [tolerance sweep and timings](performance-041.md#nonuniform-transforms).
 
 ## Zoom and spiral contours
 

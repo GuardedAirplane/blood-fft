@@ -9,8 +9,8 @@ fetch() {
     echo "$3  $tools/$2" | sha256sum --check
 }
 
-fetch https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz \
-    blood.tar.gz f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+fetch https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-linux-x86_64.tar.gz \
+    blood.tar.gz 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
 mkdir "$tools/blood"
 tar xf "$tools/blood.tar.gz" -C "$tools/blood"
 

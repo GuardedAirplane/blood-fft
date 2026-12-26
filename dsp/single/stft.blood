@@ -18,7 +18,7 @@ pub struct Stft {
 
 /// The dual window normalizes the sum of squared weights at each hop phase.
 /// Pad the windowed frame on the right to n before the transform.
-pub fn Stft.new(window: [f32], hop: u64, n: u64) -> Stft fails { Error } {
+pub fn Stft.new(window: [f32], hop: u64, n: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> Stft fails { Error } {
     if hop == 0 || hop > window.len() || window.len() > n || n > 1073741824 { fail .Shape }
     let norm = Vec.filled(hop, 0.0f32)
     for i in 0..window.len() { norm[i % hop] += window[i] * window[i] }
@@ -28,7 +28,7 @@ pub fn Stft.new(window: [f32], hop: u64, n: u64) -> Stft fails { Error } {
         if weight < std.f32.MIN_POSITIVE || !weight.is_finite() { fail .Window }
         dual[i] /= weight
     }
-    let plan = fft.real.single.Plan.new(n) ?? { fail .Shape }
+    let plan = fft.real.single.Plan.new(n, cpu) ?? { fail .Shape }
     Stft {
         hop, window: window.to_vec(), dual: move dual, time: Vec.filled(n, 0.0f32)
         input: Vec.filled(window.len(), 0.0f32), overlap: Vec.filled(window.len(), 0.0f32)

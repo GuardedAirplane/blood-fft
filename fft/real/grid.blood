@@ -2,17 +2,27 @@
 /// shortened. A line in an outer axis need not be contiguous.
 namespace fft.real
 
+/// A dispatch borrows the immutable axis plan. The first inverse axis
+/// reads the caller's spectrum directly while writing to staging. All
+/// subsequent passes take their input from the destination itself.
+@derive(Copy)
 pub struct Dimension {
+    priv plan: view GridAxis
+    priv source: [Complex]
+}
+
+priv struct GridAxis {
     priv axis: Axis
     priv stride: u64
     priv block: u64
+    priv strips: Columns
 }
 
 pub struct NdPlan {
     priv row: Plan
     priv rows: u64
     priv batch: bool
-    priv axes: Vec<Dimension>
+    priv axes: Vec<GridAxis>
     priv line: Vec<Complex>
     priv scratch: Scratch
     priv staging: Vec<Complex>
@@ -31,10 +41,10 @@ priv fn element_count(shape: [u64]) -> u64 fails { Error } {
 
 /// A batch consists of independent rows. An N-D transform also transforms
 /// the axes above those rows. Singleton dimensions need no work.
-priv fn make_grid(shape: [u64], batch: bool) -> NdPlan fails { Error } {
+priv fn make_grid(shape: [u64], batch: bool, cpu: fft.Cpu) -> NdPlan fails { Error } {
     if shape.len() == 0 { fail .UnsupportedLength }
     let n = Length.check(shape[shape.len() - 1]) ?? { fail .UnsupportedLength }
-    build_grid(shape, batch, instant_row(n, .Portable), 1)?
+    build_grid(shape, batch, instant_row(n, cpu), 1)?
 }
 
 priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan fails { Error } {
@@ -44,20 +54,21 @@ priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan f
     let row = make_plan(n, pick)
     let rows = total / n
     let stride = row.bins()
-    let axes: Vec<Dimension> = Vec.new()
+    let axes: Vec<GridAxis> = Vec.new()
     let needs = new_requirements()
     if !batch {
         for j in 0..last {
             let size = shape[last - 1 - j]
             if size == 1 { continue }
-            let axis = make_axis(size)
+            let axis = make_axis(size, .Chirp)
             include_axis(mut needs, axis)
             // Keep the temporary transpose bounded, even for padded axes.
             let tile = if axis_width(axis) * block * std.mem.size_of<Complex>() <= 65536 {
                 std.num.min(block, stride)
             } else { 1u64 }
             needs.width = std.num.max(needs.width, tile * axis_width(axis))
-            axes.push(Dimension { axis: move axis, stride, block: tile })
+            let strips = columns(axis, if tile == 1 { stride } else { 0u64 }, mut needs)
+            axes.push(GridAxis { axis: move axis, stride, block: tile, strips: move strips })
             stride *= size
         }
     }
@@ -70,27 +81,256 @@ priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan f
 }
 
 /// Supply the original real shape in row-major order, including odd lengths.
-pub fn NdPlan.new(shape: [u64]) -> NdPlan fails { Error } { make_grid(shape, false)? }
+pub fn NdPlan.new(shape: [u64], cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> NdPlan fails { Error } { make_grid(shape, false, cpu)? }
 pub fn NdPlan.len(p: NdPlan) -> u64 { p.rows * p.row.len() }
 pub fn NdPlan.bins(p: NdPlan) -> u64 { p.rows * p.row.bins() }
 
-priv fn Dimension.base(d: Dimension, index: u64) -> u64 {
+/// Each packet holds adjacent columns, so a butterfly reads one
+/// contiguous strip from each participating row. No transpose is needed.
+priv struct Columns { order: Vec<u64>, factors: Vec<Factors>, stages: Vec<PacketStage> }
+
+priv fn columns(axis: Axis, stride: u64, mut needs: Requirements) -> Columns {
+    let n = axis.n
+    let order: Vec<u64> = Vec.new()
+    let factors: Vec<Factors> = Vec.new()
+    let stages: Vec<PacketStage> = Vec.new()
+    if stride < 4 || n < 12 || n > 1024 || axis.m != n || axis.fft is .Odd(_) || axis.fft is .Short(_) {
+        return Columns { order: move order, factors: move factors, stages: move stages }
+    }
+    needs.packets = std.num.max(needs.packets, n)
+    // Match the line engine. Only a packed binary line computes the
+    // same rotations as the binary strips at a partial worker boundary.
+    if axis.fft is .Binary(_) {
+        let span = first_radix(n)
+        let groups = n / span
+        order.reserve(groups)
+        order.push(0)
+        for i in 1..groups {
+            order.push(order[i / 4] / 4 + (i % 4) * (groups / 4))
+        }
+        factors.reserve(n / 3)
+        while span < n {
+            for k in 0..span {
+                let b = quad_splat(root_of_unity(k, 4 * span))
+                let c = b.times(b)
+                factors.push(Factors { b, c, d: c.times(b) })
+            }
+            span *= 4
+        }
+    } else {
+        order = Vec.filled(n, 0u64)
+        let span = 1u64
+        while span < n {
+            let r = radix(n / span)
+            assert r >= 2
+            let skip = n / (span * r)
+            for d in 1..r {
+                for j in 0..span { order[d * span + j] = order[j] + d * skip }
+            }
+            stages.push(packet_stage(r, span, 4, .Columns))
+            span *= r
+        }
+    }
+    Columns { order: move order, factors: move factors, stages: move stages }
+}
+
+@inline(always)
+priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad {
+    let q = Quad.gather(data, at)
+    if inverse { q.im = -q.im }
+    q
+}
+
+/// The binary column transform shares the permutation and phase table
+/// across vector widths. Keep the same evaluation order even on short tiles.
+priv trait ColumnBlock {
+    fn load(data: [Complex], at: u64, inverse: bool) -> Self from {}
+    fn rotate(v: Self, w: Quad) -> Self from {}
+    fn radix4(a: Self, b: Self, c: Self, d: Self) -> (Self, Self, Self, Self) from {}
+    fn radix8(a: Self, b: Self, c: Self, d: Self, e: Self, f: Self, g: Self, h: Self)
+        -> (Self, Self, Self, Self, Self, Self, Self, Self) from {}
+    fn scatter(z: Self, mut out: [Complex], at: u64, gain: f64, inverse: bool) from {}
+}
+
+impl ColumnBlock for Quad {
+    fn load(data: [Complex], at: u64, inverse: bool) -> Quad { strip(data, at, inverse) }
+    fn rotate(v: Quad, w: Quad) -> Quad { v.times(w) }
+    fn radix4(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) { four(a, b, c, d) }
+    fn radix8(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad)
+        -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) { eight(a, b, c, d, e, f, g, h) }
+    fn scatter(z: Quad, mut out: [Complex], at: u64, gain: f64, inverse: bool) {
+        let scale = std.simd.f64x4.splat(gain)
+        let q = if inverse { Quad { re: z.re * scale, im: -z.im * scale } } else { z }
+        q.scatter(mut out, at)
+    }
+}
+
+@inline(always)
+priv fn Columns.transform(t: Columns, data: [Complex], stride: u64, inverse: bool, mut work: [Quad])
+    requires !t.stages.is_empty() || (work.len() >= 32 && (work.len() == 4 * t.order.len() || work.len() == 8 * t.order.len()))
+    requires t.stages.is_empty() || work.len() == t.order.len() {
+    if !t.stages.is_empty() {
+        for i in 0..t.order.len() { work[i] = strip(data, t.order[i] * stride, inverse) }
+        packet_passes(t.stages, mut work)
+        return
+    }
+    start_columns(t, data, stride, inverse, mut work)
+}
+
+priv fn start_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex], stride: u64, inverse: bool, mut work: [T])
+    requires work.len() >= 32 && (work.len() == 4 * t.order.len() || work.len() == 8 * t.order.len()) {
+    let step = stride * t.order.len()
+    if work.len() == 4 * t.order.len() {
+        for i in 0..t.order.len() {
+            let j = t.order[i] * stride
+            let a: T = ColumnBlock.load(data, j, inverse)
+            let b: T = ColumnBlock.load(data, j + step, inverse)
+            let c: T = ColumnBlock.load(data, j + 2 * step, inverse)
+            let d: T = ColumnBlock.load(data, j + 3 * step, inverse)
+            let (a, b, c, d) = ColumnBlock.radix4(a, b, c, d)
+            work[4 * i] = a
+            work[4 * i + 1] = b
+            work[4 * i + 2] = c
+            work[4 * i + 3] = d
+        }
+        strip_passes(mut work, t.factors, 4)
+    } else {
+        for i in 0..t.order.len() {
+            let j = t.order[i] * stride
+            let a: T = ColumnBlock.load(data, j, inverse)
+            let b: T = ColumnBlock.load(data, j + step, inverse)
+            let c: T = ColumnBlock.load(data, j + 2 * step, inverse)
+            let d: T = ColumnBlock.load(data, j + 3 * step, inverse)
+            let e: T = ColumnBlock.load(data, j + 4 * step, inverse)
+            let f: T = ColumnBlock.load(data, j + 5 * step, inverse)
+            let g: T = ColumnBlock.load(data, j + 6 * step, inverse)
+            let h: T = ColumnBlock.load(data, j + 7 * step, inverse)
+            let (a, b, c, d, e, f, g, h) = ColumnBlock.radix8(a, b, c, d, e, f, g, h)
+            work[8 * i] = a
+            work[8 * i + 1] = b
+            work[8 * i + 2] = c
+            work[8 * i + 3] = d
+            work[8 * i + 4] = e
+            work[8 * i + 5] = f
+            work[8 * i + 6] = g
+            work[8 * i + 7] = h
+        }
+        strip_passes(mut work, t.factors, 8)
+    }
+}
+
+@inline(always)
+priv fn join_strip<T: ColumnBlock + std.Copy>(x: [T], w: [Factors], k: u64) -> (T, T, T, T)
+    requires x.len() == 4 * w.len() && k < w.len() {
+    let high = x.len() - w.len()
+    let middle = high - w.len()
+    let low = middle - w.len()
+    let b = ColumnBlock.rotate(x[k + low], w[k].b)
+    let c = ColumnBlock.rotate(x[k + middle], w[k].c)
+    let d = ColumnBlock.rotate(x[k + high], w[k].d)
+    ColumnBlock.radix4(x[k], b, c, d)
+}
+
+@inline(always)
+priv fn combine_strip<T: ColumnBlock + std.Copy>(mut x: [T], w: [Factors])
+    requires x.len() == 4 * w.len() {
+    let high = x.len() - w.len()
+    let middle = high - w.len()
+    let low = middle - w.len()
+    for k in 0..w.len() {
+        let (a, b, c, d) = join_strip(x, w, k)
+        x[k] = a
+        x[k + low] = b
+        x[k + middle] = c
+        x[k + high] = d
+    }
+}
+
+/// Group adjacent butterflies within a cache-local strip. Leave the
+/// last radix four for the scatter, where no workspace store is needed.
+priv fn strip_passes<T: ColumnBlock + std.Copy>(mut work: [T], factors: [Factors], first: u64)
+    requires first == 4 || first == 8 {
+    let span = first
+    let at = 0u64
+    while span < work.len() / 4 {
+        let start = 0u64
+        let w = factors[at..at + span]
+        while start < work.len() {
+            combine_strip(mut work[start..start + 4 * span], w)
+            start += 4 * span
+        }
+        at += span
+        span *= 4
+    }
+}
+
+// Repeat an incomplete strip in all four lanes to preserve the arithmetic
+// order at worker boundaries. Only the first result is committed.
+priv fn single_column(d: GridAxis, input: [Complex], inverse: bool, mut work: [Quad])
+    requires d.strips.order.len() == work.len() {
+    for j in 0..work.len() {
+        let z = input[d.strips.order[j] * d.stride]
+        work[j] = quad_splat(if inverse { Complex { re: z.re, im: -z.im } } else { z })
+    }
+    packet_passes(d.strips.stages, mut work)
+}
+
+priv fn first_column(mut out: [Complex], stride: u64, inverse: bool, work: [Quad]) {
+    let scale = 1.0 / work.len().to_f64()
+    for k in 0..work.len() {
+        let q = work[k]
+        let z = Complex { re: q.re.lane(0), im: q.im.lane(0) }
+        out[k * stride] = if inverse { Complex { re: z.re * scale, im: -z.im * scale } } else { z }
+    }
+}
+
+@inline(always)
+priv fn scatter_columns(t: Columns, work: [Quad], mut out: [Complex], stride: u64, inverse: bool)
+    requires !work.is_empty() && stride > 0 {
+    if t.factors.is_empty() {
+        let gain = 1.0 / work.len().to_f64()
+        for k in 0..work.len() { ColumnBlock.scatter(work[k], mut out, k * stride, gain, inverse) }
+        return
+    }
+    finish_columns(t, work, mut out, stride, inverse)
+}
+
+/// Finish the last binary pass at the destination. The split between
+/// start and finish lets in-place callers release their input borrow.
+priv fn finish_columns<T: ColumnBlock + std.Copy>(t: Columns, work: [T], mut out: [Complex],
+                                                stride: u64, inverse: bool)
+    requires !work.is_empty() && work.len() % 4 == 0 && work.len() / 4 <= t.factors.len() {
+    let gain = 1.0 / work.len().to_f64()
+    let span = work.len() / 4
+    let last = t.factors[t.factors.len() - span..]
+    let jump = span * stride
+    for k in 0..span {
+        let (a, b, c, d) = join_strip(work, last, k)
+        let at = k * stride
+        ColumnBlock.scatter(a, mut out, at, gain, inverse)
+        ColumnBlock.scatter(b, mut out, at + jump, gain, inverse)
+        ColumnBlock.scatter(c, mut out, at + 2 * jump, gain, inverse)
+        ColumnBlock.scatter(d, mut out, at + 3 * jump, gain, inverse)
+    }
+}
+
+priv fn GridAxis.base(d: GridAxis, index: u64) -> u64 {
     (index / d.stride) * d.stride * d.axis.n + index % d.stride
 }
 
-priv fn Dimension.gather(d: Dimension, index: u64, input: [Complex], mut line: [Complex]) {
+priv fn GridAxis.gather(d: GridAxis, index: u64, input: [Complex], mut line: [Complex]) {
     let base = d.base(index)
     for k in 0..d.axis.n { line[k] = input[base + k * d.stride] }
 }
 
-priv fn Dimension.scatter(d: Dimension, index: u64, line: [Complex], mut out: [Complex]) {
+priv fn GridAxis.scatter(d: GridAxis, index: u64, line: [Complex], mut out: [Complex]) {
     let base = d.base(index)
     for k in 0..d.axis.n { out[base + k * d.stride] = line[k] }
 }
 
 /// Load adjacent lines as a small transpose. Never cross a stride boundary
 /// or the end of a worker's chunk. Each padded line has independent space.
-priv fn Dimension.transform_block(d: Dimension, from: u64, left: u64, data: [Complex],
+priv fn GridAxis.transform_block(d: GridAxis, from: u64, left: u64, data: [Complex],
                                   mut line: [Complex], mut scratch: Scratch, inverse: bool) -> u64
     requires d.stride > 0 && d.block > 0 && left > 0 {
     let count = std.num.min(left, std.num.min(d.block, d.stride - from % d.stride))
@@ -106,13 +346,15 @@ priv fn Dimension.transform_block(d: Dimension, from: u64, left: u64, data: [Com
     count
 }
 
-priv fn apply_lines(d: Dimension, mut data: [Complex], mut line: [Complex], mut scratch: Scratch, inverse: bool) {
+priv fn apply_lines(d: GridAxis, mut data: [Complex], mut line: [Complex], mut scratch: Scratch, inverse: bool, source: [Complex])
+    requires source.is_empty() || (inverse && source.len() == data.len()) {
     let width = axis_width(d.axis)
     let lines = data.len() / d.axis.n
     if d.block > 1 {
         let i = 0u64
         while i < lines {
-            let count = d.transform_block(i, lines - i, data, mut line, mut scratch, inverse)
+            let input = if source.is_empty() { data } else { source }
+            let count = d.transform_block(i, lines - i, input, mut line, mut scratch, inverse)
             let base = d.base(i)
             for k in 0..d.axis.n {
                 let at = base + k * d.stride
@@ -122,10 +364,26 @@ priv fn apply_lines(d: Dimension, mut data: [Complex], mut line: [Complex], mut 
         }
         return
     }
-    for i in 0..lines {
-        d.gather(i, data, mut line)
-        run_axis(d.axis, mut line[..width], mut scratch, inverse)
-        d.scatter(i, line, mut data)
+    let i = 0u64
+    while i < lines {
+        let input = if source.is_empty() { data } else { source }
+        if !d.strips.order.is_empty() && d.stride - i % d.stride >= 4 {
+            let base = d.base(i)
+            let n = d.axis.n
+            d.strips.transform(input[base..], d.stride, inverse, mut scratch.packets[..n])
+            scatter_columns(d.strips, scratch.packets[..n], mut data[base..], d.stride, inverse)
+            i += 4
+        } else if !d.strips.stages.is_empty() {
+            let base = d.base(i)
+            single_column(d, input[base..], inverse, mut scratch.packets[..d.axis.n])
+            first_column(mut data[base..], d.stride, inverse, scratch.packets[..d.axis.n])
+            i += 1
+        } else {
+            d.gather(i, input, mut line)
+            run_axis(d.axis, mut line[..width], mut scratch, inverse)
+            d.scatter(i, line, mut data)
+            i += 1
+        }
     }
 }
 
@@ -136,7 +394,7 @@ pub fn NdPlan.forward(mut p: NdPlan, input: [f64], mut bins: [Complex]) fails { 
     for j in 0..p.rows {
         p.row.forward(input[j * n..(j + 1) * n], mut bins[j * m..(j + 1) * m])?
     }
-    for d in p.axes { apply_lines(d, mut bins, mut p.line, mut p.scratch, false) }
+    for d in p.axes { apply_lines(d, mut bins, mut p.line, mut p.scratch, false, []) }
 }
 
 /// After the outer inverses only the real part of each row's DC and (for
@@ -161,10 +419,10 @@ pub fn NdPlan.inverse(mut p: NdPlan, bins: [Complex], mut output: [f64]) fails {
         }
         return
     }
-    for j in 0..bins.len() { p.staging[j] = bins[j] }
+    if p.axes.is_empty() { let _ = std.slice.copy_from(mut p.staging, bins) }
     for j in 0..p.axes.len() {
         let index = p.axes.len() - 1 - j
-        apply_lines(p.axes[index], mut p.staging, mut p.line, mut p.scratch, true)
+        apply_lines(p.axes[index], mut p.staging, mut p.line, mut p.scratch, true, if j == 0 { bins } else { bins[..0] })
     }
     project_rows(mut p.staging, n, p.rows)
     for j in 0..p.rows {
@@ -172,9 +430,11 @@ pub fn NdPlan.inverse(mut p: NdPlan, bins: [Complex], mut output: [f64]) fails {
     }
 }
 
-/// Each worker borrows the same immutable tables, and writes only to its own
-/// preallocated buffers. Joining the workers precedes each scatter.
+/// Workers share immutable tables. Each owns its private workspace for
+/// transforms that cannot write directly to an exclusive destination.
 pub struct Worker {
+    /// Row stride of the column tile, including a short final worker.
+    priv used: u64
     priv row: Workspace
     priv line: Vec<Complex>
     priv scratch: Scratch
@@ -205,11 +465,13 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
             let chunk = ceiling(lines, count)
             if index * chunk < lines {
                 include_axis(mut needs, dim.axis)
+                if !dim.strips.order.is_empty() { needs.packets = std.num.max(needs.packets, dim.axis.n) }
                 needs.width = std.num.max(needs.width, dim.block * axis_width(dim.axis))
                 storage = std.num.max(storage, dim.axis.n * chunk)
             }
         }
         pool.push(Worker {
+            used: 0,
             row: row_workspace(grid.row)
             line: Vec.filled(needs.width, zero()), scratch: allocate_scratch(needs)
             bins: Vec.filled(storage, zero()), samples: Vec.filled(rows * grid.row.len(), 0.0f64)
@@ -219,15 +481,15 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
 }
 
 /// Parallel row-major N-D transform. Worker count is a workspace limit.
-pub fn ParallelPlan.new(shape: [u64], workers: u64) -> ParallelPlan fails { Error } {
+pub fn ParallelPlan.new(shape: [u64], workers: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> ParallelPlan fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
-    allocate_workers(make_grid(shape, false)?, workers)
+    allocate_workers(make_grid(shape, false, cpu)?, workers)
 }
 
 /// Process count independent blocks of length n. No transform across blocks.
-pub fn ParallelPlan.batch(n: u64, count: u64, workers: u64) -> ParallelPlan fails { Error } {
+pub fn ParallelPlan.batch(n: u64, count: u64, workers: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> ParallelPlan fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
-    allocate_workers(make_grid([count, n], true)?, workers)
+    allocate_workers(make_grid([count, n], true, cpu)?, workers)
 }
 
 pub fn ParallelPlan.len(p: ParallelPlan) -> u64 { p.grid.len() }
@@ -235,8 +497,11 @@ pub fn ParallelPlan.bins(p: ParallelPlan) -> u64 { p.grid.bins() }
 
 /// Operations on opaque workspaces for the optional task adapter. A worker
 /// receives its contiguous group of rows or lines and writes only its own tile.
-pub fn Worker.lines(mut w: Worker, d: Dimension, data: [Complex], from: u64, count: u64, inverse: bool)
-    requires count * d.axis.n <= w.bins.len() && d.axis.n <= w.line.len() {
+pub fn Worker.lines(mut w: Worker, pass: Dimension, target: [Complex], from: u64, count: u64, inverse: bool)
+    requires count * pass.plan.axis.n <= w.bins.len() && pass.plan.axis.n <= w.line.len() {
+    let d = pass.plan
+    let data = if pass.source.is_empty() { target } else { pass.source }
+    w.used = count
     let n = d.axis.n
     let width = axis_width(d.axis)
     if d.block > 1 {
@@ -250,6 +515,27 @@ pub fn Worker.lines(mut w: Worker, d: Dimension, data: [Complex], from: u64, cou
         }
         return
     }
+    if !d.strips.order.is_empty() {
+        let i = 0u64
+        while i < count {
+            let index = from + i
+            if count - i >= 4 && d.stride - index % d.stride >= 4 {
+                d.strips.transform(data[d.base(index)..], d.stride, inverse, mut w.scratch.packets[..n])
+                scatter_columns(d.strips, w.scratch.packets[..n], mut w.bins[i..], count, inverse)
+                i += 4
+            } else if !d.strips.stages.is_empty() {
+                single_column(d, data[d.base(index)..], inverse, mut w.scratch.packets[..n])
+                first_column(mut w.bins[i..], count, inverse, w.scratch.packets[..n])
+                i += 1
+            } else {
+                d.gather(index, data, mut w.line)
+                run_axis(d.axis, mut w.line[..width], mut w.scratch, inverse)
+                for k in 0..n { w.bins[k * count + i] = w.line[k] }
+                i += 1
+            }
+        }
+        return
+    }
     for j in 0..count {
         d.gather(from + j, data, mut w.line)
         run_axis(d.axis, mut w.line[..width], mut w.scratch, inverse)
@@ -258,8 +544,9 @@ pub fn Worker.lines(mut w: Worker, d: Dimension, data: [Complex], from: u64, cou
 }
 
 /// Transpose into a contiguous destination range after the workers join.
-pub fn Dimension.scatter_tile(d: Dimension, pool: [Worker], chunk: u64, start: u64, mut out: [Complex])
-    requires chunk > 0 && d.stride > 0 && d.axis.n > 0 {
+pub fn Dimension.scatter_tile(pass: Dimension, pool: [Worker], chunk: u64, start: u64, mut out: [Complex])
+    requires chunk > 0 && pass.plan.stride > 0 && pass.plan.axis.n > 0 {
+    let d = pass.plan
     let n = d.axis.n
     let at = 0u64
     while at < out.len() {
@@ -270,7 +557,14 @@ pub fn Dimension.scatter_tile(d: Dimension, pool: [Worker], chunk: u64, start: u
         let source = line / chunk
         let offset = line % chunk
         let take = std.num.min(out.len() - at, std.num.min(d.stride - lane, chunk - offset))
-        for j in 0..take { out[at + j] = pool[source].bins[(offset + j) * n + k] }
+        if !d.strips.order.is_empty() {
+            let count = pool[source].used
+            let start_at = k * count + offset
+            let slice = pool[source].bins[start_at..start_at + take]
+            let _ = std.slice.copy_from(mut out[at..], slice)
+        } else {
+            for j in 0..take { out[at + j] = pool[source].bins[(offset + j) * n + k] }
+        }
         at += take
     }
 }
@@ -298,19 +592,20 @@ pub fn Worker.inverse(mut w: Worker, row: Plan, bins: [Complex])
 }
 
 pub fn Worker.copy_bins(w: Worker, mut out: [Complex]) requires out.len() <= w.bins.len() {
-    for j in 0..out.len() { out[j] = w.bins[j] }
+    let _ = std.slice.copy_from(mut out, w.bins)
 }
 
 pub fn Worker.copy_samples(w: Worker, mut out: [f64]) requires out.len() <= w.samples.len() {
-    for j in 0..out.len() { out[j] = w.samples[j] }
+    let _ = std.slice.copy_from(mut out, w.samples)
 }
 
-priv fn parallel_lines(d: Dimension, mut data: [Complex], mut pool: [Worker], inverse: bool)
-    needs { Dispatch } {
+priv fn parallel_lines(d: GridAxis, mut data: [Complex], mut pool: [Worker], inverse: bool, source: [Complex])
+    needs { Dispatch }
+    requires source.is_empty() || (inverse && source.len() == data.len()) {
     let lines = data.len() / d.axis.n
     let chunk = ceiling(lines, pool.len())
     let used = ceiling(lines, chunk)
-    Dispatch.lines(d, mut data, mut pool[..used], inverse, lines, chunk, ceiling(data.len(), used))
+    Dispatch.lines(Dimension { plan: d, source }, mut data, mut pool[..used], inverse, lines, chunk, ceiling(data.len(), used))
 }
 
 pub fn ParallelPlan.forward(mut p: ParallelPlan, input: [f64], mut bins: [Complex])
@@ -323,7 +618,7 @@ pub fn ParallelPlan.forward(mut p: ParallelPlan, input: [f64], mut bins: [Comple
         return p.grid.forward(input, mut bins)?
     }
     Dispatch.forward(p.grid.row, mut p.workers, input, mut bins)
-    for d in p.grid.axes { parallel_lines(d, mut bins, mut p.workers, false) }
+    for d in p.grid.axes { parallel_lines(d, mut bins, mut p.workers, false, []) }
 }
 
 /// Check the entire batch before the first row is allowed to write.
@@ -350,11 +645,50 @@ pub fn ParallelPlan.inverse(mut p: ParallelPlan, bins: [Complex], mut output: [f
         validate_batch(bins, n, p.grid.rows)?
         return Dispatch.inverse(p.grid.row, mut p.workers, bins, mut output)
     }
-    for j in 0..bins.len() { p.grid.staging[j] = bins[j] }
+    // Non-batch grids with no outer transform have only one row.
+    // They use the serial path above, including its projection copy.
     for j in 0..p.grid.axes.len() {
         let index = p.grid.axes.len() - 1 - j
-        parallel_lines(p.grid.axes[index], mut p.grid.staging, mut p.workers, true)
+        parallel_lines(p.grid.axes[index], mut p.grid.staging, mut p.workers, true, if j == 0 { bins } else { bins[..0] })
     }
     project_rows(mut p.grid.staging, n, p.grid.rows)
     Dispatch.inverse(p.grid.row, mut p.workers, p.grid.staging, mut output)
+}
+
+/// A full plane is independent of every other plane on the same axis.
+/// A zero size requests the general split across individual lines.
+pub fn Dimension.plane_size(pass: Dimension) -> u64 {
+    if !pass.source.is_empty() { return 0 }
+    let d = pass.plan
+    if d.strips.order.is_empty() || d.axis.n > 128 { return 0 }
+    d.stride * d.axis.n
+}
+
+/// Execute whole planes inside a single task without a second scatter.
+/// The temporary arrays are bounded independently of the plane count.
+pub fn Dimension.planes(pass: Dimension, mut data: [Complex], inverse: bool)
+    requires pass.plane_size() != 0 && data.len() % pass.plane_size() == 0 {
+    let d = pass.plan
+    let n = d.axis.n
+    let work = [quad_zero(); 128]
+    let line = [zero(); 128]
+    for j in 0..data.len() / pass.plane_size() {
+        let start = j * pass.plane_size()
+        for i in 0..d.stride / 4 {
+            let base = start + 4 * i
+            d.strips.transform(data[base..], d.stride, inverse, mut work[..n])
+            scatter_columns(d.strips, work[..n], mut data[base..], d.stride, inverse)
+        }
+        for i in (d.stride / 4) * 4..d.stride {
+            let base = start + i
+            if !d.strips.stages.is_empty() {
+                single_column(d, data[base..], inverse, mut work[..n])
+                first_column(mut data[base..], d.stride, inverse, work[..n])
+            } else {
+                for k in 0..n { line[k] = data[base + k * d.stride] }
+                complex_packets(d.axis.fft, [], mut line[..n], mut work[..n / 4], inverse, 1.0)
+                for k in 0..n { data[base + k * d.stride] = line[k] }
+            }
+        }
+    }
 }

@@ -10,7 +10,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
 from bench import ROOT, rust
-from consumer import workspace, build, native_profile
+from consumer import workspace, build
 
 
 def adaptive(template, kind, module, bits):
@@ -20,7 +20,7 @@ def adaptive(template, kind, module, bits):
         workload = "grid(shape, workers"
     else:
         workload = "row(n, workers"
-    planner = f"{module}.Planner.{workload}, {native_profile()}) ?? {{ return 0 }}"
+    planner = f"{module}.Planner.{workload}) ?? {{ return 0 }}"
     parallel = kind in ("quarters", "parallel", "batch")
     tune = "fft.tune.single" if bits == 32 else "fft.tune"
     search = tune + (".search_parallel" if parallel else ".search")

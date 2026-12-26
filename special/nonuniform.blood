@@ -2,122 +2,133 @@
 namespace fft.special
 
 @derive(Copy)
-priv struct Point { cell: u64, offset: f64 }
-
-@derive(Copy)
-priv struct Mode { bin: u64, omega: f64, power: f64 }
+priv struct Mode { bin: u64, scale: f64 }
 
 pub struct Nufft {
     priv plan: fft.real.ComplexPlan
-    priv points: Vec<Point>
+    priv starts: Vec<u64>
     priv modes: Vec<Mode>
     priv terms: u64
     priv grid: Vec<fft.real.Complex>
     priv weights: Vec<f64>
 }
 
-/// Positions are in turns on [-0.5, 0.5]. Tolerance bounds truncation
+/// Positions are in turns on [-0.5, 0.5]. Tolerance bounds approximation
 /// relative to the input 1-norm, before floating-point roundoff.
 pub fn Nufft.new(positions: [f64], modes: u64, tolerance: f64) -> Nufft fails { Error } {
     if modes == 0 || modes > 268435456 || positions.is_empty() || positions.len() > 1073741824 { fail .Shape }
     if !tolerance.is_finite() || tolerance < 1e-12 || tolerance > 0.01 { fail .Tolerance }
-    let size = padded(4 * modes)
-    let points: Vec<Point> = Vec.with_capacity(positions.len())
+    for x in positions { if !x.is_finite() || x.abs() > 0.5 { fail .Coordinate } }
+
+    // The band ends at |omega| <= pi/2. After deconvolution the nearest
+    // spectral alias is <= exp(-L), and the spatial tail starts at a
+    // distance R such that exp(L/8 - a R^2) <= exp(-L).
+    let size = padded(std.num.max(32u64, 2 * modes))
+    let bound = (16.0 / tolerance).ln()
+    let a = std.f64.PI * std.f64.PI / (2.0 * bound)
+    let radius = (1.125 * bound / a).sqrt().ceil().to_u64()
+    assert radius > 0 && radius <= 16
+    let terms = 2 * radius
+    let starts: Vec<u64> = Vec.with_capacity(positions.len())
+    let weights: Vec<f64> = Vec.with_capacity(terms * positions.len())
+    let norm = (a / std.f64.PI).sqrt()
+    // Factor exp(-a (d+e)^2) into a common centered stencil and a
+    // geometric sequence. Only two exponentials per point are needed.
+    let center = radius.to_f64() - 0.5
+    let base = Vec.filled(terms, 0.0f64)
+    for j in 0..terms {
+        let d = center - j.to_f64()
+        base[j] = norm * (-a * d * d).exp()
+    }
     for x in positions {
-        if !x.is_finite() || x.abs() > 0.5 { fail .Coordinate }
         let u = x * size.to_f64()
-        let near = u.round()
-        let cell = if near < 0.0 { size - (-near).to_u64() } else { near.to_u64() }
-        points.push(Point { cell, offset: u - near })
+        let cell = u.floor()
+        let start = cell.to_i64() + size.to_i64() + 1 - radius.to_i64()
+        starts.push(start.to_u64() % size)
+        let e = (u - cell) - 0.5
+        let gain = (-a * e * (e + 2.0 * center)).exp()
+        let ratio = (2.0 * a * e).exp()
+        for factor in base {
+            weights.push(factor * gain)
+            gain *= ratio
+        }
     }
     let band: Vec<Mode> = Vec.with_capacity(modes)
     for j in 0..modes {
         let k = j.to_i64() - (modes / 2).to_i64()
         let bin = if k < 0 { size - k.unsigned_abs() } else { k.to_u64() }
-        band.push(Mode { bin, power: 1.0, omega: std.f64.TAU * k.to_f64() / size.to_f64() })
-    }
-    // |omega * offset| <= pi/8. Taylor's integral remainder on the
-    // imaginary axis has modulus at most (pi/8)^terms / terms!.
-    let bound = 1.0f64
-    let terms = 0u64
-    while bound > tolerance {
-        terms += 1
-        bound *= (std.f64.PI / 8.0) / terms.to_f64()
+        let omega = std.f64.TAU * k.to_f64() / size.to_f64()
+        band.push(Mode { bin, scale: (omega * omega / (4.0 * a)).exp() })
     }
     let plan = fft.real.ComplexPlan.new(size, .None) ?? { fail .Shape }
+    // Extend the right edge so each stencil is a contiguous slice.
     Nufft {
-        plan: move plan, points: move points, modes: move band, terms
-        grid: Vec.filled(size, zero()), weights: Vec.filled(positions.len(), 1.0f64)
+        plan: move plan, starts: move starts, modes: move band, terms
+        grid: Vec.filled(size + terms, zero()), weights: move weights
     }
 }
 
-pub fn Nufft.len(p: Nufft) -> u64 { p.points.len() }
+pub fn Nufft.len(p: Nufft) -> u64 { p.starts.len() }
 pub fn Nufft.bins(p: Nufft) -> u64 { p.modes.len() }
+/// Number of Gaussian weights per sample.
 pub fn Nufft.terms(p: Nufft) -> u64 { p.terms }
 
-priv fn scatter(points: [Point], x: [fft.real.Complex], mut weights: [f64],
-                mut grid: [fft.real.Complex], scale: f64)
-    requires points.len() == x.len() && weights.len() == x.len() {
-    for i in 0..points.len() {
-        let q = points[i]
-        let w = weights[i]
-        grid[q.cell].re += w * x[i].re
-        grid[q.cell].im += w * x[i].im
-        weights[i] *= q.offset * scale
+@inline(always)
+priv fn spread(mut cells: [fft.real.Complex], w: [f64], x: fft.real.Complex)
+    requires cells.len() == w.len() {
+    for j in 0..w.len() {
+        cells[j].re += w[j] * x.re
+        cells[j].im += w[j] * x.im
     }
+}
+
+@inline(always)
+priv fn sample(cells: [fft.real.Complex], w: [f64]) -> fft.real.Complex
+    requires cells.len() == w.len() {
+    let z = zero()
+    for j in 0..w.len() {
+        z.re += w[j] * cells[j].re
+        z.im += w[j] * cells[j].im
+    }
+    z
 }
 
 /// Negative sign, centered modes -floor(m/2) through ceil(m/2)-1.
 pub fn Nufft.type1(mut p: Nufft, x: [fft.real.Complex], mut out: [fft.real.Complex]) fails { Error } {
     if x.len() != p.len() || out.len() != p.bins() { fail .Length }
-    for m in mut p.modes { m.power = 1.0 }
-    std.slice.fill(mut p.weights, 1.0)
-    std.slice.fill(mut out, zero())
-    for t in 0..p.terms {
-        std.slice.fill(mut p.grid, zero())
-        scatter(p.points, x, mut p.weights, mut p.grid, 1.0 / (t + 1).to_f64())
-        p.plan.in_place(mut p.grid) ?? { fail .Length }
-        for j in 0..out.len() {
-            let m = p.modes[j]
-            p.modes[j].power = m.power * m.omega
-            let z = times(p.grid[m.bin], factor(m.power, 3 * t))
-            out[j].re += z.re
-            out[j].im += z.im
-        }
+    let t = p.terms
+    let size = p.grid.len() - t
+    std.slice.fill(mut p.grid, zero())
+    for i in 0..x.len() {
+        let j = p.starts[i]
+        spread(mut p.grid[j..j + t], p.weights[i * t..i * t + t], x[i])
     }
-}
-
-// i^t rotates the real power by quarter turns. Conjugate with i^(3t).
-priv fn factor(v: f64, t: u64) -> fft.real.Complex {
-    match t % 4 {
-        0 => fft.real.Complex { re: v, im: 0.0 }
-        1 => fft.real.Complex { re: 0.0, im: v }
-        2 => fft.real.Complex { re: -v, im: 0.0 }
-        _ => fft.real.Complex { re: 0.0, im: -v }
+    for j in 0..t {
+        p.grid[j].re += p.grid[size+j].re
+        p.grid[j].im += p.grid[size+j].im
+    }
+    p.plan.in_place(mut p.grid[..size]) ?? { fail .Length }
+    for j in 0..out.len() {
+        let m = p.modes[j]
+        let z = p.grid[m.bin]
+        out[j] = fft.real.Complex { re: m.scale * z.re, im: m.scale * z.im }
     }
 }
 
 /// Positive sign, unnormalized. Input is in the same centered order.
 pub fn Nufft.type2(mut p: Nufft, x: [fft.real.Complex], mut out: [fft.real.Complex]) fails { Error } {
     if x.len() != p.bins() || out.len() != p.len() { fail .Length }
-    for m in mut p.modes { m.power = 1.0 }
-    std.slice.fill(mut p.weights, 1.0)
-    std.slice.fill(mut out, zero())
-    for t in 0..p.terms {
-        std.slice.fill(mut p.grid, zero())
-        for j in 0..x.len() {
-            let m = p.modes[j]
-            p.modes[j].power = m.power * m.omega
-            p.grid[m.bin] = times(x[j], factor(m.power, t))
-        }
-        p.plan.in_place(mut p.grid, .Inverse) ?? { fail .Length }
-        let scale = 1.0 / (t + 1).to_f64()
-        for i in 0..out.len() {
-            let q = p.points[i]
-            let z = p.grid[q.cell]
-            out[i].re += p.weights[i] * z.re
-            out[i].im += p.weights[i] * z.im
-            p.weights[i] *= q.offset * scale
-        }
+    let t = p.terms
+    let size = p.grid.len() - t
+    std.slice.fill(mut p.grid[..size], zero())
+    for j in 0..x.len() {
+        let m = p.modes[j]
+        p.grid[m.bin] = fft.real.Complex { re: m.scale * x[j].re, im: m.scale * x[j].im }
+    }
+    p.plan.in_place(mut p.grid[..size], .Inverse) ?? { fail .Length }
+    for j in 0..t { p.grid[size+j] = p.grid[j] }
+    for i in 0..out.len() {
+        let j = p.starts[i]
+        out[i] = sample(p.grid[j..j + t], p.weights[i * t..i * t + t])
     }
 }

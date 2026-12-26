@@ -3,8 +3,10 @@
 /// sine kernel changes sign. Their sum therefore carries both in one real FFT.
 namespace fft.real
 
+priv enum Period { Blocked(Packed), Packets(SmoothPlan) }
+
 priv struct RealRader {
-    plan: Packed
+    plan: Period
     filter: RealFilter
     order: Vec<u64>
     folded: Vec<Fold>
@@ -60,20 +62,17 @@ priv fn prime_generator(n: u64) -> u64 {
     0
 }
 
-/// Non-binary periods use a linear convolution with the negative lags
-/// stored at the end of the buffer. Only the first period is needed.
+/// A smooth period with a full packet opening and final join needs
+/// no padding. Other periods need space for positive and negative lags.
 priv fn rader_width(m: u64) -> u64 {
-    if (m & (m - 1)) == 0 { return m }
-    let width = 1u64
-    while width < 2 * m - 1 { width *= 2 }
-    width
+    if m % 32 == 0 && can_pack(m / 2) { return m }
+    packet_width(2 * m - 1, true)
 }
 
 priv fn make_real_rader(n: u64, generator: u64) -> RealRader {
     let m = n - 1
     let h = m / 2
     let width = rader_width(m)
-    let plan = make_packed(width / 2, true)
     // The convolution reads inverse powers and emits forward powers.
     let keys = Vec.filled(m, 0u64)
     let folded: Vec<Fold> = Vec.with_capacity(h)
@@ -94,18 +93,44 @@ priv fn make_real_rader(n: u64, generator: u64) -> RealRader {
     }
     let kernel = Vec.filled(width / 2 + 1, zero())
     let work = Vec.filled(width / 8, quad_zero())
-    packed_forward(plan, mut work, impulse, mut kernel)
+    let plan: Period = if !reverse_in_cache(work.len()) && (width & (width - 1)) == 0 {
+        let p = make_packed(width / 2, true)
+        packed_forward(p, mut work, impulse, mut kernel)
+        .Blocked(move p)
+    } else {
+        let p = make_smooth(width / 2)
+        smooth_transform(p, impulse, mut work)
+        separate(work, p.turns, mut kernel)
+        .Packets(move p)
+    }
     RealRader { plan: move plan, filter: make_filter(kernel, width), order: move keys, folded: move folded }
 }
 
 priv fn real_convolve(p: RealRader, mut x: [f64], mut work: [Quad]) -> f64
     requires p.order.len() <= x.len() && x.len() == 8 * work.len() {
     for j in p.order.len()..x.len() { x[j] = 0.0 }
-    transform(x, p.plan.order, p.plan.twiddles, mut work)
-    let sum = apply_filter(work, p.plan.turns, p.filter, mut x)
-    transform(x, p.plan.order, p.plan.twiddles, mut work)
-    unpack(work, mut x)
-    sum
+    match p.plan {
+        .Blocked(q) => {
+            transform(x, q.order, q.twiddles, mut work)
+            let sum = apply_filter(mut work, q.turns, p.filter, mut x)
+            transform(x, q.order, q.twiddles, mut work)
+            unpack(work, mut x)
+            sum
+        }
+        .Packets(q) => {
+            smooth_transform(q, x, mut work)
+            if reverse_in_cache(work.len()) {
+                let sum = apply_filter(mut work, q.turns, p.filter, mut x[..0])
+                reverse_smooth(q, mut work)
+                close_packets(work, q.order, mut x, 8)
+                return sum
+            }
+            let sum = apply_filter(mut work, q.turns, p.filter, mut x)
+            smooth_transform(q, x, mut work)
+            unpack(work, mut x)
+            sum
+        }
+    }
 }
 
 priv fn prime_forward(p: RealRader, mut x: [f64], mut work: [Quad],

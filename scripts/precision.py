@@ -1,6 +1,6 @@
 """Derive single-precision sources from the f64 implementation.
 
-Blood 0.0.22's SIMD operations have concrete lane types. Keep the actual
+Blood 0.0.23's SIMD operations have concrete lane types. Keep the actual
 butterflies in one place, evaluating base rotations in double before rounding.
 Generated sources are checked in so a consumer only needs Blood.
 """
@@ -33,16 +33,119 @@ def specialize(source: str) -> str:
     return "\n".join(result) + "\n"
 
 
+def single_plan(source: str) -> str:
+    """Wire in the f32-only eight-lane engine beside the shared engines."""
+    hooks = {
+        "    Packet(PacketRow)": "    Packet(PacketRow)\n    Wide(Wide)",
+        "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 256 }
+    row.engine is .Packet(_)""",
+        "input.len() / row.n * row.bins() == out.len() {": """input.len() / row.n * row.bins() == out.len() {
+    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }""",
+        "output.len() / row.n * row.bins() == bins.len() {": """output.len() / row.n * row.bins() == bins.len() {
+    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }""",
+        "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
+        "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
+        return wide_plan(n)
+    }
+    if pick.kernel is .Binary {""",
+        "        .Packet(p) => p.forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Packet(p) => p.forward""",
+        "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Packet(p) => p.inverse""",
+    }
+    return insert_hooks(source, hooks)
+
+
+def single_mixed(source: str) -> str:
+    """Reuse the real plan's eight-lane kernel for padded complex convolutions."""
+    return insert_hooks(source, {
+        "priv struct Scratch {": "priv struct Scratch {\n    octs: Vec<Oct>",
+        "priv struct Requirements {": "priv struct Requirements {\n    octs: u64",
+        "Requirements { width: 0": "Requirements { octs: 0, width: 0",
+        "    if axis.fft is .Sevens": """    if axis.fft is .Wide(_) { req.octs = std.num.max(req.octs, axis.m / 8) }
+    if axis.fft is .Sevens""",
+        "Scratch { scalar: Vec.filled(req.scalar": "Scratch { octs: Vec.filled(req.octs, oct(quad_zero(), quad_zero())), scalar: Vec.filled(req.scalar",
+        "Scratch { scalar: Vec.filled(s.scalar": "Scratch { octs: Vec.filled(s.octs.len(), oct(quad_zero(), quad_zero())), scalar: Vec.filled(s.scalar",
+        "Scratch { scalar: Vec.new()": "Scratch { octs: Vec.new(), scalar: Vec.new()",
+        "priv enum Network {": "priv enum Network { Wide(Wide),",
+        "    match fft {": """    match fft {
+        .Wide(p) => wide_complex(p, mut work.octs[..line.len() / 8], mut line)""",
+        "make_real_axis(n: u64, kernel: Kernel)": "make_real_axis(n: u64, kernel: Kernel, cpu: fft.Cpu)",
+        "general_axis(n, method)": "general_axis(n, method, cpu)",
+        "general_axis(n: u64, method: Kernel)": "general_axis(n: u64, method: Kernel, cpu: fft.Cpu)",
+        "make_axis(count, kernel)": "make_axis(count, kernel, cpu)",
+        "method: Kernel = .General": "method: Kernel = .General, cpu: fft.Cpu = .Portable",
+        "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
+        .Wide(make_wide(m, false))
+    } else if short {""",
+        "        let q = line.len() / 4": """        if a.fft is .Wide(p) {
+            return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint, inputs, outputs)
+        }
+        let q = line.len() / 4""",
+    })
+
+
+def single_grid(source: str) -> str:
+    """Use eight columns only for binary axes on a wide f32 profile."""
+    return insert_hooks(source, {
+        "            axes.push(GridAxis": """            if pick.cpu.vector_bytes() >= 32 && !fft.split_products() && !strips.factors.is_empty() && stride >= 8 {
+                needs.octs = std.num.max(needs.octs, size)
+            }
+            axes.push(GridAxis""",
+        "                if !dim.strips.order.is_empty()": """                if !fft.split_products() && !dim.strips.factors.is_empty() && dim.stride >= 8 && dim.axis.n <= grid.scratch.octs.len() {
+                    // A short tile may cross a plane boundary without
+                    // containing eight consecutive columns on either side.
+                    let start = index * chunk
+                    let take = std.num.min(chunk, lines - start)
+                    let first = dim.stride - start % dim.stride
+                    if take >= 8 && (first >= 8 || take >= first + 8) {
+                        needs.octs = std.num.max(needs.octs, dim.axis.n)
+                    }
+                }
+                if !dim.strips.order.is_empty()""",
+        "            d.strips.transform(input[base..]": """            if !fft.split_products() && !d.strips.factors.is_empty() && n <= scratch.octs.len() && d.stride - i % d.stride >= 8 {
+                start_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
+                finish_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
+                i += 8
+                continue
+            }
+            d.strips.transform(input[base..]""",
+        "                d.strips.transform(data[d.base(index)..]": """                if !fft.split_products() && !d.strips.factors.is_empty() && n <= w.scratch.octs.len() && count - i >= 8 && d.stride - index % d.stride >= 8 {
+                    start_columns(d.strips, data[d.base(index)..], d.stride, inverse, mut w.scratch.octs[..n])
+                    finish_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
+                    i += 8
+                    continue
+                }
+                d.strips.transform(data[d.base(index)..]""",
+    })
+
+
+def insert_hooks(source: str, hooks: dict[str, str]) -> str:
+    for anchor, replacement in hooks.items():
+        if source.count(anchor) != 1:
+            raise ValueError(f"Update the single-precision hook for {anchor!r}")
+        source = source.replace(anchor, replacement)
+    return source
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "prime", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "stockham", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
     sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
+        if src == real / "plan.blood":
+            rendered = single_plan(rendered)
+        if src == real / "grid.blood":
+            rendered = single_grid(rendered)
+        if src == real / "mixed.blood":
+            rendered = single_mixed(rendered)
+        if src == real / "trig.blood":
+            rendered = insert_hooks(rendered, {"make_axis(n / 2, .Chirp)": "make_axis(n / 2, .Chirp, cpu)"})
         if args.check:
             if not dest.exists() or dest.read_text() != rendered:
                 raise SystemExit(f"Stale {dest.relative_to(ROOT)}. Run python3 scripts/precision.py")

@@ -1,0 +1,12 @@
+if wide {
+        let data = Vec.filled(4 * span, oct(quad_zero(), quad_zero()))
+        let w: Vec<Oct> = Vec.with_capacity(3 * span)
+        for i in 0..span {
+            for t in 1..4 { w.push(rotations8(8 * i * t, t, 32 * span)) }
+        }
+        let start = std.perf.now_ns()
+        for _i in 0..loops { split4(mut data, w, span, false) }
+        time[0] = std.perf.now_ns() - start
+        assert data[span].re.lane(0) == 0.0
+        return
+    }

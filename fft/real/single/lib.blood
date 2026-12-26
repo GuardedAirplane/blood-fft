@@ -1158,7 +1158,8 @@ priv fn PacketLayout.offset(layout: PacketLayout, j: u64, first: u64) -> u64 {
     }
 }
 
-priv fn packet_stage(r: u64, span: u64, first: u64, layout: PacketLayout = .Packed) -> PacketStage {
+priv fn packet_stage(r: u64, span: u64, first: u64, layout: PacketLayout = .Packed) -> PacketStage
+    requires r <= 7 || layout is .Packed {
     if r > 7 { return .Paired(paired_stage(r, span, first)) }
     let step = if layout is .Columns { 0u64 } else { 1u64 }
     let n = packet_count(layout, span, first)

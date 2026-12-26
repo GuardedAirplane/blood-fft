@@ -36,16 +36,22 @@ def specialize(source: str) -> str:
 def single_plan(source: str) -> str:
     """Wire in the f32-only eight-lane engine beside the shared engines."""
     hooks = {
-        "    Binary(Packed)": "    Binary(Packed)\n    Wide(Wide)",
+        "    Packet(PacketRow)": "    Packet(PacketRow)\n    Wide(Wide)",
+        "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 64 }
+    row.engine is .Packet(_)""",
+        "    let rows = input.len() / row.n": """    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }
+    let rows = input.len() / row.n""",
+        "    let rows = output.len() / row.n": """    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }
+    let rows = output.len() / row.n""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
         "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
     }
     if pick.kernel is .Binary {""",
-        "        .Binary(p) => packed_forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
-        .Binary(p) => packed_forward""",
-        "        .Binary(p) => {": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
-        .Binary(p) => {""",
+        "        .Packet(p) => p.forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Packet(p) => p.forward""",
+        "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Packet(p) => p.inverse""",
     }
     return insert_hooks(source, hooks)
 

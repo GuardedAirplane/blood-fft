@@ -35,6 +35,13 @@ pub layer Tasks: fft.real.Dispatch needs { std.tasks.Tasks } {
         let rows = input.len() / row.len()
         let chunk = ceiling(rows, pool.len())
         let width = chunk * row.len()
+        if row.local_rows() {
+            std.tasks.par_for_chunks_mut(mut out, chunk * row.bins(), |index: u64, mut part: [fft.real.Complex]| -> () {
+                let start = index * width
+                row.forward_rows(input[start..std.num.min(input.len(), start + width)], mut part)
+            })
+            return
+        }
         std.tasks.par_for_chunks_mut(mut pool[..ceiling(rows, chunk)], 1, |index: u64, mut slot: [fft.real.Worker]| -> () {
             let start = index * width
             slot[0].forward(row, input[start..std.num.min(input.len(), start + width)])
@@ -48,6 +55,13 @@ pub layer Tasks: fft.real.Dispatch needs { std.tasks.Tasks } {
         let rows = out.len() / row.len()
         let chunk = ceiling(rows, pool.len())
         let width = chunk * row.bins()
+        if row.local_rows() {
+            std.tasks.par_for_chunks_mut(mut out, chunk * row.len(), |index: u64, mut part: [f64]| -> () {
+                let start = index * width
+                row.inverse_rows(bins[start..std.num.min(bins.len(), start + width)], mut part)
+            })
+            return
+        }
         std.tasks.par_for_chunks_mut(mut pool[..ceiling(rows, chunk)], 1, |index: u64, mut slot: [fft.real.Worker]| -> () {
             let start = index * width
             slot[0].inverse(row, bins[start..std.num.min(bins.len(), start + width)])

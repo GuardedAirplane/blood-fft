@@ -4,7 +4,7 @@ namespace fft.real
 
 pub struct ComplexPlan {
     priv layout: fft.Geometry
-    priv axes: Vec<Dimension>
+    priv axes: Vec<GridAxis>
     priv line: Vec<Complex>
     priv scratch: Scratch
     priv stage: Vec<Complex>
@@ -19,7 +19,7 @@ pub fn ComplexPlan.new(n: u64, norm: fft.Norm = .Backward) -> ComplexPlan fails 
 pub fn Planner.complex(shape: [u64], axes: [u64],
                        input: [i64], output: [i64], norm: fft.Norm = .Backward) -> ComplexPlan fails { fft.TransformError } {
     let layout = fft.geometry(shape, axes, input, output, false)?
-    let transforms: Vec<Dimension> = Vec.new()
+    let transforms: Vec<GridAxis> = Vec.new()
     let needs = new_requirements()
     let stride = 1u64
     for j in 0..axes.len() {
@@ -30,7 +30,7 @@ pub fn Planner.complex(shape: [u64], axes: [u64],
         include_axis(mut needs, axis)
         if stride == 1 && axis_width(axis) == n { needs.width = old }
         let strips = columns(axis, stride, mut needs)
-        transforms.push(Dimension { axis: move axis, stride, block: 1, strips: move strips })
+        transforms.push(GridAxis { axis: move axis, stride, block: 1, strips: move strips })
         stride *= n
     }
     ComplexPlan {
@@ -58,7 +58,7 @@ priv fn scale_bins(mut data: [Complex], scale: f64) {
     if scale != 1.0 { for v in mut data { v.re *= scale; v.im *= scale } }
 }
 
-priv fn transform_complex(axes: [Dimension], mut line: [Complex], mut work: Scratch,
+priv fn transform_complex(axes: [GridAxis], mut line: [Complex], mut work: Scratch,
                           mut data: [Complex], inverse: bool, scale: f64) {
     for d in axes {
         let n = d.axis.n
@@ -68,7 +68,7 @@ priv fn transform_complex(axes: [Dimension], mut line: [Complex], mut work: Scra
                 run_axis(d.axis, mut data[i * n..(i + 1) * n], mut work, inverse)
             }
         } else {
-            apply_lines(d, mut data, mut line, mut work, inverse)
+            apply_lines(d, mut data, mut line, mut work, inverse, [])
         }
     }
     scale_bins(mut data, scale)

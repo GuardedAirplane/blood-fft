@@ -11,12 +11,16 @@ pub struct Plan {
 }
 
 priv enum Engine {
-    Binary(Packed)
+    Packet(PacketRow)
     Wide(Wide)
-    Smooth(SmoothPlan)
     Prime(RealRader)
-    Folded(Opening)
     General(RealAxis)
+}
+
+priv enum PacketRow {
+    Binary(Packed)
+    Smooth(SmoothPlan)
+    Folded(Opening)
 }
 
 priv struct Workspace {
@@ -46,10 +50,10 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
         return wide_plan(n)
     }
     if pick.kernel is .Binary {
-        return Plan { n, engine: .Binary(make_packed(n / 2, true, pick.tiled)), work: Workspace.new(binary_scratch(n), 0) }
+        return Plan { n, engine: .Packet(.Binary(make_packed(n / 2, true, pick.tiled))), work: Workspace.new(binary_scratch(n), 0) }
     }
     if pick.kernel is .Packets {
-        return Plan { n, engine: .Smooth(make_smooth(n / 2)), work: Workspace.new(n / 8, 0) }
+        return Plan { n, engine: .Packet(.Smooth(make_smooth(n / 2))), work: Workspace.new(n / 8, 0) }
     }
     if pick.kernel is .Rader {
         let width = rader_width(n - 1)
@@ -65,7 +69,7 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
                 else if n >= 20 && n % 5 == 0 { 5u64 }
                 else if n % 3 == 0 { 3u64 } else { 0u64 }
         if r != 0 {
-            return Plan { n, engine: .Folded(make_opening(n, r, .Folded)), work: Workspace.new(n / r, 0) }
+            return Plan { n, engine: .Packet(.Folded(make_opening(n, r, .Folded))), work: Workspace.new(n / r, 0) }
         }
     }
     let general = make_real_axis(n, pick.kernel, pick.cpu)
@@ -95,16 +99,35 @@ pub fn Plan.inverse(mut p: Plan, bins: [Complex], mut output: [f32]) fails { Err
     engine_inverse(p.engine, mut p.work, bins, mut output)
 }
 
+/// A packet row needs only one scratch slice. Both the plan and the task
+/// adapter use these kernels, including the same inverse traversal policy.
+priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins: [Complex]) {
+    match e {
+        .Binary(p) => packed_forward(p, mut work, input, mut bins)
+        .Smooth(p) => {
+            smooth_transform(p, input, mut work)
+            separate(work, p.turns, mut bins)
+        }
+        .Folded(p) => folded_forward(p, mut work, input, mut bins)
+    }
+}
+
+priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    match e {
+        .Binary(p) => {
+            if p.size >= 64 && reverse_in_cache(work.len()) { reverse_fft(p, mut work, bins, mut output) }
+            else { packed_inverse(p, mut work, bins, mut output) }
+        }
+        .Smooth(p) => smooth_inverse(p, mut work, bins, mut output)
+        .Folded(p) => folded_inverse(p, mut work, bins, mut output)
+    }
+}
+
 priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
     match e {
         .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
-        .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
-        .Smooth(p) => {
-            smooth_transform(p, input, mut w.quads)
-            separate(w.quads, p.turns, mut bins)
-        }
+        .Packet(p) => p.forward(mut w.quads, input, mut bins)
         .Prime(p) => prime_forward(p, mut w.real, mut w.quads, input, mut bins)
-        .Folded(p) => folded_forward(p, mut w.quads, input, mut bins)
         .General(p) => general_forward(p, mut w.line, mut w.scratch, input, mut bins)
     }
 }
@@ -112,14 +135,52 @@ priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Com
 priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
     match e {
         .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
-        .Binary(p) => {
-            if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
-            else { packed_inverse(p, mut w.quads, bins, mut output) }
-        }
-        .Smooth(p) => smooth_inverse(p, mut w.quads, bins, mut output)
+        .Packet(p) => p.inverse(mut w.quads, bins, mut output)
         .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
-        .Folded(p) => folded_inverse(p, mut w.quads, bins, mut output)
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
+    }
+}
+
+/// The adapter can lend a task its destination directly if the row
+/// scratch fits in a bounded local array. Wider rows use Worker storage.
+pub fn Plan.local_rows(row: Plan) -> bool {
+    if row.n > 1024 { return false }
+    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 64 }
+    row.engine is .Packet(_) && row.work.quads.len() <= 128
+}
+
+/// Transform a complete group of rows into an exclusive output tile.
+pub fn Plan.forward_rows(row: Plan, input: [f32], mut out: [Complex])
+    requires row.n > 0 && input.len() <= 1073741824
+    requires row.local_rows() && input.len() % row.n == 0 && input.len() / row.n * row.bins() == out.len() {
+    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }
+    let rows = input.len() / row.n
+    let m = row.bins()
+    if row.engine is .Packet(p) {
+        let size = row.work.quads.len()
+        assert size <= 128
+        let tmp = [quad_zero(); 128]
+        for j in 0..rows {
+            p.forward(mut tmp[..size], input[j * row.n..(j + 1) * row.n], mut out[j * m..(j + 1) * m])
+        }
+    }
+}
+
+/// Adapter operation on complete rows. The plan validates the entire
+/// batch or projects grid endpoints before dispatching any tile.
+pub fn Plan.inverse_rows(row: Plan, bins: [Complex], mut output: [f32])
+    requires row.n > 0 && output.len() <= 1073741824
+    requires row.local_rows() && output.len() % row.n == 0 && output.len() / row.n * row.bins() == bins.len() {
+    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }
+    let rows = output.len() / row.n
+    let m = row.bins()
+    if row.engine is .Packet(p) {
+        let size = row.work.quads.len()
+        assert size <= 128
+        let tmp = [quad_zero(); 128]
+        for j in 0..rows {
+            p.inverse(mut tmp[..size], bins[j * m..(j + 1) * m], mut output[j * row.n..(j + 1) * row.n])
+        }
     }
 }
 
@@ -127,7 +188,7 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
 /// and other factorizations use the same serial path as forward and inverse.
 pub fn Plan.forward_parallel(mut p: Plan, input: [f32], mut bins: [Complex]) needs { Dispatch } fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
-    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Binary(table) {
+    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Packet(.Binary(table)) {
         return parallel_forward(table, mut p.work.quads, input, mut bins)
     }
     engine_forward(p.engine, mut p.work, input, mut bins)
@@ -135,7 +196,7 @@ pub fn Plan.forward_parallel(mut p: Plan, input: [f32], mut bins: [Complex]) nee
 
 pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f32]) needs { Dispatch } fails { Error } {
     validate_inverse(p.n, bins, output.len())?
-    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Binary(table) {
+    if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Packet(.Binary(table)) {
         return parallel_inverse(table, mut p.work.quads, bins, mut output)
     }
     engine_inverse(p.engine, mut p.work, bins, mut output)

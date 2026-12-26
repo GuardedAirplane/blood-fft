@@ -371,3 +371,22 @@ priv fn wide_product(p: Wide, kernel: [Complex], mut work: [Oct], mut line: [Com
     }
     p.close(mut work, mut line, 4)
 }
+
+/// Two four-lane packets per Oct, with the same storage bound per task.
+priv fn wide_forward_rows(p: Wide, n: u64, input: [f32], mut out: [Complex])
+    requires n >= 256 && n <= 1024 && n % 64 == 0 {
+    let work = [oct(quad_zero(), quad_zero()); 64]
+    let m = n / 2 + 1
+    for j in 0..input.len() / n {
+        wide_forward(p, mut work[..n / 16], input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+    }
+}
+
+priv fn wide_inverse_rows(p: Wide, n: u64, bins: [Complex], mut output: [f32])
+    requires n >= 256 && n <= 1024 && n % 64 == 0 {
+    let work = [oct(quad_zero(), quad_zero()); 64]
+    let m = n / 2 + 1
+    for j in 0..output.len() / n {
+        wide_inverse(p, mut work[..n / 16], bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+    }
+}

@@ -133,3 +133,29 @@ test "partial single-precision strips agree with serial transforms in both direc
         }
     }
 }
+
+test "inverse grids read independent boundary spectra on either side of the row scratch limit" {
+    provide { fft.parallel.Pool } {
+        for n in [1024u64, 2048] {
+            let serial = fft.real.NdPlan.new([4, n])?
+            let multi = fft.real.ParallelPlan.new([4, n], 3)?
+            let m = n / 2 + 1
+            let z = Vec.filled(4 * m, fft.real.Complex { re: 0.0, im: 0.0 })
+            let x = Vec.filled(4 * n, 0.0f64)
+            let y = Vec.filled(4 * n, 0.0f64)
+            // Conjugate outer frequencies in the row DC plane produce
+            // a sine wave that is constant across each output row.
+            for sign in [1.0f64, -1.0] {
+                z[m].im = -2.0 * n.to_f64() * sign
+                z[3 * m].im = -z[m].im
+                serial.inverse(z, mut x)?
+                multi.inverse(z, mut y)?
+                let expected = [0.0f64, sign, 0.0, -sign]
+                for j in 0..x.len() {
+                    assert x[j] == y[j] && (x[j] - expected[j / n]).abs() < 1e-12
+                }
+                assert z[m].im == -2.0 * n.to_f64() * sign && z[3 * m].im == -z[m].im
+            }
+        }
+    }
+}

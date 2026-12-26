@@ -66,6 +66,10 @@ test "independent blocks" {
 
 Worker count is a positive upper bound on private workspaces, capped at the number of real rows. The runtime decides how many execute simultaneously. Use the serial plans for small grids. The parallel variants have extra scheduling, storage and data movement costs. A single large binary row can use the explicit parallel methods on `Plan`, which process four independent quarters at lengths of 65,536 or above. Other lengths and single-threaded runtimes fall back to serial processing.
 
+For independent rows the standard adapter writes directly to disjoint output tiles for packet engines that need at most 128 four-lane packets or 64 eight-lane packets. It reuses the same local scratch for every row in the tile, up to 8 KiB in f64 or 4 KiB in f32. Other rows use the plan’s worker buffers. For grid inverses, the first outer transform reads directly from your spectrum. Later passes reuse staging. The input remains unchanged.
+
+Custom Dispatch providers should pass the dimension unchanged to `Worker.lines`. It borrows the input for the duration of the call. Check `plane_size()` before using `planes`. A zero size requests the line path. The low-level `forward_rows` and `inverse_rows` methods are for adapters with complete tiles and `local_rows()` true. The plan validates batch endpoints or projects grid endpoints before calling the adapter.
+
 ## Adaptive planning
 
 Use **Instant** for low setup cost. All existing constructors use deterministic policies. For more control, create a `Planner`, then build a plan once outside the processing loop. A planner stores choices and shape data. Only the resulting plan owns tables and scratch space.

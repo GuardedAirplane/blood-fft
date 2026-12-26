@@ -7,6 +7,8 @@ pub service Dispatch {
     /// A width of zero or one selects serial execution.
     fn width() -> u64
     fn quarters(p: Packed, mut work: [Quad])
+    /// Pass the dimension unchanged to Worker.lines. On the first inverse
+    /// axis it lends workers a separate input spectrum and disables in-place planes.
     fn lines(d: Dimension, mut data: [Complex], mut pool: [Worker], inverse: bool, lines: u64, chunk: u64, block: u64)
     fn forward(row: Plan, mut pool: [Worker], input: [f32], mut out: [Complex])
     fn inverse(row: Plan, mut pool: [Worker], bins: [Complex], mut out: [f32])

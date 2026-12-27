@@ -597,9 +597,13 @@ priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     }
     // An odd packet count puts the center in lane two of the final
     // overlapping pair. Compute that self-mirror directly in either case.
-    let mid = if x.len() % 2 == 0 { low_bin(next) }
-              else { Complex { re: next.re.lane(2), im: -next.im.lane(2) } }
-    store_center(mut bins, m / 2, mid)
+    store_center(mut bins, m / 2, packed_center(next, x.len()))
+}
+
+@inline(always)
+priv fn packed_center(next: Quad, packets: u64) -> Complex {
+    if packets % 2 == 0 { low_bin(next) }
+    else { Complex { re: next.re.lane(2), im: -next.im.lane(2) } }
 }
 
 @inline(always)
@@ -660,8 +664,8 @@ priv struct RealFilter {
 }
 
 priv fn make_filter(bins: [Complex], width: u64) -> RealFilter
-    requires width >= 32 && width % 16 == 0 && bins.len() == width / 2 + 1 {
-    let groups = width / 16
+    requires width >= 32 && width % 8 == 0 && bins.len() == width / 2 + 1 {
+    let groups = (width + 8) / 16
     let low: Vec<Quad> = Vec.with_capacity(groups)
     let high: Vec<Quad> = Vec.with_capacity(groups)
     // The forward split contributes 1/2 and the inverse merge 1/width.
@@ -682,7 +686,8 @@ priv fn make_filter(bins: [Complex], width: u64) -> RealFilter
 @inline(never)
 priv fn apply_filter(mut x: [Quad], turns: [Quad], filter: RealFilter, mut to: [f32]) -> f32
     requires to.is_empty() || to.len() == 8 * x.len()
-    requires turns.len() > 0 && x.len() == 2 * turns.len()
+    requires turns.len() > 0 && turns.len() == (x.len() + 1) / 2
+    requires !to.is_empty() || x.len() == 2 * turns.len()
     requires filter.low.len() == turns.len() && filter.high.len() == turns.len() {
     // Delay each high packet until its missing lane arrives. The next
     // forward split still sees the original packet, even at the center.
@@ -706,7 +711,7 @@ priv fn apply_filter(mut x: [Quad], turns: [Quad], filter: RealFilter, mut to: [
         }
         next = above
     }
-    let a = low_bin(next)
+    let a = packed_center(next, x.len())
     let b = filter.middle
     let mid = Complex { re: -(a.re * b.im + a.im * b.re), im: a.re * b.re - a.im * b.im }
     if to.is_empty() { x[turns.len()] = last.mirrored(quad_splat(mid)) }

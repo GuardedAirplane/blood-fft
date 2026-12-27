@@ -1,10 +1,10 @@
 # Choosing precision
 
-Use the same release tag for every FFT dependency in a Blood 0.0.23 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
+Use the same release tag for every FFT dependency in a Blood 0.0.25 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.2 --path fft --name fft
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.2 --path precision --name fft.precision
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path fft --name fft
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path precision --name fft.precision
 ```
 
 | Use case | Plan or call | Arithmetic | Supported lengths |
@@ -102,7 +102,7 @@ For both `DoublePlan` and `HalfPlan`, a non-finite result returns `Error.NonFini
 This separate package requires explicit FFI permission and thread-local [MPFR](https://www.mpfr.org/mpfr-current/mpfr.html) 4.2 or newer plus GMP. With headers and libraries on the compiler's default paths, use the same tag as above.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.2 --path wide --name fft.wide --allow-ffi
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path wide --name fft.wide --allow-ffi
 ```
 
 ```blood

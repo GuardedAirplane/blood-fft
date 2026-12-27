@@ -177,3 +177,34 @@ test "inverse grids read independent boundary spectra on either side of the row 
         }
     }
 }
+
+test "Neon Stockham tiles cover short and long rows and an uneven last tile" {
+    provide { fft.parallel.Pool } {
+        for n in [512u64, 2048, 4096] {
+            let p = fft.real.ParallelPlan.batch(n, 17, 4, .Neon)?
+            let q = fft.real.single.ParallelPlan.batch(n, 17, 4, .Neon)?
+            let x = Vec.filled(p.len(), 0.0f64)
+            let y = Vec.filled(q.len(), 0.0f32)
+            for j in 0..17u64 {
+                x[n * j + j] = (j + 1).to_f64()
+                y[n * j + j] = (j + 1).to_f32()
+            }
+            let a = Vec.filled(p.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+            let b = Vec.filled(q.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+            p.forward(x, mut a)?
+            q.forward(y, mut b)?
+            for j in 0..17u64 {
+                assert a[(n / 2 + 1) * j].re == (j + 1).to_f64()
+                assert b[(n / 2 + 1) * j].re == (j + 1).to_f32()
+            }
+            let u = Vec.filled(x.len(), std.f64.NAN)
+            let v = Vec.filled(y.len(), std.f32.NAN)
+            p.inverse(a, mut u)?
+            q.inverse(b, mut v)?
+            for j in 0..x.len() {
+                assert (u[j] - x[j]).abs() < 1e-11
+                assert (v[j] - y[j]).abs() < 1e-5
+            }
+        }
+    }
+}

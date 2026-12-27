@@ -63,10 +63,10 @@ priv fn prime_generator(n: u64) -> u64 {
     0
 }
 
-/// A smooth period with a full packet opening and final join needs
-/// no padding. Other periods need space for positive and negative lags.
+/// A smooth period of whole packets needs no padding. Other
+/// periods need space for both positive and negative lags.
 priv fn rader_width(m: u64) -> u64 {
-    if m % 32 == 0 && can_pack(m / 2) { return m }
+    if m % 8 == 0 && can_pack(m / 2) { return m }
     packet_width(2 * m - 1, true)
 }
 
@@ -109,26 +109,40 @@ priv fn make_real_rader(n: u64, generator: u64) -> RealRader {
 
 priv fn real_convolve(p: RealRader, mut x: [f32], mut work: [Quad]) -> f32
     requires p.order.len() <= x.len() && x.len() == 8 * work.len() {
-    for j in p.order.len()..x.len() { x[j] = 0.0 }
+    // A padded convolution covers 2m - 1 lags, rounded up to an
+    // even width. Only the lower half can contain input or be read
+    // by the caller. Exact periods still use the full buffer.
+    let padded = p.order.len() <= x.len() / 2
+    let end = if padded { x.len() / 2 } else { x.len() }
+    for j in p.order.len()..end { x[j] = 0.0 }
     match p.plan {
         .Blocked(q) => {
-            transform(x, q.order, q.twiddles, mut work)
+            if padded {
+                visit_groups(q.order, mut work, x, [], false, false, true)
+                finish_packed(mut work, q.twiddles)
+            } else { transform(x, q.order, q.twiddles, mut work) }
             let sum = apply_filter(mut work, q.turns, p.filter, mut x)
             transform(x, q.order, q.twiddles, mut work)
-            unpack(work, mut x)
+            unpack(work[..end / 8], mut x[..end])
             sum
         }
         .Packets(q) => {
-            smooth_transform(q, x, mut work)
-            if reverse_in_cache(work.len()) {
+            if padded {
+                assert !q.final.is_empty()
+                visit_groups(q.order, mut work, x, [], false, false, true)
+                packet_passes(q.stages, mut work)
+                join(mut work, q.final)
+            } else { smooth_transform(q, x, mut work) }
+            // Only the quartered opening has a matching reverse pass.
+            if !q.final.is_empty() && reverse_in_cache(work.len()) {
                 let sum = apply_filter(mut work, q.turns, p.filter, mut x[..0])
                 reverse_smooth(q, mut work)
-                close_packets(work, q.order, mut x, 8)
+                close_packets(work, q.order, mut x, 8, padded)
                 return sum
             }
             let sum = apply_filter(mut work, q.turns, p.filter, mut x)
             smooth_transform(q, x, mut work)
-            unpack(work, mut x)
+            unpack(work[..end / 8], mut x[..end])
             sum
         }
     }

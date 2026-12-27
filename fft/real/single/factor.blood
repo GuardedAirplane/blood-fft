@@ -171,16 +171,6 @@ priv fn complex_dot(a: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut 
 
 priv struct PairedStage { span: u64, radix: u64, roots: Vec<Complex>, turns: Vec<Quad> }
 
-priv fn paired_stage(r: u64, span: u64, first: u64) -> PairedStage {
-    let length = span / first * ((first + 3) / 4)
-    let turns: Vec<Quad> = Vec.with_capacity((r - 1) * length)
-    for i in 0..length {
-        let k = first_lane(i, first)
-        for j in 1..r { turns.push(Quad.powers(j * k, j, r * span)) }
-    }
-    PairedStage { span: length, radix: r, roots: paired_roots(r), turns: move turns }
-}
-
 /// There is no permutation within an unweighted butterfly. All input
 /// pairs are consumed before writing any output back to this group.
 priv fn bare_pass(r: u64, roots: [Complex], mut work: [Quad])
@@ -208,7 +198,7 @@ priv fn bare_pass(r: u64, roots: [Complex], mut work: [Quad])
 // Keep the three temporary arrays off the traversal stack for every
 // stage that uses only the small radices.
 @inline(never)
-priv fn paired_pass(p: PairedStage, mut work: [Quad])
+priv fn paired_pass(p: PairedStage, mut work: [Quad], reverse: bool)
     requires p.radix >= 11 && p.radix <= 31 && p.radix % 2 == 1 && p.span > 0
     requires p.turns.len() == p.span * (p.radix - 1) && work.len() % (p.span * p.radix) == 0 {
     let r = p.radix
@@ -223,14 +213,15 @@ priv fn paired_pass(p: PairedStage, mut work: [Quad])
             let turns = p.turns[i * (r - 1)..(i + 1) * (r - 1)]
             let dc = work[offset + i]
             for j in 0..h {
-                let b = work[offset + i + (j + 1) * n].times(turns[j])
-                let c = work[offset + i + (r - 1 - j) * n].times(turns[r - 2 - j])
+                let b = rotated(work[offset + i + (j + 1) * n], turns[j], !reverse)
+                let c = rotated(work[offset + i + (r - 1 - j) * n], turns[r - 2 - j], !reverse)
                 sums[j] = b.plus(c)
                 diffs[j] = b.minus(c)
                 dc = dc.plus(sums[j])
             }
             paired_sums(work[offset + i], dc, sums[..h], diffs[..h], p.roots, mut y)
-            for k in 0..r { work[offset + i + k * n] = y[k] }
+            work[offset + i] = y[0]
+            for k in 1..r { work[offset + i + k * n] = rotated(y[k], turns[k - 1], reverse) }
         }
     }
 }

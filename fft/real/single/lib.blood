@@ -1202,9 +1202,19 @@ priv fn PacketLayout.offset(layout: PacketLayout, j: u64, first: u64) -> u64 {
     }
 }
 
+priv fn paired_stage(r: u64, span: u64, first: u64, layout: PacketLayout) -> PairedStage requires first > 0 {
+    let length = packet_count(layout, span, first)
+    let turns: Vec<Quad> = Vec.with_capacity((r - 1) * length)
+    for i in 0..length {
+        let k = layout.offset(i, first)
+        for j in 1..r { turns.push(Quad.powers(j * k, j, r * span)) }
+    }
+    PairedStage { span: length, radix: r, roots: paired_roots(r), turns: move turns }
+}
+
 priv fn packet_stage(r: u64, span: u64, first: u64, layout: PacketLayout = .Packed) -> PacketStage
-    requires r <= 7 || layout is .Packed {
-    if r > 7 { return .Paired(paired_stage(r, span, first)) }
+    requires first > 0 && (r <= 7 || !(layout is .Columns)) {
+    if r > 7 { return .Paired(paired_stage(r, span, first, layout)) }
     let step = if layout is .Columns { 0u64 } else { 1u64 }
     let n = packet_count(layout, span, first)
     if r == 2 {
@@ -1282,8 +1292,10 @@ priv fn make_smooth(m: u64, real: bool = true) -> SmoothPlan {
     let stages: Vec<PacketStage> = Vec.new()
     let span = first
     while span < stop {
-        let r = radix(stop / span)
-        assert r == 2 || r == 3 || r == 4 || r == 5 || r == 7
+        let rest = stop / span
+        let r = radix(rest)
+        if r == 0 { r = paired_factor(rest) }
+        assert r >= 2
         let entries = span / first
         let stride = groups / (entries * r)
         for d in 1..r {
@@ -1303,7 +1315,7 @@ priv fn make_smooth(m: u64, real: bool = true) -> SmoothPlan {
     SmoothPlan { order: move places, turns: move turns, stages: move stages, final: Vec.new() }
 }
 
-/// DIT rotates inputs, DIF rotates outputs. Inlining removes the unused arm.
+/// DIT rotates inputs, DIF rotates outputs. Inlined stages can drop the unused arm.
 @inline(always)
 priv fn rotated(x: Quad, w: Quad, apply: bool) -> Quad {
     if apply { x.times(w) } else { x }
@@ -1416,8 +1428,8 @@ priv fn smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
     join(mut work, p.final)
 }
 
-/// Keep one specialized copy of each traversal. The direction is constant
-/// inside every butterfly even when plans share the same tables.
+/// Specialize each traversal. The larger paired butterfly stays out of
+/// line and takes the direction at runtime to limit code and stack size.
 @inline(never)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
     traverse_packets(stages, mut work, false)
@@ -1434,11 +1446,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
         let k = if reverse { stages.len() - 1 - i } else { i }
         match stages[k] {
             .Bare(r, roots) => bare_pass(r, roots, mut work)
-            .Paired(p) => {
-                // Twiddled odd stages occur only after the DIT opening.
-                assert !reverse
-                paired_pass(p, mut work)
-            }
+            .Paired(p) => paired_pass(p, mut work, reverse)
             .Two(w) => {
                 let width = 2 * w.len()
                 let start = 0u64

@@ -2,7 +2,19 @@
 /// Schedule the core's disjoint tiles on the application's Tasks service.
 namespace fft.parallel.single
 
-priv fn ceiling(n: u64, d: u64) -> u64 { 1 + (n - 1) / d }
+priv fn ceiling(n: u64, d: u64) -> u64 requires n > 0 && d > 0 { 1 + (n - 1) / d }
+
+// Direct writers use tile-local stack scratch without borrowing a pool
+// slot. Idle workers can take another tile when a worker wakes late.
+// Keep one tile per slot if the provider could exceed the plan budget.
+priv fn row_chunk(row: fft.real.single.Plan, rows: u64, limit: u64) -> u64
+    needs { std.tasks.Tasks }
+    requires rows > 0 && rows <= 1073741824 && limit > 0 {
+    if row.local_rows() && rows > limit && std.tasks.Tasks.width() <= limit {
+        return ceiling(rows, 4 * limit)
+    }
+    ceiling(rows, limit)
+}
 
 pub layer Tasks: fft.real.single.Dispatch needs { std.tasks.Tasks } {
     fn width() -> u64 { std.tasks.Tasks.width() }
@@ -34,7 +46,7 @@ pub layer Tasks: fft.real.single.Dispatch needs { std.tasks.Tasks } {
 
     fn forward(row: fft.real.single.Plan, mut pool: [fft.real.single.Worker], input: [f32], mut out: [fft.real.single.Complex]) {
         let rows = input.len() / row.len()
-        let chunk = ceiling(rows, pool.len())
+        let chunk = row_chunk(row, rows, pool.len())
         let width = chunk * row.len()
         if row.local_rows() {
             std.tasks.par_for_chunks_mut(mut out, chunk * row.bins(), |index: u64, mut part: [fft.real.single.Complex]| -> () {
@@ -54,7 +66,7 @@ pub layer Tasks: fft.real.single.Dispatch needs { std.tasks.Tasks } {
 
     fn inverse(row: fft.real.single.Plan, mut pool: [fft.real.single.Worker], bins: [fft.real.single.Complex], mut out: [f32]) {
         let rows = out.len() / row.len()
-        let chunk = ceiling(rows, pool.len())
+        let chunk = row_chunk(row, rows, pool.len())
         let width = chunk * row.bins()
         if row.local_rows() {
             std.tasks.par_for_chunks_mut(mut out, chunk * row.len(), |index: u64, mut part: [f32]| -> () {

@@ -99,7 +99,7 @@ test "singleton outer dimensions preserve N-D endpoint projection" {
 
 test "wide single-precision batch workers own disjoint packet scratch" {
     provide { fft.parallel.Pool } {
-        let p = fft.real.single.Planner.batch(960, 7, 3, .Avx2)?
+        let p = fft.real.single.Planner.batch(960, 7, 4, .Avx2)?
         for i in 0..p.count() {
             assert p.select(i)
             let plan = p.parallel()?

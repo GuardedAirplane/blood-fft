@@ -3,7 +3,7 @@
 namespace fft.bridge
 
 pub const ABI: u32 = 1
-pub const VERSION: u32 = 0x000401
+pub const VERSION: u32 = 0x000402
 
 @export("bfft_abi")
 pub fn abi() -> u32 { ABI }

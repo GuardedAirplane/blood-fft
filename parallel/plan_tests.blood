@@ -42,3 +42,25 @@ test "blocked worker chunks stop at the row boundary and preserve projected endp
         }
     }
 }
+
+test "uneven batch tiles give the same values as a serial plan" {
+    provide { fft.parallel.Pool } {
+        let p = fft.real.Planner.batch(960, 71, 4, .Avx2)?
+        let control = fft.real.Planner.batch(960, 71, 1, .Avx2)?
+        let serial = control.serial()?
+        let split = p.parallel()?
+        let x = Vec.filled(split.len(), 0.0f64)
+        for j in 0..x.len() { x[j] = (j % 113).to_f64() / 128.0 }
+        let z = Vec.filled(split.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+        let expected = z.clone()
+        serial.forward(x, mut expected)?
+        split.forward(x, mut z)?
+        for k in 0..z.len() {
+            assert z[k].re == expected[k].re && z[k].im == expected[k].im
+        }
+        let y = Vec.filled(x.len(), -1.0f64)
+        split.inverse(z, mut y)?
+        serial.inverse(z, mut x)?
+        for j in 0..x.len() { assert x[j] == y[j] }
+    }
+}

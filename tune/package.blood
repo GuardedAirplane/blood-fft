@@ -1,6 +1,6 @@
 Package {
     name: "fft.tune"
-    version: "0.4.1"
+    version: "0.4.2"
     deps: [Dep { name: "fft" }]
     caps: [.Clock]
 }

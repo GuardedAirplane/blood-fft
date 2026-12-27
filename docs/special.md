@@ -3,7 +3,7 @@
 Add [the core](../README.md#quick-start) and the specialist package. Both are pure Blood. These plans operate on `fft.real.Complex` (f64), copy any positions, own their tables and scratch, and allocate nothing during execution. Use a separate plan per concurrent caller. Input and output lengths must match exactly.
 
 ```sh
-blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.1 --path special --name fft.special
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.2 --path special --name fft.special
 ```
 
 ## Nonuniform points

@@ -1,6 +1,6 @@
 # Choosing a build and a plan
 
-This guide covers [v0.4.1](../README.md#quick-start) with Blood 0.0.23. Pin all FFT dependencies to the same tag. The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
+This guide covers [v0.4.2](../README.md#quick-start) with Blood 0.0.23. Pin all FFT dependencies to the same tag. The v0.1.0 tag predates the conservative x86 probe, grid policy and WebAssembly changes.
 
 **Choose a compatible executable before starting it.** The compiler sets the instruction baseline for the whole program. A planner can only change how that program uses memory and workers. In particular, a Portable plan inside an AVX2 executable still needs AVX2. For a single binary, build for the least capable deployment target. Check the [Blood defaults](https://github.com/anomalyco/blood/blob/v0.0.23/docs/blood-defaults.md#cpu) and [supported targets](https://github.com/anomalyco/blood/blob/v0.0.23/docs/targets.md) for the pinned compiler.
 
@@ -47,7 +47,11 @@ let cpu = fft.cpu_for(std.os.host_arch_raw(), tier == "x86-64-v3" || tier == "x8
 
 The [v4 probe](https://github.com/anomalyco/blood/blob/v0.0.23/std/cpu.blood) includes OS-enabled ZMM state. It returns false on generic builds. The hint never enables a wider instruction. Give each build a distinct cache identity, including compiler flags, CPU features and the actual worker pool.
 
-Instant counts bytes at the chosen precision. On Avx2 and Avx512, a grid needs at least 1 MiB of real input, eight rows, eight samples per row and a requested limit of at least four workers to choose four workers. A 256 × 512 grid qualifies in f64 and stays serial in f32. These profiles process a single large binary row serially under Instant. Timed search and explicit parallel calls can still split the row. Ordinary batches stay serial under Instant. Rader batches have a separate rule. Instant cannot inspect the pool. Match the limit to its actual width. A width of one runs a grid serially, but a two-thread pool can still execute four tasks. Use one for the smallest workspace. The [planning guide](planning.md) records the earlier behavior and offline choices.
+Instant counts bytes at the chosen precision. On Avx2 and Avx512, a grid needs at least 1 MiB of real input, eight rows, eight samples per row and a requested limit of at least four workers to choose four workers. A 256 × 512 grid qualifies in f64 and stays serial in f32. These profiles process a single large binary row serially under Instant. Timed search and explicit parallel calls can still split the row.
+
+On the same x86 profiles, Instant also chooses four workers for batches of at least 65,536 samples with 256–4,096 samples per row, a binary or smooth packet kernel and a budget of at least four. Rader batches have a [separate rule](real-plans.md#adaptive-planning). Since v0.4.2, a previously serial batch can therefore allocate worker buffers. Use `p.parallel()?` with a multi-worker choice. To keep using `p.serial()?`, set the worker budget to one. A multi-worker choice returns `UnsupportedLength` from `serial()`.
+
+Instant cannot inspect the pool. Match the limit to its actual width. A width of one runs a grid serially, but a two-thread pool can still execute four tasks. Use one for the smallest workspace. The [planning guide](planning.md) records the earlier behavior and offline choices.
 
 ## WebAssembly
 

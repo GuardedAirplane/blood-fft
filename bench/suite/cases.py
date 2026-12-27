@@ -90,6 +90,13 @@ def batch_rows():
                 yield rows, n
 
 
+def throughput_batches():
+    """Vary row length independently of the total number of samples."""
+    for power in range(15, 21):
+        for n in (256, 512, 1024, 2048, 4096):
+            yield (1 << power) // n, n
+
+
 def supplemental_shapes():
     """Smooth grid axes and large batches used in the development panels."""
     for n in range(12, 1025):
@@ -113,9 +120,11 @@ PADDED_ROWS = {
     96119, 96340, 101583, 107043, 111412, 115345, 119604, 121897, 127796, 128451,
 }
 REFERENCE_ONLY = {
-    2205, 3584, 12288, 16381, 24578, 32768,
-    *(math.prod(shape) for shape in (*GRIDS, *BATCHES, *batch_rows(), *supplemental_shapes())),
+    2205, 2431, 3584, 4199, 71 * 960, 12288, 16381, 24578, 32768,
+    *(math.prod(shape) for shape in (*GRIDS, *BATCHES, *batch_rows(), *throughput_batches(), *supplemental_shapes())),
     7 * 48 * 512, 384 * 512, 4 * 128 * 55, 256 * 480, 11 * 32 * 127, 9 * 27 * 320, 64 * 62, 64 * 64, 1024 * 126,
+    # Smooth batch checks one row below and above the scheduling crossover.
+    *(n * (65535 // n + step) for n in (480, 960, 1440, 3072) for step in (0, 1)),
     *wide_rows(), *folded_rows(), *paired_rows(), *cycle_rows(), *PADDED_ROWS,
 }
 
@@ -145,6 +154,10 @@ def workloads(suite, workers, holdout):
             raise ValueError("invalid or overlapping holdout")
     elif suite == "broad":
         sizes = broad()
+    elif suite == "paired":
+        sizes = paired_rows()
+    elif suite == "batch":
+        return [(shape, True, bits) for shape in throughput_batches() for bits in (32, 64)]
     elif suite == "planner":
         sizes = ([33, 154, 441, 480, 511, 997, 1002, 1024, 1331, 1536, 1633, 4093, 44100] if workers == 1 else [])
         sizes += [65536, 131072, 262144, 524288, 1048576]

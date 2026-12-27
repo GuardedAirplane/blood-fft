@@ -100,7 +100,7 @@ def run(folder):
     from blood_fft import FFT
 
     fft = FFT(lib)
-    assert fft.version == 0x000401
+    assert fft.version == 0x000402
     compare(fft, folder)
     print("C, Python, specialized transforms and file FFTs passed")
 

@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 export PYTHONDONTWRITEBYTECODE=1
+# Exercise the four-worker tile split even on hosts with a wider default pool.
+export BLOOD_THREADS="${BLOOD_THREADS:-4}"
+echo "BLOOD_THREADS=$BLOOD_THREADS"
 case "$(blood -V)" in
     "blood 0.0.23 "*) ;;
     *) echo 'Use the Blood 0.0.23 toolchain.' >&2; exit 1 ;;

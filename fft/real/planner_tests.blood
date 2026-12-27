@@ -85,7 +85,13 @@ test "Instant considers precision, layout and worker limit before splitting a gr
     let narrow = Planner.grid([4, 32768], 4, .Avx2)?
     let portable = Planner.grid([256, 512], 4, .Portable)?
     assert single.choice().workers == 1 && small.choice().workers == 1
-    assert batch.choice().workers == 1 && narrow.choice().workers == 1
+    assert batch.choice().workers == p.choice().workers && narrow.choice().workers == 1
+    let below = Planner.batch(512, 127, 4, .Avx2)?
+    let exact = fft.real.single.Planner.batch(512, 128, 4, .Avx2)?
+    let few = Planner.batch(512, 128, 3, .Avx2)?
+    let large = Planner.batch(8192, 8, 4, .Avx2)?
+    assert below.choice().workers == 1 && few.choice().workers == 1 && large.choice().workers == 1
+    assert exact.choice().workers == p.choice().workers
     assert portable.choice().workers == 1
     assert p.choice().workers == (if std.os.target() is .Wasm { 1u64 } else { 4u64 })
     let serial = false

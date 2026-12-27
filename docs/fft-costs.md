@@ -86,7 +86,7 @@ Folding an odd opening saves arithmetic but can leave empty lanes. For an even r
 
 At radix 11 this gives four packets per two columns instead of three. Radices 17 and 19 cost six instead of five. At 13, 23, 29 and 31 the counts agree. All 13 regressions over 3% in the four even-row cells above had extra packets. In a development trial we switched back to packing whenever the extra packets occupied at least 8 KiB. Across the 448 even lengths below, that changed 37 f32 and 46 f64 layouts with a third more packets. Their median time ratios against a5473bf ranged from 0.923 to 0.983 across the two CPUs and precisions. For the 74 f32 and 92 f64 layouts with a fifth more packets the medians ranged from 1.020 to 1.045. The smaller saving usually did not cover the extra work of packing.
 
-The planner now keeps packing on even rows when folding would increase packet storage by **more than 25% and at least 8 KiB**. These empirical thresholds use 32 bytes per f32 packet and 64 per f64 packet. They apply to every eligible length.
+The v0.4.1 planner kept packing on even rows when folding would increase packet storage by **more than 25% and at least 8 KiB**. Those measurements use 32 bytes per f32 packet and 64 per f64 packet. See [the v0.4.2 layout policy](row-performance.md#what-changed) for the additional choices available with paired passes.
 
 Here and below, brackets span five seed medians. Counts in parentheses are lengths over 3% faster / slower. This is a descriptive cutoff. We repeated the original 323 Broad cases against 28cfb13 and tested 448 longer even rows against a5473bf. The longer set includes unchanged layouts. Differences between whole builds include changes in code generation and the other kernels.
 

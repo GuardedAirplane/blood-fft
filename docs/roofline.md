@@ -1,5 +1,7 @@
 # CPU scheduling and real FFT throughput
 
+For v0.4.2, see [row and batch throughput](row-performance.md).
+
 The [planner](real-plans.md) chooses a schedule once. At short power-of-two lengths, the cost of converting between real samples, split complex vectors and interleaved outputs is comparable to the cost of the butterflies. With a longer row the same conversion can pay for itself by letting the middle stages process more samples per instruction.
 
 [Stockham](../fft/real/stockham.blood) treats every fourth sample as a real sequence. It alternates two buffers, retains only independent frequencies and writes the final bins in order. This avoids a digit permutation and a separate real unpacking pass. Inverse scaling precedes the potentially large sums. This path trades more scratch traffic for simpler opening and closing passes.
@@ -121,7 +123,7 @@ To repeat, use the [suite adapter](../bench/suite/run.py) with one worker. Start
 
 ## Wider workloads on 0.0.23
 
-The [Focus results](../README.md#performance) and the Broad run below include both automatic scheduling and the odd-length optimization. These are development workloads. Each panel used three repetitions per worker count, warm pairs, no eviction and default wait policies. Each repetition used fresh processes, isolating competing runtimes at four workers. The Intel runs used CPU 4 or CPUs 4–7. Some verification and size builds overlapped on CPUs 16–21, so shared cache, power and memory contention are possible. Apple used default scheduling. For each shape, take the median of three paired ratios, then the median across shapes. Ranges are the minimum and maximum of the three process medians. The 3% cutoff is descriptive. Broad includes 2,323 lengths per precision. No peer failed an accuracy gate in these reruns.
+The v0.4.1 Focus results and the Broad run below include both automatic scheduling and the odd-length optimization. These are development workloads. Each panel used three repetitions per worker count, warm pairs, no eviction and default wait policies. Each repetition used fresh processes, isolating competing runtimes at four workers. The Intel runs used CPU 4 or CPUs 4–7. Some verification and size builds overlapped on CPUs 16–21, so shared cache, power and memory contention are possible. Apple used default scheduling. For each shape, take the median of three paired ratios, then the median across shapes. Ranges are the minimum and maximum of the three process medians. The 3% cutoff is descriptive. Broad includes 2,323 lengths per precision. No peer failed an accuracy gate in these reruns.
 
 | Host | Type | Blood / RealFFT [process range] | Over 3% slower | Blood / previous explicit schedule [process range] | Over 3% slower |
 |---|---|---:|---:|---:|---:|

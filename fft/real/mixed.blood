@@ -113,13 +113,20 @@ priv fn folded_cycle(n: u64, p: u64) -> bool requires p > 0 && n > 0 && n <= 107
     prime_generator(p) != 0
 }
 
-priv fn odd_opening(n: u64, half_spectrum: bool) -> u64 requires n > 0 {
-    let p = smooth_residual(n)
+priv fn paired_residual(residual: u64) -> u64
+    requires residual > 0
+    ensures { factor => factor > 0 } {
+    let p = residual
     while p > 31 {
         let r = paired_factor(p)
         if r == 0 { break }
         p /= r
     }
+    p
+}
+
+priv fn odd_opening(n: u64, half_spectrum: bool) -> u64 requires n > 0 {
+    let p = paired_residual(smooth_residual(n))
     if p < 11 || p > 8192 || n / p < 2 { return 0 }
     if p <= 31 { return p }
     // On long periods, two active lanes leave half the packet unused.
@@ -369,12 +376,14 @@ priv fn same_scratch(s: Scratch) -> Scratch {
 
 priv fn empty_scratch() -> Scratch { Scratch { scalar: Vec.new(), packets: Vec.new() } }
 
-/// Pair j with n-j. For short unsupported odd factors the small cosine
-/// and sine tables cost less than two padded transforms. Each packet
+/// Pair j with n-j. Keep the unpaired DC and Nyquist terms out of
+/// the products so the same table serves both directions. Each packet
 /// covers four frequencies and the adjoint reads the very same table.
-priv fn short_table(n: u64) -> Vec<Quad> {
-    let h = n / 2
-    let groups = h / 4 + 1
+priv fn short_table(n: u64, real: bool = false) -> Vec<Quad> requires n > 0 && n <= 63 {
+    let h = (n - 1) / 2
+    // Two independent accumulators share each pair of real inputs.
+    // Pad the table to a multiple of two packets only for this path.
+    let groups = if real { 2 * (n / 16 + 1) } else { n / 8 + 1 }
     // Every phase is one of n roots. Reduce in integers before
     // lookup so repeated roots have identical floating-point values.
     let roots: Vec<Complex> = Vec.with_capacity(n)
@@ -400,37 +409,93 @@ priv fn accumulate_pair(q: Quad, w: Quad, a: f64, b: f64) -> Quad {
     Quad { re: std.simd.f64x4.fma(u, w.re, q.re), im: std.simd.f64x4.fma(v, w.im, q.im) }
 }
 
+/// Even rows have one unpaired sample at n/2. Its phase alternates
+/// between +1 and -1 and repeats every four frequencies.
+@inline(always)
+priv fn endpoints(a: f64, b: f64) -> Quad {
+    let sum = a + b
+    let diff = a - b
+    Quad { re: pick(sum, diff, sum, diff), im: std.simd.f64x4.splat(0.0) }
+}
+
 priv fn short_forward(table: [Quad], x: [f64], mut z: [Complex])
-    requires x.len() > 0 && x.len() % 2 == 1 && z.len() == x.len() / 2 + 1 {
-    let h = x.len() / 2
-    for i in 0..h / 4 + 1 {
-        let w = table[i * h..i * h + h]
-        let q = quad_splat(Complex { re: x[0], im: 0.0 })
+    requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1
+    requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
+    let h = (x.len() - 1) / 2
+    let even = x.len() % 2 == 0
+    let first = endpoints(x[0], if even { x[x.len() / 2] } else { 0.0 })
+    for i in 0..x.len() / 16 + 1 {
+        let base = 8 * i
+        let pair = base + 4 < z.len()
+        let w = table[2 * i * h..(2 * i + 1) * h]
+        let v = table[(2 * i + 1) * h..(2 * i + 2) * h]
+        let q = first
+        let t = first
         for j in 0..h {
             let a = x[j + 1]
             let b = x[x.len() - 1 - j]
             q = accumulate_pair(q, w[j], a + b, a - b)
+            t = accumulate_pair(t, v[j], a + b, a - b)
         }
-        for lane in 0..std.num.min(4u64, z.len() - 4 * i) {
-            z[4 * i + lane] = Complex { re: q.re.lane(lane), im: q.im.lane(lane) }
+        if pair { q.scatter(mut z, base) }
+        let tail = if pair { t } else { q }
+        let at = if pair { base + 4 } else { base }
+        for lane in 0..std.num.min(4u64, z.len() - at) {
+            z[at + lane] = Complex { re: tail.re.lane(lane), im: tail.im.lane(lane) }
         }
     }
     z[0].im = 0.0
+    if even { z[z.len() - 1].im = 0.0 }
 }
 
 priv fn short_inverse(table: [Quad], z: [Complex], mut x: [f64])
-    requires x.len() > 0 && x.len() % 2 == 1 && z.len() == x.len() / 2 + 1 {
-    let h = x.len() / 2
-    let scale = 2.0 / x.len().to_f64()
-    for i in 0..h / 4 + 1 {
-        let w = table[i * h..i * h + h]
-        let q = quad_splat(Complex { re: 0.5 * z[0].re, im: 0.0 })
-        for j in 0..h { q = accumulate_pair(q, w[j], z[j + 1].re, z[j + 1].im) }
-        for lane in 0..std.num.min(4u64, z.len() - 4 * i) {
-            let k = 4 * i + lane
-            x[k] = scale * (q.re.lane(lane) + q.im.lane(lane))
-            if k > 0 { x[x.len() - k] = scale * (q.re.lane(lane) - q.im.lane(lane)) }
+    requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1
+    requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
+    let h = (x.len() - 1) / 2
+    if x.len() == 1 {
+        x[0] = z[0].re
+        return
+    }
+    // Normalize before summing. A finite impulse can have a spectrum
+    // whose unscaled DC sum would overflow the accumulator.
+    let scale = 1.0 / x.len().to_f64()
+    let paired = 2.0 * scale
+    let first = endpoints(scale * z[0].re, if x.len() % 2 == 0 { scale * z[x.len() / 2].re } else { 0.0 })
+    for i in 0..x.len() / 16 + 1 {
+        let base = 8 * i
+        let pair = base + 4 < z.len()
+        let w = table[2 * i * h..(2 * i + 1) * h]
+        let v = table[(2 * i + 1) * h..(2 * i + 2) * h]
+        let q = first
+        let t = first
+        for j in 0..h {
+            let re = paired * z[j + 1].re
+            let im = paired * z[j + 1].im
+            q = accumulate_pair(q, w[j], re, im)
+            t = accumulate_pair(t, v[j], re, im)
         }
+        short_store(q, base, mut x)
+        if pair { short_store(t, base + 4, mut x) }
+    }
+}
+
+@inline(always)
+priv fn short_store(q: Quad, base: u64, mut x: [f64])
+    requires x.len() > 0 && x.len() <= 63 && base <= x.len() / 2 {
+    let low = q.re + q.im
+    let high = q.re - q.im
+    if 2 * (base + 3) < x.len() {
+        std.simd.f64x4.store_slice(low, mut x, base)
+        if base > 0 { x[x.len() - base] = high.lane(0) }
+        x[x.len() - base - 1] = high.lane(1)
+        x[x.len() - base - 2] = high.lane(2)
+        x[x.len() - base - 3] = high.lane(3)
+        return
+    }
+    for lane in 0..std.num.min(4u64, x.len() / 2 + 1 - base) {
+        let k = base + lane
+        x[k] = low.lane(lane)
+        if k > 0 && k < x.len() - k { x[x.len() - k] = high.lane(lane) }
     }
 }
 
@@ -854,7 +919,6 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
 
 priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f64], mut z: [Complex]) {
     if p.phases.is_empty() {
-        if p.axis.fft is .Short(w) { return short_forward(w, x, mut z) }
         if p.axis.fused && !p.axis.chirp.is_empty() {
             return half_forward(p.axis, x, mut line, mut scratch, mut z)
         }
@@ -930,7 +994,6 @@ priv fn unpack_even_inverse(line: [Complex], mut x: [f64])
 
 priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f64]) {
     if p.phases.is_empty() {
-        if p.axis.fft is .Short(w) { return short_inverse(w, z, mut x) }
         if p.axis.fused && !p.axis.chirp.is_empty() {
             return half_inverse(p.axis, z, mut line, mut scratch, mut x)
         }

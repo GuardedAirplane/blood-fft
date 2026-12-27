@@ -122,10 +122,13 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     // independent work on both sides of the transpose to amortize the pool.
     let grid = layout is .Grid && rows >= 8 && n >= 8
     let wide_grid = grid && max_workers >= 4 && cpu.vector_bytes() >= 32 && bytes >= 1048576
-    // Keep the sequential path for cache-resident rows. Tasks always
-    // pay for dispatch. Only rows outside the local packet limit also
-    // need a separate copy from the worker's private tile.
-    if wide_grid || (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
+    // A batch of independent packet rows can write disjoint outputs
+    // directly. Require enough work to amortize dispatch and keep the
+    // per-row scratch within the local tile limit.
+    let local_batch = layout is .Batch && max_workers >= 4 && cpu.vector_bytes() >= 32 &&
+                      (row.kernel is .Binary || row.kernel is .Packets) &&
+                      n >= 256 && n <= 4096 && total >= 65536
+    if local_batch || wide_grid || (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)
     }
     let initial = Choice { kernel: row.kernel, tiled: row.tiled, block: 1, workers: width }
@@ -209,7 +212,7 @@ priv fn record(p: Planner, key: fft.CacheKey, index: u64) -> Vec<u8> requires in
     let c = p.choices[index]
     let b = std.bytes.Bytes.new()
     b.push_u64_le(index)
-    b.push_str("fft/0.4.1/1/real/interleaved/unit-stride/inverse-scaled")
+    b.push_str("fft/0.4.2/1/real/interleaved/unit-stride/inverse-scaled")
     b.push_u64_le(key.machine)
     b.push_u64_le(key.build)
     b.push_u64_le(std.os.target_os().to_u64())

@@ -21,6 +21,7 @@ priv enum Engine {
 priv enum PacketRow {
     Binary(Packed)
     Smooth(SmoothPlan)
+    Short(Vec<Quad>)
     Folded(Opening)
     Paired(RealPairs)
     Cyclic(CyclicRow)
@@ -48,6 +49,15 @@ pub fn Plan.new(n: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw()))
     make_plan(valid, instant_row(valid, cpu))
 }
 
+priv fn smooth_row(n: u64) -> Plan requires n >= 32 && n % 8 == 0 {
+    Plan { n, engine: .Packet(.Smooth(make_smooth(n / 2))), work: Workspace.new(n / 8, 0) }
+}
+
+priv fn folded_row(n: u64, r: u64) -> Plan
+    requires r >= 3 && r <= 7 && n % r == 0 && n / r >= 4 {
+    Plan { n, engine: .Packet(.Folded(make_opening(n, r, .Folded))), work: Workspace.new(n / r, 0) }
+}
+
 priv fn make_plan(n: u64, pick: Row) -> Plan {
     if pick.kernel is .Binary && prefer_stockham(n, pick.cpu) { return stockham_plan(n) }
     if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
@@ -56,45 +66,67 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
     if pick.kernel is .Binary {
         return Plan { n, engine: .Packet(.Binary(make_packed(n / 2, true, pick.tiled))), work: Workspace.new(binary_scratch(n), 0) }
     }
-    if pick.kernel is .Packets {
-        return Plan { n, engine: .Packet(.Smooth(make_smooth(n / 2))), work: Workspace.new(n / 8, 0) }
-    }
+    if pick.kernel is .Packets { return smooth_row(n) }
     if pick.kernel is .Rader {
         let width = rader_width(n - 1)
         let work = Workspace.new(width / 8, 0)
         work.real = Vec.filled(width, 0.0f32)
         return Plan { n, engine: .Prime(make_real_rader(n, pick.generator)), work: move work }
     }
-    // Fold the real opening when at least four butterflies can share
-    // each rotation and the remaining passes have only smooth factors.
+    general_row(n, pick)
+}
+
+// Isolate the general planner so callers with a known binary length
+// can discard its tables and factor selection during optimization.
+@inline(never)
+priv fn general_row(n: u64, pick: Row) -> Plan {
+    // Fold a real opening when at least four butterflies can share
+    // each rotation and all later factors have packet passes.
     let residual = smooth_residual(n)
     if folded_cycle(n, residual) {
         let row = cyclic_row(n / residual, residual)
         return Plan { n, engine: .Packet(.Cyclic(move row)), work: Workspace.new(residual, 0) }
     }
-    // A residual from 11 through 31 must itself be prime.
-    if residual >= 11 && residual <= 31 && n / residual >= 4 {
-        let count = packet_count(.Folded, n, residual)
-        // An even row can instead pack adjacent inputs into a half-length
-        // complex FFT. Overlapping tails can add a packet per two
-        // columns on every later pass. Keep the cheaper real opening
-        // unless those passes grow by over a quarter and at least 8 KiB.
-        // Of the supported primes, only 11 exceeds the relative limit.
-        let packed = if n % 2 == 0 { packet_count(.Packed, n / 2, residual) } else { count }
-        let fits = count <= packed + packed / 4
-        if fits || (count - packed) * std.mem.size_of<Quad>() < 8192 {
-            let pairs = RealPairs { opening: make_opening(n, residual, .Folded), roots: paired_roots(residual) }
+    let first = paired_residual(residual)
+    if first >= 11 && first <= 31 && n / first >= 4 {
+        let count = packet_count(.Folded, n, first)
+        // A full packet carries eight real samples. If overlapping
+        // tails add over 20% to each later pass, try a denser opening.
+        let dense = n / 8
+        // On small f32 rows the complex split costs more than a few
+        // extra packets. Require a third extra until 8 KiB of scratch.
+        let wide = std.mem.size_of<Quad>() == 64
+        let large = dense * std.mem.size_of<Quad>() >= 8192
+        if n % 8 == 0 && count > dense + dense / 5 && (wide || large || count > dense + dense / 3) {
+            return smooth_row(n)
+        }
+        // In double precision a six- or seven-way real opening
+        // pays off even for modest savings in later passes.
+        let r = if n % 7 == 0 { 7u64 } else if n % 6 == 0 { 6u64 } else { 0u64 }
+        if wide && r > 0 && count > n / r + (n / r) / 16 {
+            return folded_row(n, r)
+        }
+        // An even row can pack adjacent inputs instead. Avoid paying
+        // more than a quarter extra per pass for overlapping tails
+        // once the excess reaches 8 KiB or a second paired butterfly.
+        let packed = if n % 2 == 0 { packet_count(.Packed, n / 2, first) } else { count }
+        if count <= packed + packed / 4 || (first == residual && (count - packed) * std.mem.size_of<Quad>() < 8192) {
+            let pairs = RealPairs { opening: make_opening(n, first, .Folded), roots: paired_roots(first) }
             return Plan { n, engine: .Packet(.Paired(move pairs)), work: Workspace.new(count, 0) }
         }
     }
-    if n >= 12 && residual == 1 {
+    if n >= 20 && residual == 1 {
         let r = if n >= 28 && n % 7 == 0 { 7u64 }
                 else if n >= 24 && n % 6 == 0 { 6u64 }
-                else if n >= 20 && n % 5 == 0 { 5u64 }
-                else if n % 3 == 0 { 3u64 } else { 0u64 }
-        if r != 0 {
-            return Plan { n, engine: .Packet(.Folded(make_opening(n, r, .Folded))), work: Workspace.new(n / r, 0) }
-        }
+                else if n % 5 == 0 { 5u64 }
+                else if n > 31 && n % 3 == 0 { 3u64 } else { 0u64 }
+        if r != 0 { return folded_row(n, r) }
+    }
+    // For short rows without a wide opening, pair symmetric samples
+    // directly. Even a three-column odd opening would leave lanes idle
+    // and require a separate permutation and a complex scratch line.
+    if n <= 31 || (n <= 63 && n % 2 == 1 && n / first == 3) {
+        return Plan { n, engine: .Packet(.Short(short_table(n, true))), work: Workspace.new(0, 0) }
     }
     let general = make_real_axis(n, pick.kernel, pick.cpu)
     let width = axis_width(general.axis)
@@ -132,6 +164,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins
             smooth_transform(p, input, mut work)
             separate(work, p.turns, mut bins)
         }
+        .Short(w) => short_forward(w, input, mut bins)
         .Folded(p) => folded_forward(p, mut work, input, mut bins)
         .Cyclic(p) => cyclic_forward(p, mut work, input, mut bins)
         .Paired(p) => pairs_forward(p.opening, p.roots, mut work, input, mut bins)
@@ -145,6 +178,7 @@ priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut o
             else { packed_inverse(p, mut work, bins, mut output) }
         }
         .Smooth(p) => smooth_inverse(p, mut work, bins, mut output)
+        .Short(w) => short_inverse(w, bins, mut output)
         .Folded(p) => folded_inverse(p, mut work, bins, mut output)
         .Cyclic(p) => cyclic_inverse(p, mut work, bins, mut output)
         .Paired(p) => pairs_inverse(p.opening, p.roots, mut work, bins, mut output)

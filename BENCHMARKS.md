@@ -1,6 +1,6 @@
 # Reproducing the measurements
 
-Start with the [Blood 0.0.23 CPU measurements](docs/roofline.md). The [earlier comparisons](docs/performance-041.md) and [regression checks](#v041-regression-checks) use Blood 0.0.22. See [CPU and WebAssembly results](docs/portability-results.md) for v0.2.0. For version 0.1.0 see [planner measurements](docs/planning.md). For the earlier multi-library suite, see [native comparisons and graphs](docs/comparisons.md) and the [build and measurement guide](bench/suite/README.md). The 38 historical lengths below were used during tuning and do not predict the broader results.
+Start with the [v0.4.2 row and batch results](docs/row-performance.md) and [v0.4.1 CPU measurements](docs/roofline.md), both on Blood 0.0.23. The [earlier comparisons](docs/performance-041.md) and [regression checks](#v041-regression-checks) use Blood 0.0.22. See [CPU and WebAssembly results](docs/portability-results.md) for v0.2.0. For version 0.1.0 see [planner measurements](docs/planning.md). For the earlier multi-library suite, see [native comparisons and graphs](docs/comparisons.md) and the [build and measurement guide](bench/suite/README.md). The 38 historical lengths below were used during tuning and do not predict the broader results.
 
 Use Blood 0.0.23 and Python 3. Run [the verification suite](check-work.sh) before timing. The Rust comparator uses Cargo, Rust 1.101.0 and the checked-in benchmark lockfile. Rust and NumPy are development tools, never dependencies of the Blood package.
 
@@ -349,4 +349,4 @@ The next table gives cumulative Blood heap bytes during plan construction, inclu
 | f64 grid 256 × 64 | 149,312 → 178,960 | 149,312 → 178,960 |
 | f32 batch 64 × 1,024, four-worker budget | 10,536 → 10,640 | 552,848 → 553,360 |
 
-Column strips need extra tables and work packets. The batch policy keeps ordinary batches serial on this Intel profile. Splitting the example batch across four workers in a development build cost over 550,000 bytes at setup for private buffers and gave inconsistent gains. NUFFT setup uses a smaller grid and more bytes per input point, so its cost depends on tolerance and the ratio of positions to modes.
+Column strips need extra tables and work packets. The v0.4.1 policy kept ordinary batches serial on this Intel profile. See [v0.4.2 batch measurements](docs/row-performance.md#four-worker-batches) for the new policy. Splitting the example batch across four workers in a development build cost over 550,000 bytes at setup for private buffers and gave inconsistent gains. NUFFT setup uses a smaller grid and more bytes per input point, so its cost depends on tolerance and the ratio of positions to modes.

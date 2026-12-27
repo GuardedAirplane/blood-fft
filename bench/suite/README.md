@@ -4,7 +4,7 @@ Run from the repository root. The Blood packages do not import any benchmark cod
 
 ## Quick start
 
-Use Blood 0.0.23, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
+Use Blood 0.0.25, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
 
 ```bash
 work=$(mktemp -d)
@@ -114,7 +114,7 @@ python3 bench/suite/report.py "$work/rss"
 python3 scripts/footprint.py --before "$work/previous" --planner --wasm
 ```
 
-Apply the affinity settings above on Intel. The planner probe uses the public constructor defaults, including [automatic host scheduling](../../docs/portability.md#automatic-scheduling) in setup. Older panels passed a profile explicitly. The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
+Apply the affinity settings above on Intel. The planner probe uses the public constructor defaults, including [automatic scheduling](../../docs/portability.md#automatic-scheduling) in setup. Older panels passed a profile explicitly. The planner panel uses 262,144 points per bulk interval with the same call clamps as Focus, the same hot latency rule and no eviction. FFTW uses ESTIMATE. At one worker, rows run the serial API, grids use serial grid plans and batches use the parallel interface with a one-worker budget. Other budgets use the parallel interface. Only the applicable serial rows have a narrow or direct comparison.
 
 | Entry | Setup included |
 |---|---|

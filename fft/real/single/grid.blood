@@ -85,7 +85,7 @@ priv fn build_grid(shape: [u64], batch: bool, pick: Row, block: u64) -> NdPlan f
 }
 
 /// Supply the original real shape in row-major order, including odd lengths.
-pub fn NdPlan.new(shape: [u64], cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> NdPlan fails { Error } { make_grid(shape, false, cpu)? }
+pub fn NdPlan.new(shape: [u64], cpu: fft.Cpu = fft.default_profile()) -> NdPlan fails { Error } { make_grid(shape, false, cpu)? }
 pub fn NdPlan.len(p: NdPlan) -> u64 { p.rows * p.row.len() }
 pub fn NdPlan.bins(p: NdPlan) -> u64 { p.rows * p.row.bins() }
 
@@ -140,7 +140,9 @@ priv fn columns(axis: Axis, stride: u64, mut needs: Requirements) -> Columns {
 
 @inline(always)
 priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad {
-    let q = Quad.gather(data, at)
+    // Contiguous four-bin transfers help the Apple f32 column pass.
+    // Keep the direct gather for x86, including its eight-column path.
+    let q = if std.os.target() is .MacOs { lane_load(data, at) } else { Quad.gather(data, at) }
     if inverse { q.im = -q.im }
     q
 }
@@ -165,7 +167,8 @@ impl ColumnBlock for Quad {
     fn scatter(z: Quad, mut out: [Complex], at: u64, gain: f32, inverse: bool) {
         let scale = std.simd.f32x4.splat(gain)
         let q = if inverse { Quad { re: z.re * scale, im: -z.im * scale } } else { z }
-        q.scatter(mut out, at)
+        if std.os.target() is .MacOs { lane_store(q, mut out, at) }
+        else { q.scatter(mut out, at) }
     }
 }
 
@@ -501,13 +504,13 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
 }
 
 /// Parallel row-major N-D transform. Worker count is a workspace limit.
-pub fn ParallelPlan.new(shape: [u64], workers: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> ParallelPlan fails { Error } {
+pub fn ParallelPlan.new(shape: [u64], workers: u64, cpu: fft.Cpu = fft.default_profile()) -> ParallelPlan fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
     allocate_workers(make_grid(shape, false, cpu)?, workers)
 }
 
 /// Process count independent blocks of length n. No transform across blocks.
-pub fn ParallelPlan.batch(n: u64, count: u64, workers: u64, cpu: fft.Cpu = fft.host_profile(std.os.host_arch_raw())) -> ParallelPlan fails { Error } {
+pub fn ParallelPlan.batch(n: u64, count: u64, workers: u64, cpu: fft.Cpu = fft.default_profile()) -> ParallelPlan fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
     allocate_workers(make_grid([count, n], true, cpu)?, workers)
 }

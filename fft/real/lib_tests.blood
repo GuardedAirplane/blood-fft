@@ -138,7 +138,7 @@ test "the packed path rejects malformed slices without a partial write" {
 test "real prime inverses preserve the sign of an independent imaginary bin" {
     // The final bin of an odd length is not a real Nyquist endpoint.
     // Exercise both cyclic and zero-padded Rader convolutions.
-    let sizes: Vec<u64> = [17, 19, 37, 67, 97, 257, 997, 4093, 65537]
+    let sizes: Vec<u64> = [17, 19, 37, 67, 73, 97, 113, 257, 997, 4093, 7681, 12289, 65537]
     for n in sizes {
         let p = Plan.new(n)?
         let z = empty_bins(p)
@@ -258,7 +258,7 @@ test "binary schedules agree on the four lanes and normalize large endpoints bef
 test "short inverses normalize large spectra before summing paired bins" {
     // A flat real spectrum is an impulse. Unscaled partial sums would
     // exceed the finite range in both precisions.
-    for n in [12u64, 15, 22, 31, 57] {
+    for n in [12u64, 15, 22, 31, 37, 41, 43, 47, 53, 57, 59, 61] {
         let p = Plan.new(n)?
         let q = fft.real.single.Plan.new(n)?
         let bins = Vec.filled(p.bins(), Complex { re: 4.0e307, im: 0.0 })

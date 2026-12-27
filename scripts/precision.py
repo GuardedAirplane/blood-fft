@@ -1,6 +1,6 @@
 """Derive single-precision sources from the f64 implementation.
 
-Blood 0.0.23's SIMD operations have concrete lane types. Keep the actual
+Blood 0.0.25's SIMD operations have concrete lane types. Keep the actual
 butterflies in one place, evaluating base rotations in double before rounding.
 Generated sources are checked in so a consumer only needs Blood.
 """

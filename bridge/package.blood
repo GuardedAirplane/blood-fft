@@ -1,6 +1,6 @@
 Package {
     name: "fft.bridge"
-    version: "0.4.2"
+    version: "0.4.3"
     deps: [Dep { name: "fft" }, Dep { name: "fft.special" }]
     caps: []
     ffi: Ffi { symbols: ["bfft_*"] }

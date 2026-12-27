@@ -123,6 +123,9 @@ REFERENCE_ONLY = {
     2205, 2431, 3584, 4199, 71 * 960, 12288, 16381, 24578, 32768,
     *(math.prod(shape) for shape in (*GRIDS, *BATCHES, *batch_rows(), *throughput_batches(), *supplemental_shapes())),
     7 * 48 * 512, 384 * 512, 4 * 128 * 55, 256 * 480, 11 * 32 * 127, 9 * 27 * 320, 64 * 62, 64 * 64, 1024 * 126,
+    # Additional prime periods and batch sizes used for the Blood 0.0.25 upgrade.
+    2113, 2880, 3072, 3329, 3840, 4001, 4289, 7297, 7681, 11489, 12289, 18433,
+    24576, 49152, 57344, 69632, 98304,
     # Smooth batch checks one row below and above the scheduling crossover.
     *(n * (65535 // n + step) for n in (480, 960, 1440, 3072) for step in (0, 1)),
     *wide_rows(), *folded_rows(), *paired_rows(), *cycle_rows(), *PADDED_ROWS,

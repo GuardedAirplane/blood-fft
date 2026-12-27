@@ -299,10 +299,10 @@ priv fn wide_forward(p: Wide, mut work: [Oct], input: [f32], mut bins: [Complex]
                                  oct(p.turns[2 * j], p.turns[2 * j + 1]), 0.5, false)
         let (l0, l1) = lo.split()
         let (h0, h1) = hi.split()
-        l0.scatter(mut bins, 8 * j)
-        l1.scatter(mut bins, 8 * j + 4)
-        h0.reversed().scatter(mut bins, bins.len() - 8 * j - 4)
-        h1.reversed().scatter(mut bins, bins.len() - 8 * j - 8)
+        lane_store(l0, mut bins, 8 * j)
+        lane_store(l1, mut bins, 8 * j + 4)
+        lane_store(h0.reversed(), mut bins, bins.len() - 8 * j - 4)
+        lane_store(h1.reversed(), mut bins, bins.len() - 8 * j - 8)
         next = c
     }
     store_center(mut bins, 4 * work.len(), low_bin(next))
@@ -319,8 +319,8 @@ priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32
     let last = quad_zero()
     let carry = quad_zero()
     for j in 0..work.len() / 2 {
-        let left = oct(Quad.gather(bins, 8 * j), Quad.gather(bins, 8 * j + 4))
-        let right = oct(Quad.gather(bins, bins.len() - 8 * j - 4).reversed(), Quad.gather(bins, bins.len() - 8 * j - 8).reversed())
+        let left = oct(lane_load(bins, 8 * j), lane_load(bins, 8 * j + 4))
+        let right = oct(lane_load(bins, bins.len() - 8 * j - 4).reversed(), lane_load(bins, bins.len() - 8 * j - 8).reversed())
         let (low, hi) = separate8(left, right, oct(p.turns[2 * j], p.turns[2 * j + 1]), scale, true)
         let (b, d) = hi.split()
         work[j] = Oct { re: low.im, im: low.re }
@@ -353,9 +353,17 @@ priv fn Wide.close<T: PacketOutput>(p: Wide, mut work: [Oct], mut output: [T], w
         let (b, f) = work[i + groups].split()
         let (c, g) = work[i + 2 * groups].split()
         let (d, h) = work[i + 3 * groups].split()
-        let (j, k, l, m) = rows(a, b, c, d)
-        let (r, s, t, u) = rows(e, f, g, h)
-        let (a0, b0, c0, d0, e0, f0, g0, h0) = eight(j, k, l, m, r, s, t, u)
+        // Pair opposite frequencies before transposing. This leaves the
+        // first butterfly in contiguous half-packets. The sums produce
+        // even outputs and the rotated differences produce odd outputs.
+        let (j, k, l, m) = rows(a.plus(e), b.plus(f), c.plus(g), d.plus(h))
+        let (a0, c0, e0, g0) = four(j, k, l, m)
+        let (r, s, t, u) = rows(a.minus(e), b.minus(f), c.minus(g), d.minus(h))
+        let by = std.simd.f32x4.splat(0.5f32.sqrt())
+        let w1 = Quad { re: s.re + s.im, im: s.im - s.re }
+        let w2 = Quad { re: t.im, im: -t.re }
+        let w3 = Quad { re: u.im - u.re, im: -u.re - u.im }
+        let (b0, d0, f0, h0) = four(r, w1.scaled(by), w2, w3.scaled(by))
         PacketOutput.store(a0, mut output, at)
         PacketOutput.store(b0, mut output, at + step)
         PacketOutput.store(c0, mut output, at + 2 * step)

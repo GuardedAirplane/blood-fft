@@ -209,7 +209,7 @@ Apart from the vector helpers and that f32 kernel, the transform code is shared 
 
 ## Development
 
-Use Blood 0.0.25, Git, Clang and Python with NumPy. For reproducible testing we use LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. WebAssembly checks also need wasm-ld and either Node 26.15.1 or Bun 1.5.0. Rust 1.101.0 is only used for benchmark comparisons. The [Rust toolchain file](../rust-toolchain.toml) selects this release when using rustup.
+Use Blood 0.0.26, Git, Clang and Python with NumPy. For reproducible testing we use LLVM 23.1.8, Python 3.15.3 and NumPy 2.5.5. If you have multiple Clang installations, set `BLOOD_CC` to the absolute path of Clang 23.1.8 so WebAssembly builds use the same compiler as native builds. WebAssembly checks also need wasm-ld and either Node 26.15.1 or Bun 1.5.0. Rust 1.101.0 is only used for benchmark comparisons. The [Rust toolchain file](../rust-toolchain.toml) selects this release when using rustup.
 
 On Linux x86-64, [the CI script](../scripts/ci-linux.sh) downloads checksum-verified tools into a temporary directory. It expects Node, Bash, Git, curl, tar, unzip, zstd, and the system C development tools. The [GitHub Actions workflow](../.github/workflows/test.yml) runs in a Node container and sets `FFT_MEMORY_TEST=guard` to run Blood's overflow and underflow guards in place of AddressSanitizer. Both environments run UndefinedBehaviorSanitizer. Run the commands below on a host to include AddressSanitizer and, where supported, leak detection.
 

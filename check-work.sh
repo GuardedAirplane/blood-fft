@@ -6,8 +6,8 @@ export PYTHONDONTWRITEBYTECODE=1
 export BLOOD_THREADS="${BLOOD_THREADS:-4}"
 echo "BLOOD_THREADS=$BLOOD_THREADS"
 case "$(blood -V)" in
-    "blood 0.0.25 "*) ;;
-    *) echo 'Use the Blood 0.0.25 toolchain.' >&2; exit 1 ;;
+    "blood 0.0.26 "*) ;;
+    *) echo 'Use the Blood 0.0.26 toolchain.' >&2; exit 1 ;;
 esac
 python3 scripts/precision.py --check
 blood check

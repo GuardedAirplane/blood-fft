@@ -2,7 +2,7 @@
 
 Start with [v0.4.3 on Blood 0.0.25](docs/blood-025.md). See the [v0.4.2 row and batch results](docs/row-performance.md) and [v0.4.1 CPU measurements](docs/roofline.md), both on Blood 0.0.23. The [earlier comparisons](docs/performance-041.md) and [regression checks](#v041-regression-checks) use Blood 0.0.22. See [CPU and WebAssembly results](docs/portability-results.md) for v0.2.0. For version 0.1.0 see [planner measurements](docs/planning.md). For the earlier multi-library suite, see [native comparisons and graphs](docs/comparisons.md) and the [build and measurement guide](bench/suite/README.md). The 38 historical lengths below were used during tuning and do not predict the broader results.
 
-Use Blood 0.0.25 and Python 3. Run [the verification suite](check-work.sh) before timing. The Rust comparator uses Cargo, Rust 1.101.0 and the checked-in benchmark lockfile. Rust and NumPy are development tools, never dependencies of the Blood package.
+Use Blood 0.0.26 and Python 3. Run [the verification suite](check-work.sh) before timing. The Rust comparator uses Cargo, Rust 1.101.0 and the checked-in benchmark lockfile. Rust and NumPy are development tools, never dependencies of the Blood package.
 
 ## One-dimensional transforms
 

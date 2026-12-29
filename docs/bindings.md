@@ -4,7 +4,7 @@ The native interface is an optional, synchronous f64 subset. Only Blood clients 
 
 ## Build and use the C library
 
-From a v0.4.3 checkout with Blood 0.0.25 and Clang, choose a directory that will hold both the library and its generated C header.
+From the repository root with Blood 0.0.26 and Clang, choose a directory that will hold both the library and its generated C header.
 
 ```sh
 out=$(mktemp -d)

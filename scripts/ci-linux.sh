@@ -9,8 +9,8 @@ fetch() {
     echo "$3  $tools/$2" | sha256sum --check
 }
 
-fetch https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz \
-    blood.tar.gz 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+fetch https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz \
+    blood.tar.gz 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
 mkdir "$tools/blood"
 tar xf "$tools/blood.tar.gz" -C "$tools/blood"
 
@@ -31,6 +31,8 @@ fetch https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.
 unzip -q "$tools/bun.zip" -d "$tools"
 
 export PATH="$tools/blood:$tools/$llvm/bin:$tools/python/bin:$tools/bun-linux-x64:$PATH"
+# Blood can select a system Clang for WebAssembly even with this PATH.
+export BLOOD_CC="$tools/$llvm/bin/clang"
 python3 -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r /dev/stdin <<'REQ'
 numpy==2.5.5 --hash=sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc
 REQ

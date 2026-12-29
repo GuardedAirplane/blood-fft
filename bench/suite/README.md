@@ -4,7 +4,7 @@ Run from the repository root. The Blood packages do not import any benchmark cod
 
 ## Quick start
 
-Use Blood 0.0.25, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
+Use Blood 0.0.26, Rust 1.101.0, Python 3 with NumPy and the native tools in [the test instructions](../../docs/real-plans.md#development). Every build includes Blood and RealFFT/RustFFT. Only add comparators you have installed. The optional probes need C and C++17 compilers.
 
 ```bash
 work=$(mktemp -d)

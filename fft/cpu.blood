@@ -5,7 +5,7 @@ namespace fft
 pub enum Cpu { Portable, Neon, Avx2, Avx512 }
 
 // For a vendored build without hardware FMA, set this to false to
-// avoid scalar libm calls. Blood 0.0.25 has no FMA feature query.
+// avoid scalar libm calls. Blood has no FMA feature query.
 const NATIVE_FMA: bool = true
 
 @inline(always)

@@ -79,7 +79,7 @@ For this comparison only, both source versions used Blood 0.0.25. These are stri
 
 ### Reproduce the public panels
 
-Follow the [build guide](../bench/suite/README.md) for Rust and optional comparators. Use Blood 0.0.23 in the extracted v0.4.2 checkout and 0.0.25 here. Use the same affinity for both probes. The optional AOCL-FFTZ and Apple FFTW comparisons used separate builds. The example measures Blood and RealFFT with the default probe set.
+Follow the [build guide](../bench/suite/README.md) for Rust and optional comparators. Run these commands from a v0.4.3 checkout with Blood 0.0.25. Use Blood 0.0.23 in the extracted v0.4.2 checkout. Use the same affinity for both probes. The optional AOCL-FFTZ and Apple FFTW comparisons used separate builds. The example measures Blood and RealFFT with the default probe set.
 
 ```bash
 work=$(mktemp -d)

@@ -117,9 +117,11 @@ Allow up to 4,100 extra complex values per task for the final row scatter, or 8,
 
 ### Editing independent spectra in one pass
 
-Use [`process_rows`](../parallel/pipeline.blood) when a filter needs only one row’s spectrum at a time. This development API keeps the forward transform, your edit and the normalized inverse on the same task. It needs no batch-sized spectrum. For example, setting the DC bin to zero removes each row’s mean.
+The following two examples use development APIs added after v0.4.3. To use them, replace `--tag v0.4.3` in both package commands with `--rev` followed by the same full commit ID containing these changes.
 
-```blood
+Use [`process_rows`](../parallel/pipeline.blood) when a filter needs only one row’s spectrum at a time. It keeps the forward transform, your edit and the normalized inverse on the same task. It needs no batch-sized spectrum. For example, setting the DC bin to zero removes each row’s mean.
+
+```blood development
 @derive(Copy)
 struct DropDC {}
 
@@ -144,6 +146,35 @@ test "remove a different mean from each row" {
 Use `fft.parallel.single` and `fft.real.single` for f32. The edit must be shareable and free of effects. It receives the original zero-based row index and may run in any order. Reconstruction ignores the imaginary part of DC and, for even lengths, Nyquist. Odd lengths retain the final bin’s imaginary part.
 
 Pass a positive worker limit and a plan with `local_rows()` true and at most 8,192 samples per row. Buffers must have equal lengths and contain whole rows, up to 2³⁰ samples total. Empty buffers are valid. Each task uses up to 1,026 complex values for rows through 1,024 samples or 4,098 for longer rows, in addition to the row scratch. Use the separate batch calls for other plans, for edits that depend on other rows or to retain the full spectrum.
+
+### Processing ready frames from independent streams
+
+Use [`StreamPlan`](../parallel/stream.blood) when several channels have a window of frames ready. A task owns a contiguous group of streams for the whole call. It can start its next frame as soon as its own work allows. The caller gets all the output when the tasks finish. The plan reuses its FFT tables across calls. The task pool chooses threads each time, so a stream can run on a different thread on a later call.
+
+The buffers are flat, with all frames of stream 0 first, then all frames of stream 1, and so on. The edit receives the zero-based row number `stream * frames + frame`. A plan fixes the samples per frame and number of streams. Each call can supply a different number of frames, including zero. This example removes each frame’s mean across three channels.
+
+```blood development
+test "filter windows of different sizes on the same streams" {
+    provide { fft.parallel.Pool } {
+        let plan = fft.parallel.StreamPlan.new(256, 3, 2)?
+        for frames in [4u64, 1] {
+            let rows = plan.streams() * frames
+            let input = Vec.filled(rows * plan.len(), 0.0f64)
+            let output = Vec.filled(input.len(), 0.0f64)
+            for i in 0..rows { input[i * plan.len()] = (i + 1).to_f64() }
+            plan.process(input, mut output, DropDC {})?
+            for i in 0..rows {
+                let mean = (i + 1).to_f64() / plan.len().to_f64()
+                assert (output[i * plan.len() + 1] + mean).abs() < 1e-10
+            }
+        }
+    }
+}
+```
+
+The example uses `DropDC` from the previous section. The same row, scratch and endpoint rules apply. Use `fft.parallel.single.StreamPlan` for f32. The worker limit is capped at the number of streams. One stream or a one-worker pool runs serially. Every stream must have the same number of complete frames and both buffers must have the same length. The plan checks lengths before writing.
+
+Choose the window based on how long the application can wait. If it needs each frame immediately, process it as soon as it arrives. If rows are already in frame order and the edit can use that order, `process_rows` can filter them directly without rearranging samples. Use separate batch transforms when the edit needs spectra from other rows.
 
 ## Adaptive planning
 

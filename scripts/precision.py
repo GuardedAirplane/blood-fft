@@ -206,7 +206,7 @@ def main():
     sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "stockham", "plan", "grid", "dispatch", "steps", "power", "planner", "complex", "spectrum", "trig")]
     sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
     for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "parallel/pipeline.blood",
-                ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
+                ROOT / "parallel/stream.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if src == real / "plan.blood":

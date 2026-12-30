@@ -4,6 +4,7 @@ Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.28.
 
 - [Real and complex FFTs](docs/transforms.md) support arbitrary lengths, multidimensional arrays, selected axes, signed strides and in-place transforms. DCT and DST types I–IV and Hartley transforms are included.
 - [Reusable real plans](docs/real-plans.md) select an Arm, x86 or portable schedule at construction and own their scratch space. Add parallel batches, offline tuning or a plan cache independently.
+- [Independent streams](docs/real-plans.md#processing-ready-frames-from-independent-streams) can filter several ready frames in one call. Each task runs the forward transform, spectral edit and inverse for its streams without waiting for other streams between frames.
 - [Precision options](docs/precision.md) include f32 and f64, mixed storage, Q15 and Q31, and double-double. Only the optional binary128 and wider package requires MPFR and GMP.
 - [Streaming DSP](docs/streaming.md) includes STFT and inverse, overlap-add, overlap-save, partitioned convolution and correlations.
 - [GPU batches](docs/gpu.md) keep complex f32 rows and filters resident on OpenCL devices, with explicit transfers and optional CPU fallback.
@@ -23,6 +24,8 @@ These are median relative times for a forward transform and normalized inverse o
 | **Blood FFT** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
 | Blood FFT at `7dd3454` | 1.37× | 1.09× | 1.09× | 1.02× |
 | oneMKL | 0.83× | 0.75× | 0.69× | 0.87× |
+
+For [filters with 16 ready frames per stream](docs/parallel-028.md#filtering-ready-windows), calling Blood FFT separately for each frame took 3.42× the time of one `StreamPlan` call in f32 and 2.23× in f64. A single flat batch took 1.02× and 1.00×, respectively. These tests include a spectral edit and exclude time spent waiting for frames to arrive.
 
 ### Published benchmarks
 

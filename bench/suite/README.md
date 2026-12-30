@@ -157,6 +157,18 @@ taskset -c 4-7 python3 bench/suite/filter.py "$work/filter" --workers 4
 
 Use a new output directory and choose available cores on your machine. The probe alternates the two paths ten times, drops the first pair and reports median microseconds per batch and the median paired ratio in `filter.csv`. A ratio of 1.20 means the separate calls took 20% longer. It checks exact agreement between paths, unchanged input and the independent expectation `x - 0.25 * mean(x)` for each row.
 
+## Independent streams
+
+Use [`StreamPlan`](../../docs/real-plans.md#processing-ready-frames-from-independent-streams) to process one ready window across several independent channels. This benchmark compares it with two ways of using `process_rows`. The flat version handles the same window in one call. The other version makes one call per frame across all channels.
+
+```bash
+taskset -c 4-7 python3 bench/suite/streams.py "$work/streams" --workers 4
+```
+
+Choose a new directory and cores available on your machine. Each case uses 5 or 8 streams and 1, 4 or 16 frames per stream. Each input frame has distinct samples. All paths apply the same 0.75 DC gain. The driver supplies stream-major input for whole windows and frame-major input for separate calls. It checks input preservation, compares outputs in the original order and validates the result against the expected change in each frame’s mean.
+
+Each of six blocks starts with six warmup windows and times 18 more, balancing all six orders of the three paths. The measured interval includes dispatch, filtering and completion of the full output. It excludes planning, layout conversion, validation and time spent waiting for frames to arrive. `streams.csv` records median and 95th percentile microseconds per window over 108 observations, plus median paired time ratios with `StreamPlan` at 1.00×.
+
 ## Transform rows
 
 Use the FFTW prefix (both precisions) and pinned PocketFFT checkout described above. The row driver has separate symbols and a different timing protocol from the original real suite. Build it in a fresh directory. Verification works without SciPy.

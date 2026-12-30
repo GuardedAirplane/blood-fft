@@ -1,0 +1,64 @@
+/// Reuse one immutable row plan across repeated multi-frame stream batches.
+/// Streams stay grouped onto fixed tasks for the duration of a call so
+/// consecutive frames run without per-frame task barriers or heap spectra.
+namespace fft.parallel
+
+/// Reusable plan for independent streams laid out as [stream][frame][sample].
+pub struct StreamPlan {
+    priv row: fft.real.Plan
+    priv streams: u64
+    priv workers: u64
+}
+
+/// Validate the row length, stream count and worker budget before building
+/// the underlying real plan. Requires a direct local row engine (n <= 8,192)
+/// and at most 2^30 samples per frame across all streams.
+pub fn StreamPlan.new(
+    n: u64, streams: u64, workers: u64, cpu: fft.Cpu = fft.default_profile(),
+) -> StreamPlan fails { fft.real.Error } {
+    if n == 0 || n > 8192 || streams == 0 || workers == 0 || streams > 1073741824 / n {
+        fail .UnsupportedLength
+    }
+    let row = fft.real.Plan.new(n, cpu)?
+    if !row.local_rows() { fail .UnsupportedLength }
+    let budget = std.num.min(workers, streams)
+    StreamPlan { row: move row, streams, workers: budget }
+}
+
+pub fn StreamPlan.len(p: StreamPlan) -> u64 { p.row.len() }
+pub fn StreamPlan.streams(p: StreamPlan) -> u64 { p.streams }
+pub fn StreamPlan.workers(p: StreamPlan) -> u64 { p.workers }
+
+/// Process all frames in stream-major [stream][frame][sample] order with one
+/// top-level dispatch over whole stream groups. Edit receives flat index
+/// stream * frames + frame. Ignore imaginary DC and even Nyquist parts on
+/// reconstruction. Empty buffers succeed without touching output.
+pub fn StreamPlan.process<T: SpectrumEdit + std.Shareable>(
+    p: StreamPlan, input: [f64], mut output: [f64], edit: T,
+)
+    needs { std.tasks.Tasks } fails { fft.real.Error } {
+    let n = p.row.len()
+    let unit = p.streams * n
+    if input.len() != output.len() || input.len() > 1073741824 || input.len() % unit != 0 {
+        fail .WrongBufferLength
+    }
+    if input.is_empty() { return }
+    let width = std.tasks.Tasks.width()
+    if p.workers == 1 || width <= 1 {
+        return process_part(p.row, 0, input, mut output, edit)
+    }
+    let frames = input.len() / unit
+    // One frame uses the usual paired rows. For longer windows, give
+    // early finishers another whole stream group when the pool fits
+    // the budget. Wider pools must cap the number of groups instead.
+    let group = if frames == 1 { row_chunk(p.row, p.streams, p.workers) }
+                else if width <= p.workers { ceiling(p.streams, 2 * width) }
+                else { ceiling(p.streams, p.workers) }
+    let group_frames = group * frames
+    let chunk = group_frames * n
+    std.tasks.par_for_chunks_mut(mut output, chunk, |i: u64, mut out: [f64]| -> () {
+        let start = i * chunk
+        let src = input[start..start + out.len()]
+        process_part(p.row, i * group_frames, src, mut out, edit)
+    })
+}

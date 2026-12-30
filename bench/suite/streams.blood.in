@@ -1,0 +1,48 @@
+
+@derive(Copy)
+struct GainBITS { level: REAL }
+impl ADAPTER.SpectrumEdit for GainBITS {
+    fn apply(op: GainBITS, _index: u64, mut bins: [MODULE.Complex]) {
+        bins[0].re *= op.level
+    }
+}
+
+@export("trial_streams_BITS")
+pub fn trial_streams_BITS(n: u64, streams: u64, frames: u64, workers: u64,
+                          input: [REAL], mut output: [REAL], mut times: [u64]) -> u64 {
+    let width = streams * n
+    let size = frames * width
+    if size == 0 || times.len() % 3 != 0 || input.len() != times.len() * size || output.len() != input.len() {
+        return 0
+    }
+    let plan = ADAPTER.StreamPlan.new(n, streams, workers) ?? { return 0 }
+    let row = MODULE.Plan.new(n) ?? { return 0 }
+    let gain = GainBITS { level: 0.75 }
+    // Balance all six execution orders. Each slot has independent, ready I/O.
+    let orders = [[0u64, 1, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0], [1, 0, 2], [0, 2, 1]]
+    provide { fft.parallel.Pool } {
+        for i in 0..times.len() / 3 {
+            for kind in orders[i % 6] {
+                let slot = 3 * i + kind
+                let lo = slot * size
+                let hi = lo + size
+                // One wall-clock interval through return of the entire window,
+                // including all dispatches and writes to the caller's buffers.
+                let start = std.perf.now_ns()
+                if kind == 0 {
+                    plan.process(input[lo..hi], mut output[lo..hi], gain) ?? { return 0 }
+                } else if kind == 1 {
+                    ADAPTER.process_rows(row, input[lo..hi], mut output[lo..hi], workers, gain) ?? { return 0 }
+                } else {
+                    for frame in 0..frames {
+                        let a = lo + frame * width
+                        let b = a + width
+                        ADAPTER.process_rows(row, input[a..b], mut output[a..b], workers, gain) ?? { return 0 }
+                    }
+                }
+                times[slot] = std.perf.now_ns() - start
+            }
+        }
+    }
+    1
+}

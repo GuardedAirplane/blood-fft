@@ -112,6 +112,27 @@ This separate four-worker test includes a spectral edit. It multiplies each row�
 
 We ran the [filter benchmark](../bench/suite/README.md#independent-row-filters) in five processes on cores 4–7. The first two columns take the median paired ratio for each shape across processes, then the median across 27 shapes. The last two columns give the median elapsed time for one complete batch of the indicated shape.
 
+## Filtering ready windows
+
+The [stream benchmark](../bench/suite/README.md#independent-streams) uses distinct data in every frame. Each path multiplies DC by 0.75 and writes the reconstructed samples. **StreamPlan = 1.00×.** The flat batch uses one call to `process_rows` over all rows. The per-frame version calls it once per frame across the streams. All three paths receive ready buffers in their preferred order.
+
+| Frames per stream | StreamPlan | Flat f32 | Per frame f32 | Flat f64 | Per frame f64 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | **1.00×** | 0.99× | 1.00× | 0.99× | 0.99× |
+| 4 | **1.00×** | 1.01× | 2.54× | 0.99× | 2.10× |
+| 16 | **1.00×** | 1.02× | 3.42× | 1.00× | 2.23× |
+
+We used four workers on cores 4–7. Each case measured 108 windows per run. We took the median paired ratio across windows, the median of three runs per shape, then the median across four shapes. The largest benefit comes from scheduling a whole ready window at once. A stream plan keeps each stream together even when the regular flat split would divide it between tasks.
+
+For 8 streams with 16 frames of 1,024 samples each, the following times cover the entire window. The loaded test ran a competing CPU-bound process on core 7. Each reported percentile is the median of three runs. These timings exclude any wait to accumulate frames.
+
+| Conditions | Precision | StreamPlan median | StreamPlan p95 | Flat median | Per frame median |
+|---|---|---:|---:|---:|---:|
+| Idle | f32 | 47.45 µs | 52.90 µs | 49.95 µs | 97.55 µs |
+| Idle | f64 | 71.18 µs | 77.96 µs | 71.55 µs | 120.10 µs |
+| Loaded | f32 | 68.35 µs | 85.52 µs | 70.74 µs | 129.56 µs |
+| Loaded | f64 | 98.36 µs | 107.67 µs | 99.09 µs | 181.70 µs |
+
 ## Reproduction
 
 We used a Core Ultra 9 275HX running Linux, pinned to four performance cores (4–7), Intel oneMKL 2026.0 with Intel OpenMP, Blood 0.0.28 with Instant planning, O3 and full LTO, and NumPy 2.5.5 for validation. Both builds used the normal safety checks. The [benchmark harness](../bench/suite/README.md) checks unchanged inputs, the forward result, an independent inverse and the round trip. Planning, first use and cache eviction are excluded from the warm timings.

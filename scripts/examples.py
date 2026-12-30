@@ -43,11 +43,13 @@ def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
     guides = ["README.md", "docs/real-plans.md", "docs/transforms.md", "docs/precision.md",
               "docs/streaming.md", "docs/special.md", "docs/bindings.md", "docs/gpu.md"]
     readme = "\n".join((ROOT / path).read_text() for path in guides)
-    blocks = re.findall(r"```blood\n(.*?)\n```", readme, re.S)
+    blocks = re.findall(r"```blood( development)?\n(.*?)\n```", readme, re.S)
     grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None,
               "dsp": None, "special": None, "bridge": None, "gpu": None}
     groups = {}
-    for block in blocks:
+    for development, block in blocks:
+        if development and remote and not rev:
+            continue  # The published tag predates these APIs.
         extras = tuple(name for name in grants if f"fft.{name}." in block)
         if ("wide" in extras and not wide) or ("gpu" in extras and not gpu and device is None):
             continue

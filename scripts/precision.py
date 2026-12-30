@@ -36,14 +36,42 @@ def specialize(source: str) -> str:
 def single_plan(source: str) -> str:
     """Wire in the f32-only eight-lane engine beside the shared engines."""
     hooks = {
+        "if row.engine is .Stockham(_) { return row.work.quads.len() <= 512 }":
+            "if row.engine is .Stockham(_) { return row.work.quads.len() <= 1024 }",
         "    Packet(PacketRow)": "    Packet(PacketRow)\n    Wide(Wide)",
-        "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 256 }
+        "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 512 }
     row.engine is .Packet(_)""",
         "input.len() / row.n * row.bins() == out.len() {": """input.len() / row.n * row.bins() == out.len() {
-    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }""",
+    if row.engine is .Wide(p) { return wide_forward_rows(p, row.n, input, mut out) }
+    if !fft.split_products() && row.work.paired && input.len() >= 2 * row.n {
+        let size = row.work.quads.len()
+        if row.engine is .Stockham(p) { return stockham_forward_rows_wide(p, row.n, size, input, mut out) }
+        if row.engine is .Packet(.Smooth(q)) { return smooth_forward_rows_wide(q, row.n, size, input, mut out) }
+    }""",
         "output.len() / row.n * row.bins() == bins.len() {": """output.len() / row.n * row.bins() == bins.len() {
-    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }""",
+    if row.engine is .Wide(p) { return wide_inverse_rows(p, row.n, bins, mut output) }
+    if !fft.split_products() && row.work.paired && output.len() >= 2 * row.n {
+        let size = row.work.quads.len()
+        if row.engine is .Stockham(p) { return stockham_inverse_rows_wide(p, row.n, size, bins, mut output) }
+        if row.engine is .Packet(.Smooth(q)) { return smooth_inverse_rows_wide(q, row.n, size, bins, mut output) }
+    }""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
+        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool",
+        "    Workspace {\n": "    Workspace {\n        paired: false\n",
+        "let work = Workspace { real:": "let work = Workspace { paired: false, real:",
+        "priv fn make_plan(n: u64, pick: Row) -> Plan {": """priv fn make_plan(n: u64, pick: Row) -> Plan {
+    let row = build_row(n, pick)
+    if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
+        row.work.paired = row.engine is .Stockham(_)
+        if row.engine is .Packet(.Smooth(q)) {
+            row.work.paired = can_smooth_pair(q, row.work.quads.len())
+        }
+    }
+    move row
+}
+
+priv fn build_row(n: u64, pick: Row) -> Plan {""",
+        "make_real_rader(n, pick.generator)": "make_real_rader(n, pick.generator, pick.cpu)",
         "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
     }
@@ -53,6 +81,24 @@ def single_plan(source: str) -> str:
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
         .Packet(p) => p.inverse""",
     }
+    # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
+    # buffers fit the same 64 KiB budget as two 512-packet buffers in f64.
+    for direction, signature, args in (
+        ("forward", "input: [f32], mut out: [Complex]", "input, mut out"),
+        ("inverse", "bins: [Complex], mut output: [f32]", "bins, mut output"),
+    ):
+        name = f"stockham_{direction}"
+        large = f"@inline(never)\npriv fn {name}_large("
+        hooks[large] = f"""@inline(never)
+priv fn {name}_1024(p: Stockham, {signature}) {{
+    let a = [quad_zero(); 1024]
+    let b = [quad_zero(); 1024]
+    {name}_tile(p, 8192, mut a, mut b, {args})
+}}
+
+{large}"""
+        case = f"if size == 512 {{ return {name}_large(p, {args}) }}"
+        hooks[case] = f"if size == 1024 {{ return {name}_1024(p, {args}) }}\n        {case}"
     return insert_hooks(source, hooks)
 
 
@@ -85,14 +131,50 @@ def single_mixed(source: str) -> str:
     })
 
 
+def single_prime(source: str) -> str:
+    """Keep small padded Rader products in eight-lane order on wide CPUs."""
+    return insert_hooks(source, {
+        "priv enum Period {": "priv enum Period { Wide(Wide),",
+        "generator: u64) -> RealRader": "generator: u64, cpu: fft.Cpu) -> RealRader",
+        "    let work = Vec.filled(width / 8, quad_zero())": """    if width > m && width <= 2048 && use_wide(width / 2, cpu) {
+        let (p, filter) = wide_filter(impulse, mut kernel)
+        return RealRader { plan: .Wide(move p), filter: move filter, order: move keys, folded: move folded }
+    }
+    let work = Vec.filled(width / 8, quad_zero())""",
+        "    match p.plan {": """    match p.plan {
+        .Wide(q) => wide_convolve(q, p.filter, mut x)""",
+    })
+
+
 def single_grid(source: str) -> str:
     """Use eight columns only for binary axes on a wide f32 profile."""
-    return insert_hooks(source, {
+    source = insert_hooks(source, {
+        "    for j in 0..p.rows {\n        p.row.forward": """    if p.batch && p.rows >= 2 && p.row.work.paired {
+        return p.row.forward_rows(input, mut bins)
+    }
+    for j in 0..p.rows {
+        p.row.forward""",
+        "        validate_batch(bins, n, p.rows)?": """        validate_batch(bins, n, p.rows)?
+        if p.rows >= 2 && p.row.work.paired { return p.row.inverse_rows(bins, mut output) }""",
+        "priv struct Columns { order:": "priv struct Columns { wide: bool, order:",
+        "return Columns { order:": "return Columns { wide: false, order:",
+        "    Columns { order:": "    Columns { wide: false, order:",
+        "                        mut work: [Quad], mut line: [Complex])": "                        mut work: [Quad], mut line: [Complex], mut octs: [Oct])",
+        "    let lane = 0u64": """    let lane = 0u64
+    if d.strips.wide {
+        while lane + 8 <= d.stride {
+            start_columns(d.strips, plane[lane..], d.stride, inverse, mut octs[..n])
+            finish_columns(d.strips, octs[..n], mut plane[lane..], d.stride, inverse)
+            lane += 8
+        }
+    }""",
+        "                                    mut work: [Quad], mut line: [Complex], mut out: [f32])": "                                    mut work: [Quad], mut line: [Complex], mut octs: [Oct], mut out: [f32])",
         "            axes.push(GridAxis": """            if pick.cpu.vector_bytes() >= 32 && !fft.split_products() && !strips.factors.is_empty() && stride >= 8 {
+                strips.wide = true
                 needs.octs = std.num.max(needs.octs, size)
             }
             axes.push(GridAxis""",
-        "                if !dim.strips.order.is_empty()": """                if !fft.split_products() && !dim.strips.factors.is_empty() && dim.stride >= 8 && dim.axis.n <= grid.scratch.octs.len() {
+        "                if !dim.strips.order.is_empty()": """                if dim.strips.wide {
                     // A short tile may cross a plane boundary without
                     // containing eight consecutive columns on either side.
                     let start = index * chunk
@@ -103,21 +185,29 @@ def single_grid(source: str) -> str:
                     }
                 }
                 if !dim.strips.order.is_empty()""",
-        "            d.strips.transform(input[base..]": """            if !fft.split_products() && !d.strips.factors.is_empty() && n <= scratch.octs.len() && d.stride - i % d.stride >= 8 {
+        "            d.strips.transform(input[base..]": """            if d.strips.wide && d.stride - i % d.stride >= 8 {
                 start_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
                 finish_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
                 i += 8
                 continue
             }
             d.strips.transform(input[base..]""",
-        "                d.strips.transform(data[d.base(index)..]": """                if !fft.split_products() && !d.strips.factors.is_empty() && n <= w.scratch.octs.len() && count - i >= 8 && d.stride - index % d.stride >= 8 {
-                    start_columns(d.strips, data[d.base(index)..], d.stride, inverse, mut w.scratch.octs[..n])
+        "                d.strips.transform(data[base..]": """                if d.strips.wide && n <= w.scratch.octs.len() && take >= 8 {
+                    start_columns(d.strips, data[base..], d.stride, inverse, mut w.scratch.octs[..n])
                     finish_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
                     i += 8
                     continue
                 }
-                d.strips.transform(data[d.base(index)..]""",
+                d.strips.transform(data[base..]""",
     })
+    for size in (64, 256):
+        source = source.replace(
+            f"    let line = [zero(); {size}]\n",
+            f"    let line = [zero(); {size}]\n    let octs = [oct(quad_zero(), quad_zero()); {size}]\n",
+        )
+    source = source.replace(", mut work, mut line)", ", mut work, mut line, mut octs)")
+    source = source.replace(", mut work, mut line, mut out)", ", mut work, mut line, mut octs, mut out)")
+    return source
 
 
 def insert_hooks(source: str, hooks: dict[str, str]) -> str:
@@ -133,9 +223,10 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     real = ROOT / "fft/real"
-    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "stockham", "plan", "grid", "dispatch", "power", "planner", "complex", "spectrum", "trig")]
+    sources = [real / f"{name}.blood" for name in ("lib", "mixed", "factor", "folded", "prime", "stockham", "plan", "grid", "dispatch", "steps", "power", "planner", "complex", "spectrum", "trig")]
     sources += [ROOT / "dsp" / f"{name}.blood" for name in ("spectral", "stft", "convolution")]
-    for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
+    for src in [*sources, ROOT / "parallel/tasks.blood", ROOT / "parallel/pipeline.blood",
+                ROOT / "parallel/stream.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if src == real / "plan.blood":
@@ -144,6 +235,12 @@ def main():
             rendered = single_grid(rendered)
         if src == real / "mixed.blood":
             rendered = single_mixed(rendered)
+        if src == real / "prime.blood":
+            rendered = single_prime(rendered)
+        if src == real / "steps.blood":
+            # The parallel rounds always have at least eight columns to share.
+            rendered = insert_hooks(rendered, {
+                "priv fn empty_band() -> Quad { quad_zero() }": "priv fn empty_band() -> Oct { oct(quad_zero(), quad_zero()) }"})
         if src == real / "trig.blood":
             rendered = insert_hooks(rendered, {"make_axis(n / 2, .Chirp)": "make_axis(n / 2, .Chirp, cpu)"})
         if args.check:

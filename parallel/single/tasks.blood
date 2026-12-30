@@ -5,13 +5,22 @@ namespace fft.parallel.single
 priv fn ceiling(n: u64, d: u64) -> u64 requires n > 0 && d > 0 { 1 + (n - 1) / d }
 
 // Direct writers use tile-local stack scratch without borrowing a pool
-// slot. Idle workers can take another tile when a worker wakes late.
+// slot. Split into two tiles per active worker so idle workers can still
+// absorb late wakes without fragmenting small batches or zeroing excess
+// scratch, and prefer even row counts for paired single-precision rows.
 // Keep one tile per slot if the provider could exceed the plan budget.
 priv fn row_chunk(row: fft.real.single.Plan, rows: u64, limit: u64) -> u64
     needs { std.tasks.Tasks }
     requires rows > 0 && rows <= 1073741824 && limit > 0 {
-    if row.local_rows() && rows > limit && std.tasks.Tasks.width() <= limit {
-        return ceiling(rows, 4 * limit)
+    let width = std.tasks.Tasks.width()
+    if row.local_rows() && rows > limit && width <= limit {
+        let active = std.num.max(1u64, width)
+        let chunk = ceiling(rows, 2 * active)
+        if chunk == 1 && rows >= 2 * active { return 2 }
+        if chunk > 1 && chunk % 2 == 1 && ceiling(rows, chunk + 1) >= active {
+            return chunk + 1
+        }
+        return chunk
     }
     ceiling(rows, limit)
 }
@@ -25,11 +34,34 @@ pub layer Tasks: fft.real.single.Dispatch needs { std.tasks.Tasks } {
         })
     }
 
+    fn steps() -> bool { true }
+
+    fn step_bins(s: fft.real.single.Round, mut out: [fft.real.single.Complex], chunk: u64) {
+        std.tasks.par_for_chunks_mut(mut out, chunk, |index: u64, mut part: [fft.real.single.Complex]| -> () {
+            s.bins_tile(index, chunk, mut part)
+        })
+    }
+
+    fn step_samples(s: fft.real.single.Round, mut out: [f32], chunk: u64) {
+        std.tasks.par_for_chunks_mut(mut out, chunk, |index: u64, mut part: [f32]| -> () {
+            s.samples_tile(index, chunk, mut part)
+        })
+    }
+
+    fn step_packets(s: fft.real.single.Round, mut out: [fft.real.single.Quad], chunk: u64) {
+        std.tasks.par_for_chunks_mut(mut out, chunk, |index: u64, mut part: [fft.real.single.Quad]| -> () {
+            s.packets_tile(index, mut part)
+        })
+    }
+
     fn lines(d: fft.real.single.Dimension, mut data: [fft.real.single.Complex], mut pool: [fft.real.single.Worker],
              inverse: bool, lines: u64, chunk: u64, block: u64) {
         let plane = d.plane_size()
         if plane > 0 && data.len() / plane >= pool.len() {
-            let size = ceiling(data.len() / plane, pool.len()) * plane
+            // Plane tasks own their scratch. Only offer extra tiles when
+            // the provider cannot exceed the plan's worker budget.
+            let tiles = if std.tasks.Tasks.width() <= pool.len() { 4 * pool.len() } else { pool.len() }
+            let size = ceiling(data.len() / plane, tiles) * plane
             std.tasks.par_for_chunks_mut(mut data, size, |_index: u64, mut part: [fft.real.single.Complex]| -> () {
                 d.planes(mut part, inverse)
             })
@@ -81,6 +113,50 @@ pub layer Tasks: fft.real.single.Dispatch needs { std.tasks.Tasks } {
         })
         std.tasks.par_for_chunks_mut(mut out, chunk * row.len(), |index: u64, mut part: [f32]| -> () {
             pool[index].copy_samples(mut part)
+        })
+    }
+
+    fn fused_grid() -> bool { true }
+
+    fn forward_planes(row: fft.real.single.Plan, d: fft.real.single.Dimension, limit: u64, input: [f32], mut out: [fft.real.single.Complex]) {
+        let plane_bins = d.plane_size()
+        let plane_samples = d.plane_rows() * row.len()
+        let planes = out.len() / plane_bins
+        let chunk_planes = ceiling(planes, limit)
+        let in_chunk = chunk_planes * plane_samples
+        std.tasks.par_for_chunks_mut(mut out, chunk_planes * plane_bins, |index: u64, mut part: [fft.real.single.Complex]| -> () {
+            let start = index * in_chunk
+            let count = part.len() / plane_bins
+            d.forward_plane_tile(row, input[start..start + count * plane_samples], mut part)
+        })
+    }
+
+    fn lines_inverse(row: fft.real.single.Plan, d: fft.real.single.Dimension, data: [fft.real.single.Complex], mut pool: [fft.real.single.Worker],
+                     lines: u64, chunk: u64, limit: u64, mut out: [f32]) {
+        std.tasks.par_for_chunks_mut(mut pool, 1, |index: u64, mut slot: [fft.real.single.Worker]| -> () {
+            let from = index * chunk
+            slot[0].lines(d, data, from, std.num.min(lines - from, chunk), true)
+        })
+        let rows = out.len() / row.len()
+        let rchunk = ceiling(rows, limit)
+        if rchunk > 1 && rchunk % 2 == 1 && ceiling(rows, rchunk + 1) >= limit { rchunk += 1 }
+        std.tasks.par_for_chunks_mut(mut out, rchunk * row.len(), |index: u64, mut part: [f32]| -> () {
+            d.scatter_inverse_tile(row, pool, chunk, index * rchunk, mut part)
+        })
+    }
+
+    fn lines_planes_inverse(row: fft.real.single.Plan, outer: fft.real.single.Dimension, inner: fft.real.single.Dimension,
+                            data: [fft.real.single.Complex], mut pool: [fft.real.single.Worker],
+                            lines: u64, chunk: u64, limit: u64, mut out: [f32]) {
+        std.tasks.par_for_chunks_mut(mut pool, 1, |index: u64, mut slot: [fft.real.single.Worker]| -> () {
+            let from = index * chunk
+            slot[0].lines(outer, data, from, std.num.min(lines - from, chunk), true)
+        })
+        let plane_samples = inner.plane_rows() * row.len()
+        let planes = out.len() / plane_samples
+        let chunk_planes = ceiling(planes, limit)
+        std.tasks.par_for_chunks_mut(mut out, chunk_planes * plane_samples, |index: u64, mut part: [f32]| -> () {
+            outer.scatter_planes_inverse_tile(row, inner, pool, chunk, index * chunk_planes, mut part)
         })
     }
 }

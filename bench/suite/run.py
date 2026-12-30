@@ -194,7 +194,7 @@ def run(args):
             size = math.prod(shape)
             target = 262144 if args.suite == "planner" else 1048576 if detailed else 8192
             count = min(4096, max(2, target // size))
-            if args.suite == "batch":
+            if args.suite in ("batch", "scheduling"):
                 count = max(4, 2097152 // size)
             elif args.suite == "paired":
                 count = max(3, 65536 // size)
@@ -251,9 +251,9 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("build", type=Path)
     cli.add_argument("out", type=Path)
-    cli.add_argument("--suite", choices=["smoke", "broad", "focus", "paired", "batch", "memory", "holdout", "planner"], default="smoke")
+    cli.add_argument("--suite", choices=["smoke", "broad", "focus", "paired", "batch", "scheduling", "memory", "holdout", "planner"], default="smoke")
     cli.add_argument("--holdout", type=Path)
-    cli.add_argument("--workers", type=int, choices=(1, 2, 4), default=1)
+    cli.add_argument("--workers", type=int, choices=(1, 2, 3, 4), default=1)
     cli.add_argument("--record-rejections", action="store_true",
                      help="retain failed peer accuracy checks but exclude them from comparisons")
     cli.add_argument("--repeats", type=int, default=3)
@@ -263,8 +263,8 @@ def main():
     args = cli.parse_args()
     if bool(args.holdout) != (args.suite == "holdout"):
         cli.error("use --holdout FILE only with --suite holdout")
-    if args.workers > 1 and args.suite not in ("smoke", "focus", "planner", "batch"):
-        cli.error("use smoke, focus, batch or planner for parallel trials")
+    if args.workers > 1 and args.suite not in ("smoke", "focus", "planner", "batch", "scheduling"):
+        cli.error("use smoke, focus, batch, scheduling or planner for parallel trials")
     if args.repeats < 1 or args.evict < 0:
         cli.error("invalid repeat count or eviction size")
     if args.process is not None:

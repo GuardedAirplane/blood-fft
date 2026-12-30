@@ -203,10 +203,39 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
 pub fn Plan.local_rows(row: Plan) -> bool {
     if row.engine is .Stockham(_) { return row.work.quads.len() <= 512 }
     if row.engine is .Prime(_) { return row.work.real.len() <= 2048 }
-    row.engine is .Packet(_) && row.work.quads.len() <= 512
+    row.engine is .Packet(_) && row.work.quads.len() <= 1024
 }
 
-// Keep the larger pair of buffers out of the ordinary worker frame.
+// Keep each stack buffer bucket in its own frame so small rows never
+// reserve or probe pages for larger scratch arrays.
+@inline(never)
+priv fn stockham_forward_32(p: Stockham, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 32 {
+    let a = [quad_zero(); 32]
+    let b = [quad_zero(); 32]
+    stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
+@inline(never)
+priv fn stockham_forward_64(p: Stockham, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 64 {
+    let a = [quad_zero(); 64]
+    let b = [quad_zero(); 64]
+    stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
+@inline(never)
+priv fn stockham_forward_128(p: Stockham, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 128 {
+    let a = [quad_zero(); 128]
+    let b = [quad_zero(); 128]
+    stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
+@inline(never)
+priv fn stockham_forward_256(p: Stockham, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 256 {
+    let a = [quad_zero(); 256]
+    let b = [quad_zero(); 256]
+    stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
 @inline(never)
 priv fn stockham_forward_large(p: Stockham, input: [f64], mut out: [Complex]) {
     let a = [quad_zero(); 512]
@@ -225,8 +254,68 @@ priv fn stockham_forward_tile(p: Stockham, n: u64, mut a: [Quad], mut b: [Quad],
 
 priv fn packet_forward_tile(p: PacketRow, n: u64, mut tmp: [Quad], input: [f64], mut out: [Complex]) requires n > 0 {
     let m = n / 2 + 1
+    let rows = input.len() / n
+    match p {
+        .Binary(b) => {
+            for j in 0..rows { packed_forward(b, mut tmp, input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m]) }
+        }
+        .Smooth(s) => {
+            for j in 0..rows {
+                smooth_transform(s, input[j * n..(j + 1) * n], mut tmp)
+                separate(tmp, s.turns, mut out[j * m..(j + 1) * m])
+            }
+        }
+        _ => {
+            for j in 0..rows { p.forward(mut tmp, input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m]) }
+        }
+    }
+}
+
+@inline(never)
+priv fn packet_forward_128(p: PacketRow, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 128 {
+    let tmp = [quad_zero(); 128]
+    packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+}
+
+@inline(never)
+priv fn packet_forward_256(p: PacketRow, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 256 {
+    let tmp = [quad_zero(); 256]
+    packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+}
+
+@inline(never)
+priv fn packet_forward_512(p: PacketRow, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 512 {
+    let tmp = [quad_zero(); 512]
+    packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+}
+
+@inline(never)
+priv fn packet_forward_1024(p: PacketRow, n: u64, size: u64, input: [f64], mut out: [Complex]) requires n > 0 && size <= 1024 {
+    let tmp = [quad_zero(); 1024]
+    packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+}
+
+@inline(never)
+priv fn prime_forward_512(p: RealRader, n: u64, width: u64, input: [f64], mut out: [Complex])
+    requires n > 0 && width <= 512 && width % 8 == 0 {
+    let m = n / 2 + 1
+    let samples = [0.0f64; 512]
+    let packets = [quad_zero(); 64]
     for j in 0..input.len() / n {
-        p.forward(mut tmp, input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+        prime_forward(p, mut samples[..width], mut packets[..width / 8],
+                      input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+    }
+}
+
+@inline(never)
+priv fn prime_forward_2048(p: RealRader, n: u64, width: u64, input: [f64], mut out: [Complex])
+    requires n > 0 && width <= 2048 && width % 8 == 0 {
+    let m = n / 2 + 1
+    let samples = [0.0f64; 2048]
+    let packets = [quad_zero(); 256]
+    for j in 0..input.len() / n {
+        prime_forward(p, mut samples[..width], mut packets[..width / 8],
+                      input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
     }
 }
 
@@ -235,41 +324,57 @@ pub fn Plan.forward_rows(row: Plan, input: [f64], mut out: [Complex])
     requires row.n > 0 && input.len() <= 1073741824
     requires row.local_rows() && input.len() % row.n == 0 && input.len() / row.n * row.bins() == out.len() {
     let n = row.n
-    let m = n / 2 + 1
     if row.engine is .Packet(p) {
         let size = row.work.quads.len()
-        assert size <= 512
-        if size <= 128 {
-            let tmp = [quad_zero(); 128]
-            return packet_forward_tile(p, n, mut tmp[..size], input, mut out)
-        }
-        let tmp = [quad_zero(); 512]
-        packet_forward_tile(p, n, mut tmp[..size], input, mut out)
+        assert size <= 1024
+        if size <= 128 { return packet_forward_128(p, n, size, input, mut out) }
+        if size <= 256 { return packet_forward_256(p, n, size, input, mut out) }
+        if size <= 512 { return packet_forward_512(p, n, size, input, mut out) }
+        packet_forward_1024(p, n, size, input, mut out)
     } else if row.engine is .Stockham(p) {
         let size = row.work.quads.len()
         if size == 512 { return stockham_forward_large(p, input, mut out) }
         assert size <= 256
-        if size <= 64 {
-            let a = [quad_zero(); 64]
-            let b = [quad_zero(); 64]
-            return stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
-        }
-        let a = [quad_zero(); 256]
-        let b = [quad_zero(); 256]
-        stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+        if size <= 32 { return stockham_forward_32(p, n, size, input, mut out) }
+        if size <= 64 { return stockham_forward_64(p, n, size, input, mut out) }
+        if size <= 128 { return stockham_forward_128(p, n, size, input, mut out) }
+        stockham_forward_256(p, n, size, input, mut out)
     } else if row.engine is .Prime(p) {
         let width = row.work.real.len()
         assert width <= 2048
-        let samples = [0.0f64; 2048]
-        let packets = [quad_zero(); 256]
-        for j in 0..input.len() / n {
-            prime_forward(p, mut samples[..width], mut packets[..width / 8],
-                          input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
-        }
+        if width <= 512 { return prime_forward_512(p, n, width, input, mut out) }
+        prime_forward_2048(p, n, width, input, mut out)
     }
 }
 
-// Keep the larger pair of buffers out of the ordinary worker frame.
+@inline(never)
+priv fn stockham_inverse_32(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 32 {
+    let a = [quad_zero(); 32]
+    let b = [quad_zero(); 32]
+    stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn stockham_inverse_64(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 64 {
+    let a = [quad_zero(); 64]
+    let b = [quad_zero(); 64]
+    stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn stockham_inverse_128(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 128 {
+    let a = [quad_zero(); 128]
+    let b = [quad_zero(); 128]
+    stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn stockham_inverse_256(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 256 {
+    let a = [quad_zero(); 256]
+    let b = [quad_zero(); 256]
+    stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
 @inline(never)
 priv fn stockham_inverse_large(p: Stockham, bins: [Complex], mut output: [f64]) {
     let a = [quad_zero(); 512]
@@ -288,8 +393,69 @@ priv fn stockham_inverse_tile(p: Stockham, n: u64, mut a: [Quad], mut b: [Quad],
 
 priv fn packet_inverse_tile(p: PacketRow, n: u64, mut tmp: [Quad], bins: [Complex], mut output: [f64]) requires n > 0 {
     let m = n / 2 + 1
+    let rows = output.len() / n
+    match p {
+        .Binary(b) => {
+            if b.size >= 64 && reverse_in_cache(tmp.len()) {
+                for j in 0..rows { reverse_fft(b, mut tmp, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n]) }
+            } else {
+                for j in 0..rows { packed_inverse(b, mut tmp, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n]) }
+            }
+        }
+        .Smooth(s) => {
+            for j in 0..rows { smooth_inverse(s, mut tmp, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n]) }
+        }
+        _ => {
+            for j in 0..rows { p.inverse(mut tmp, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n]) }
+        }
+    }
+}
+
+@inline(never)
+priv fn packet_inverse_128(p: PacketRow, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 128 {
+    let tmp = [quad_zero(); 128]
+    packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn packet_inverse_256(p: PacketRow, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 256 {
+    let tmp = [quad_zero(); 256]
+    packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn packet_inverse_512(p: PacketRow, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 512 {
+    let tmp = [quad_zero(); 512]
+    packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn packet_inverse_1024(p: PacketRow, n: u64, size: u64, bins: [Complex], mut output: [f64]) requires n > 0 && size <= 1024 {
+    let tmp = [quad_zero(); 1024]
+    packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn prime_inverse_512(p: RealRader, n: u64, width: u64, bins: [Complex], mut output: [f64])
+    requires n > 0 && width <= 512 && width % 8 == 0 {
+    let m = n / 2 + 1
+    let samples = [0.0f64; 512]
+    let packets = [quad_zero(); 64]
     for j in 0..output.len() / n {
-        p.inverse(mut tmp, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+        prime_inverse(p, mut samples[..width], mut packets[..width / 8],
+                      bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+    }
+}
+
+@inline(never)
+priv fn prime_inverse_2048(p: RealRader, n: u64, width: u64, bins: [Complex], mut output: [f64])
+    requires n > 0 && width <= 2048 && width % 8 == 0 {
+    let m = n / 2 + 1
+    let samples = [0.0f64; 2048]
+    let packets = [quad_zero(); 256]
+    for j in 0..output.len() / n {
+        prime_inverse(p, mut samples[..width], mut packets[..width / 8],
+                      bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
     }
 }
 
@@ -299,45 +465,37 @@ pub fn Plan.inverse_rows(row: Plan, bins: [Complex], mut output: [f64])
     requires row.n > 0 && output.len() <= 1073741824
     requires row.local_rows() && output.len() % row.n == 0 && output.len() / row.n * row.bins() == bins.len() {
     let n = row.n
-    let m = n / 2 + 1
     if row.engine is .Packet(p) {
         let size = row.work.quads.len()
-        assert size <= 512
-        if size <= 128 {
-            let tmp = [quad_zero(); 128]
-            return packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
-        }
-        let tmp = [quad_zero(); 512]
-        packet_inverse_tile(p, n, mut tmp[..size], bins, mut output)
+        assert size <= 1024
+        if size <= 128 { return packet_inverse_128(p, n, size, bins, mut output) }
+        if size <= 256 { return packet_inverse_256(p, n, size, bins, mut output) }
+        if size <= 512 { return packet_inverse_512(p, n, size, bins, mut output) }
+        packet_inverse_1024(p, n, size, bins, mut output)
     } else if row.engine is .Stockham(p) {
         let size = row.work.quads.len()
         if size == 512 { return stockham_inverse_large(p, bins, mut output) }
         assert size <= 256
-        if size <= 64 {
-            let a = [quad_zero(); 64]
-            let b = [quad_zero(); 64]
-            return stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
-        }
-        let a = [quad_zero(); 256]
-        let b = [quad_zero(); 256]
-        stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+        if size <= 32 { return stockham_inverse_32(p, n, size, bins, mut output) }
+        if size <= 64 { return stockham_inverse_64(p, n, size, bins, mut output) }
+        if size <= 128 { return stockham_inverse_128(p, n, size, bins, mut output) }
+        stockham_inverse_256(p, n, size, bins, mut output)
     } else if row.engine is .Prime(p) {
         let width = row.work.real.len()
         assert width <= 2048
-        let samples = [0.0f64; 2048]
-        let packets = [quad_zero(); 256]
-        for j in 0..output.len() / n {
-            prime_inverse(p, mut samples[..width], mut packets[..width / 8],
-                          bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
-        }
+        if width <= 512 { return prime_inverse_512(p, n, width, bins, mut output) }
+        prime_inverse_2048(p, n, width, bins, mut output)
     }
 }
 
-/// Dispatch independent quarters for large binary transforms. Short lengths
+/// Dispatch four tiles at a time for large binary transforms. Short lengths
 /// and other factorizations use the same serial path as forward and inverse.
+/// Every path returns the same values.
 pub fn Plan.forward_parallel(mut p: Plan, input: [f64], mut bins: [Complex]) needs { Dispatch } fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
     if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Packet(.Binary(table)) {
+        let columns = step_columns(table.size)
+        if columns > 0 && Dispatch.steps() { return stepped_forward(table, columns, mut p.work.quads, input, mut bins) }
         return parallel_forward(table, mut p.work.quads, input, mut bins)
     }
     engine_forward(p.engine, mut p.work, input, mut bins)
@@ -346,6 +504,8 @@ pub fn Plan.forward_parallel(mut p: Plan, input: [f64], mut bins: [Complex]) nee
 pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f64]) needs { Dispatch } fails { Error } {
     validate_inverse(p.n, bins, output.len())?
     if p.n >= 65536 && Dispatch.width() > 1 && p.engine is .Packet(.Binary(table)) {
+        let columns = step_columns(table.size)
+        if columns > 0 && Dispatch.steps() { return stepped_inverse(table, columns, mut p.work.quads, bins, mut output) }
         return parallel_inverse(table, mut p.work.quads, bins, mut output)
     }
     engine_inverse(p.engine, mut p.work, bins, mut output)

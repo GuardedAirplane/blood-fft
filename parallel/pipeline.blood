@@ -1,0 +1,87 @@
+/// Keep independent forward, spectral edit and inverse operations on
+/// the same task. Each task needs only a small group of spectra.
+namespace fft.parallel
+
+/// Called once per row with its zero-based index in the full input and
+/// its nonnegative-frequency bins. Implementations may share read-only
+/// state across tasks. No ordering between different rows is guaranteed.
+pub trait SpectrumEdit {
+    fn apply(op: Self, index: u64, mut bins: [fft.real.Complex]) from {}
+}
+
+priv fn process_tile<T: SpectrumEdit + std.Shareable>(
+    row: fft.real.Plan, offset: u64, input: [f64], mut output: [f64], mut work: [fft.real.Complex], edit: T,
+)
+    requires row.local_rows() && input.len() == output.len() && row.len() > 0
+    requires input.len() <= 1073741824 && input.len() % row.len() == 0 && work.len() >= row.bins() {
+    let n = row.len()
+    let m = row.bins()
+    let rows = input.len() / n
+    // Keep pairs of f32 rows together when both fit.
+    let fit = work.len() / m
+    let capacity = if fit > 1 { fit - fit % 2 } else { 1u64 }
+    let i = 0u64
+    while i < rows {
+        let count = std.num.min(capacity, rows - i)
+        let end = i + count
+        row.forward_rows(input[i * n..end * n], mut work[..count * m])
+        for j in 0..count {
+            SpectrumEdit.apply(edit, offset + i + j, mut work[j * m..(j + 1) * m])
+            work[j * m].im = 0.0
+            if n % 2 == 0 { work[(j + 1) * m - 1].im = 0.0 }
+        }
+        row.inverse_rows(work[..count * m], mut output[i * n..end * n])
+        i = end
+    }
+}
+
+// Keep the larger array in a separate stack frame, even at low
+// optimization levels. At most 4,098 complex bins per task, independent
+// of the number of rows. Two 4,096-sample spectra fit in the large array.
+@inline(never)
+priv fn process_large<T: SpectrumEdit + std.Shareable>(
+    row: fft.real.Plan, offset: u64, input: [f64], mut output: [f64], edit: T,
+) {
+    let work = [fft.real.Complex { re: 0.0, im: 0.0 }; 4098]
+    process_tile(row, offset, input, mut output, mut work, edit)
+}
+
+@inline(never)
+priv fn process_small<T: SpectrumEdit + std.Shareable>(
+    row: fft.real.Plan, offset: u64, input: [f64], mut output: [f64], edit: T,
+) {
+    let work = [fft.real.Complex { re: 0.0, im: 0.0 }; 1026]
+    process_tile(row, offset, input, mut output, mut work, edit)
+}
+
+priv fn process_part<T: SpectrumEdit + std.Shareable>(
+    row: fft.real.Plan, offset: u64, input: [f64], mut output: [f64], edit: T,
+) {
+    if row.len() <= 1024 { process_small(row, offset, input, mut output, edit) }
+    else { process_large(row, offset, input, mut output, edit) }
+}
+
+/// Edit the spectrum of each independent row in place and return real
+/// samples. Rows can run in any order. Ignore the imaginary part of DC
+/// and of Nyquist for even lengths when reconstructing the signal.
+/// Requires a direct writer (row.local_rows()), at most 8,192 samples
+/// per row, a positive worker limit and equal, whole-row buffers.
+pub fn process_rows<T: SpectrumEdit + std.Shareable>(
+    row: fft.real.Plan, input: [f64], mut output: [f64], workers: u64, edit: T,
+)
+    needs { std.tasks.Tasks } fails { fft.real.Error } {
+    let n = row.len()
+    if workers == 0 || !row.local_rows() || n > 8192 { fail .UnsupportedLength }
+    if input.len() != output.len() || input.len() > 1073741824 || input.len() % n != 0 { fail .WrongBufferLength }
+    if input.is_empty() { return }
+    let rows = input.len() / n
+    if rows == 1 || workers == 1 || std.tasks.Tasks.width() <= 1 {
+        return process_part(row, 0, input, mut output, edit)
+    }
+    let chunk = row_chunk(row, rows, std.num.min(workers, rows))
+    std.tasks.par_for_chunks_mut(mut output, chunk * n, |i: u64, mut out: [f64]| -> () {
+        let start = i * chunk * n
+        let src = input[start..start + out.len()]
+        process_part(row, i * chunk, src, mut out, edit)
+    })
+}

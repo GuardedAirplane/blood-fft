@@ -2,7 +2,7 @@ namespace fft.parallel
 
 test "task workers agree with serial transforms" {
     provide { fft.parallel.Pool } {
-        let sizes: Vec<u64> = [63, 16384, 65536, 131072, 262144, 524288]
+        let sizes: Vec<u64> = [63, 16384, 65536]
         for n in sizes {
             let plan = fft.real.Plan.new(n)?
             let x = Vec.filled(n, 0.0f64)
@@ -62,5 +62,155 @@ test "uneven batch tiles give the same values as a serial plan" {
         split.inverse(z, mut y)?
         serial.inverse(z, mut x)?
         for j in 0..x.len() { assert x[j] == y[j] }
+    }
+}
+
+test "large binary rows match every serial bit in both directions at each tile split" {
+    provide { fft.parallel.Pool } {
+        let sizes: Vec<u64> = [65536, 131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608]
+        for n in sizes {
+            let plan = fft.real.Plan.new(n)?
+            let x = Vec.filled(n, 0.0f64)
+            let state = 1u64
+            for j in 0..n {
+                state = (state * 48271) % 2147483647
+                x[j] = state.to_f64() / 2147483648.0 - 0.5
+            }
+            let z = Vec.filled(plan.bins(), fft.real.Complex { re: 7.0, im: 7.0 })
+            let expected = z.clone()
+            plan.forward(x, mut expected)?
+            plan.forward_parallel(x, mut z)?
+            for k in 0..z.len() { assert expected[k].re.to_bits() == z[k].re.to_bits() && expected[k].im.to_bits() == z[k].im.to_bits() }
+            let y = Vec.filled(n, 7.0f64)
+            let serial = Vec.filled(n, -7.0f64)
+            plan.inverse(expected, mut serial)?
+            plan.inverse_parallel(z, mut y)?
+            for j in 0..n { assert serial[j].to_bits() == y[j].to_bits() }
+        }
+    }
+}
+
+/// The five operations that existed before the rounds. A provider written
+/// against them must still compile and still run through its own quarters.
+priv layer Earlier: fft.real.Dispatch {
+    fn width() -> u64 { 4 }
+    fn quarters(p: fft.real.Packed, mut work: [fft.real.Quad]) {
+        std.slice.chunks_mut_each(mut work, work.len() / 4, |_index: u64, mut part: [fft.real.Quad]| -> () { p.quarter(mut part) })
+    }
+    fn lines(_d: fft.real.Dimension, mut _data: [fft.real.Complex], mut _pool: [fft.real.Worker],
+             _inverse: bool, _lines: u64, _chunk: u64, _block: u64) { assert false }
+    fn forward(_row: fft.real.Plan, mut _pool: [fft.real.Worker], _input: [f64], mut _out: [fft.real.Complex]) { assert false }
+    fn inverse(_row: fft.real.Plan, mut _pool: [fft.real.Worker], _bins: [fft.real.Complex], mut _out: [f64]) { assert false }
+}
+
+/// Opting in without overriding the calls runs the same tiles in turn.
+priv layer Turns: fft.real.Dispatch needs { fft.real.Dispatch } {
+    fn steps() -> bool { true }
+    fn step_bins(s: fft.real.Round, mut out: [fft.real.Complex], chunk: u64) {
+        std.slice.chunks_mut_each(mut out, chunk, |index: u64, mut part: [fft.real.Complex]| -> () { s.bins_tile(index, chunk, mut part) })
+    }
+    ..
+}
+
+priv fn row_agrees(n: u64) needs { fft.real.Dispatch } fails { fft.real.Error } {
+    let plan = fft.real.Plan.new(n)?
+    let x = Vec.filled(n, 0.0f64)
+    for j in 0..n { x[j] = ((j * 7919) % 1021).to_f64() / 1024.0 - 0.5 }
+    let z = Vec.filled(plan.bins(), fft.real.Complex { re: 7.0, im: 7.0 })
+    let expected = z.clone()
+    plan.forward(x, mut expected)?
+    plan.forward_parallel(x, mut z)?
+    for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
+    let y = Vec.filled(n, 7.0f64)
+    plan.inverse_parallel(z, mut y)?
+    plan.inverse(expected, mut x)?
+    for j in 0..n { assert x[j] == y[j] }
+}
+
+/// Opting into fused grids without overriding the calls runs them in turn.
+priv layer FusedGridTurns: fft.real.Dispatch needs { fft.real.Dispatch } {
+    fn fused_grid() -> bool { true }
+    ..
+}
+
+/// Custom provider that only implements the original five operations, including
+/// grid scheduling, so callers written before fused_grid keep working.
+priv layer EarlierGrid: fft.real.Dispatch {
+    fn width() -> u64 { 4 }
+    fn quarters(p: fft.real.Packed, mut work: [fft.real.Quad]) {
+        std.slice.chunks_mut_each(mut work, work.len() / 4, |_index: u64, mut part: [fft.real.Quad]| -> () { p.quarter(mut part) })
+    }
+    fn lines(d: fft.real.Dimension, mut data: [fft.real.Complex], mut pool: [fft.real.Worker],
+             inverse: bool, lines: u64, chunk: u64, block: u64) {
+        std.slice.chunks_mut_each(mut pool, 1, |index: u64, mut slot: [fft.real.Worker]| -> () {
+            let from = index * chunk
+            slot[0].lines(d, data, from, std.num.min(lines - from, chunk), inverse)
+        })
+        std.slice.chunks_mut_each(mut data, block, |index: u64, mut out: [fft.real.Complex]| -> () {
+            d.scatter_tile(pool, chunk, index * block, mut out)
+        })
+    }
+    fn forward(row: fft.real.Plan, mut _pool: [fft.real.Worker], input: [f64], mut out: [fft.real.Complex]) {
+        row.forward_rows(input, mut out)
+    }
+    fn inverse(row: fft.real.Plan, mut _pool: [fft.real.Worker], bins: [fft.real.Complex], mut out: [f64]) {
+        row.inverse_rows(bins, mut out)
+    }
+}
+
+priv fn grid_agrees(shape: [u64]) needs { fft.real.Dispatch } fails { fft.real.Error } {
+    let serial = fft.real.NdPlan.new(shape)?
+    let multi = fft.real.ParallelPlan.new(shape, 4)?
+    let x = Vec.filled(serial.len(), 0.0f64)
+    for j in 0..x.len() { x[j] = ((j * 7919 + 3) % 1021).to_f64() / 1024.0 - 0.5 }
+    let z = Vec.filled(serial.bins(), fft.real.Complex { re: 7.0, im: 7.0 })
+    let expected = z.clone()
+    serial.forward(x, mut expected)?
+    multi.forward(x, mut z)?
+    for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
+    let y = Vec.filled(x.len(), std.f64.NAN)
+    let back = Vec.filled(x.len(), std.f64.NAN)
+    serial.inverse(expected, mut back)?
+    multi.inverse(z, mut y)?
+    for j in 0..x.len() { assert back[j] == y[j] }
+}
+
+test "custom providers keep working with and without the parallel rounds" {
+    provide { Earlier } { row_agrees(65536)? }
+    provide { Earlier, Turns } { row_agrees(131072)? }
+    provide { EarlierGrid } {
+        grid_agrees([32, 32])?
+        grid_agrees([8, 16, 32])?
+    }
+    provide { EarlierGrid, FusedGridTurns } {
+        grid_agrees([32, 32])?
+        grid_agrees([8, 16, 32])?
+    }
+}
+
+test "f64 batches across stockham, binary, smooth, and prime lengths match serial" {
+    provide { fft.parallel.Pool } {
+        for n in [64u64, 128, 256, 480, 512, 997, 1024, 2048, 4096, 6144, 8192, 16384] {
+            for rows in [5u64, 8, 16, 19] {
+                if n >= 2048 && rows > 16 { continue }
+                let serial = fft.real.Planner.batch(n, rows, 1, .Avx2)?.serial()?
+                let multi = fft.real.ParallelPlan.batch(n, rows, 4, .Avx2)?
+                let x = Vec.filled(multi.len(), 0.0f64)
+                for j in 0..x.len() { x[j] = ((j * 17 + 1) % 211).to_f64() / 128.0 - 0.5 }
+                let a = Vec.filled(multi.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+                let b = a.clone()
+                serial.forward(x, mut a)?
+                multi.forward(x, mut b)?
+                for k in 0..a.len() { assert a[k].re == b[k].re && a[k].im == b[k].im }
+                let y0 = Vec.filled(multi.len(), -2.0f64)
+                let y1 = Vec.filled(multi.len(), -5.0f64)
+                serial.inverse(a, mut y0)?
+                multi.inverse(b, mut y1)?
+                for j in 0..x.len() {
+                    assert y0[j] == y1[j]
+                    assert (x[j] - y1[j]).abs() < 1e-11
+                }
+            }
+        }
     }
 }

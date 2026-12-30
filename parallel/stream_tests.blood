@@ -1,0 +1,176 @@
+/// Repeated-batch plans take [stream][frame][sample] data and infer the
+/// frame count on every call. Expected samples come from time-domain
+/// identities, never from another FFT plan.
+namespace fft.parallel
+
+/// Report a fixed width while the real pool still runs the work.
+priv layer StreamWidthOne: std.tasks.Tasks needs { std.tasks.Tasks } { fn width() -> u64 { 1 } .. }
+priv layer StreamWidthThree: std.tasks.Tasks needs { std.tasks.Tasks } { fn width() -> u64 { 3 } .. }
+
+priv fn stream_shift(index: u64, n: u64) -> u64 requires n > 0 { (3 * index + 1) % n }
+priv fn stream_gain(index: u64) -> f64 { (1 + index % 5).to_f64() * 0.25 }
+
+/// Delay each frame circularly and scale it, both by edit index. Bin k
+/// turns by k * shift / n, so a wrong index, a mixed row or a repeated
+/// normalization all change the samples. The table is borrowed state.
+@derive(Copy)
+priv struct StreamDelay { turns: [fft.real.Complex] }
+
+impl SpectrumEdit for StreamDelay {
+    fn apply(op: StreamDelay, index: u64, mut bins: [fft.real.Complex]) {
+        let n = op.turns.len()
+        let shift = stream_shift(index, n)
+        let gain = stream_gain(index)
+        for k in 0..bins.len() {
+            let w = op.turns[k * shift % n]
+            let z = bins[k]
+            bins[k].re = gain * (z.re * w.re - z.im * w.im)
+            bins[k].im = gain * (z.re * w.im + z.im * w.re)
+        }
+    }
+}
+
+impl fft.parallel.single.SpectrumEdit for StreamDelay {
+    fn apply(op: StreamDelay, index: u64, mut bins: [fft.real.single.Complex]) {
+        let n = op.turns.len()
+        let shift = stream_shift(index, n)
+        let gain = stream_gain(index)
+        for k in 0..bins.len() {
+            let w = op.turns[k * shift % n]
+            let re = bins[k].re.to_f64()
+            let im = bins[k].im.to_f64()
+            bins[k].re = (gain * (re * w.re - im * w.im)).to_f32()
+            bins[k].im = (gain * (re * w.im + im * w.re)).to_f32()
+        }
+    }
+}
+
+priv fn stream_turns(n: u64) -> Vec<fft.real.Complex> requires n > 0 {
+    let turns = Vec.filled(n, fft.real.Complex { re: 1.0, im: 0.0 })
+    for j in 0..n {
+        let angle = 2.0 * std.f64.PI * j.to_f64() / n.to_f64()
+        turns[j] = fft.real.Complex { re: angle.cos(), im: -angle.sin() }
+    }
+    turns
+}
+
+// Exact in both precisions, and different on every call.
+priv fn stream_sample(call: u64, j: u64) -> f64 {
+    ((j * 101 + call * 37 + 7) % 479).to_f64() / 256.0 - 1.0
+}
+
+/// Grow, shrink and empty the batch on one plan. A frame count kept from
+/// an earlier call would move every index after the first stream.
+priv fn check_stream_reuse(n: u64, streams: u64, workers: u64, cpu: fft.Cpu)
+    needs { std.tasks.Tasks } fails { fft.real.Error, fft.real.single.Error } requires n > 0 && streams > 0 {
+    let double = StreamPlan.new(n, streams, workers, cpu)?
+    let single = fft.parallel.single.StreamPlan.new(n, streams, workers, cpu)?
+    let turns = stream_turns(n)
+    let counts: Vec<u64> = [3, 1, 0, 6, 2]
+    for call in 0..counts.len() {
+        let x = Vec.filled(streams * counts[call] * n, 0.0f64)
+        let xs = Vec.filled(x.len(), 0.0f32)
+        for j in 0..x.len() {
+            x[j] = stream_sample(call, j)
+            xs[j] = x[j].to_f32()
+        }
+        let y = Vec.filled(x.len(), std.f64.NAN)
+        let ys = Vec.filled(x.len(), std.f32.NAN)
+        double.process(x, mut y, StreamDelay { turns: turns })?
+        single.process(xs, mut ys, StreamDelay { turns: turns })?
+        for j in 0..x.len() {
+            let row = j / n
+            let from = row * n + (j % n + n - stream_shift(row, n)) % n
+            let want = stream_gain(row) * stream_sample(call, from)
+            assert (y[j] - want).abs() < 1e-11
+            assert (ys[j].to_f64() - want).abs() < 0.00001
+            assert x[j] == stream_sample(call, j) && xs[j] == x[j].to_f32()
+        }
+    }
+}
+
+// Seven streams never divide evenly between two or three workers.
+priv fn check_stream_splits() needs { std.tasks.Tasks } fails { fft.real.Error, fft.real.single.Error } {
+    for n in [16u64, 17, 480] {
+        for streams in [1u64, 7] {
+            for workers in [1u64, 2, 3, 32] {
+                check_stream_reuse(n, streams, workers, .Portable)?
+            }
+        }
+    }
+}
+
+test "stream plans reuse changing batches and edit indices at every pool width" {
+    provide { std.tasks.PoolTasks } { check_stream_splits()? }
+    provide { std.tasks.PoolTasks, StreamWidthOne } { check_stream_splits()? }
+    provide { std.tasks.PoolTasks, StreamWidthThree } { check_stream_splits()? }
+}
+
+test "stream plans cover row kernels through the longest supported row" {
+    provide { std.tasks.PoolTasks, StreamWidthThree } {
+        for n in [1u64, 2, 3, 73, 997, 1024, 2048, 8192] {
+            check_stream_reuse(n, 5, 3, fft.default_profile())?
+        }
+        // The Neon profile selects Stockham for 8,192-point f32 rows.
+        check_stream_reuse(8192, 5, 3, .Neon)?
+    }
+}
+
+priv fn stream_plan_rejected(n: u64, streams: u64, workers: u64, cpu: fft.Cpu) -> bool
+    fails { fft.real.Error, fft.real.single.Error } {
+    let double = try { let _ = StreamPlan.new(n, streams, workers, cpu)?; false }
+                 catch { fft.real.Error.UnsupportedLength => true, _ => ? }
+    let single = try { let _ = fft.parallel.single.StreamPlan.new(n, streams, workers, cpu)?; false }
+                 catch { fft.real.single.Error.UnsupportedLength => true, _ => ? }
+    double && single
+}
+
+test "stream plans validate their shape and report the capped worker limit" {
+    for shape in [[0u64, 1, 1], [16, 0, 1], [16, 1, 0], [8193, 1, 1], [1073741824, 1, 1],
+                  [8192, 131073, 1], [1, 1073741825, 1], [2, 9223372036854775808, 1], [8192, std.u64.MAX, 1]] {
+        assert stream_plan_rejected(shape[0], shape[1], shape[2], .Portable)?
+    }
+    // A supported FFT length can still need more scratch than a task owns.
+    assert !fft.real.Plan.new(4093, .Portable)?.local_rows()
+    assert !fft.real.single.Plan.new(4093, .Portable)?.local_rows()
+    assert stream_plan_rejected(4093, 2, 1, .Portable)?
+
+    // The last shape holds exactly 2^30 samples per frame.
+    for shape in [[17u64, 7, 3, 3], [17, 7, 7, 7], [16, 5, std.u64.MAX, 5], [8192, 131072, 4, 4]] {
+        let double = StreamPlan.new(shape[0], shape[1], shape[2])?
+        let single = fft.parallel.single.StreamPlan.new(shape[0], shape[1], shape[2])?
+        assert double.len() == shape[0] && single.len() == shape[0]
+        assert double.streams() == shape[1] && single.streams() == shape[1]
+        assert double.workers() == shape[3] && single.workers() == shape[3]
+    }
+}
+
+test "stream plans reject partial and unequal batches before writing" {
+    provide { std.tasks.PoolTasks } {
+        // One frame is 3 * 16 samples. Whole rows alone are not enough.
+        let lengths: Vec<[u64; 2]> = [[47, 47], [49, 49], [16, 16], [64, 64], [48, 96], [96, 48], [48, 47], [0, 48], [48, 0]]
+        let x = Vec.filled(96, 1.0f64)
+        let y = Vec.filled(96, 9.0f64)
+        let xs = Vec.filled(96, 1.0f32)
+        let ys = Vec.filled(96, 9.0f32)
+        let turns = stream_turns(16)
+        let edit = StreamDelay { turns: turns }
+        for workers in [1u64, 3] {
+            let double = StreamPlan.new(16, 3, workers)?
+            let single = fft.parallel.single.StreamPlan.new(16, 3, workers)?
+            for size in lengths {
+                let a = size[0]
+                let b = size[1]
+                let bad = try { double.process(x[..a], mut y[..b], edit)?; false }
+                          catch { fft.real.Error.WrongBufferLength => true, _ => ? }
+                let bad_single = try { single.process(xs[..a], mut ys[..b], edit)?; false }
+                                 catch { fft.real.single.Error.WrongBufferLength => true, _ => ? }
+                assert bad && bad_single
+            }
+            double.process(x[..0], mut y[..0], edit)?
+            single.process(xs[..0], mut ys[..0], edit)?
+        }
+        for value in y { assert value == 9.0 }
+        for value in ys { assert value == 9.0 }
+    }
+}

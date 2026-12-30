@@ -104,6 +104,16 @@ On Apple, the disassembled lane_start loop went from 129 to 108 instructions and
 
 The modified probes passed the same numerical gates. The diagnostic isolates the combined effect of three layout operations. It does not establish that a compiler change alone could close gaps on arbitrary lengths or with multiple workers. The library uses checked Blood throughout. It includes no IR rewriting or custom compiler.
 
+### SIMD status in Blood 0.0.28
+
+The [upstream request](https://github.com/anomalyco/blood/issues/5862#issuecomment-8102488958) covers the two-vector shuffle and the interleaved complex loads and stores used by Blood FFT. The [0.0.28 library](https://github.com/anomalyco/blood/blob/v0.0.28/std/simd.blood#L1002-L1090) still has no direct floating-point operations for these permutations. You can check the installed compiler with `blood map std.simd.f32x4 std.simd.f32x8 std.simd.f64x4 --names --all`. The same 75 names appeared on 0.0.25, 0.0.26 and 0.0.28.
+
+The [eight-lane f32 transpose](../fft/real/single/wide.blood) works around one part of the problem. Each half of a vector holds four lanes. The first step interleaves pairs of rows and flips their signs. The second interleaves pairs of those results and restores the signs. With the sign changes in place, the Intel build used vector unpack instructions for both steps. Without them it combined the steps into a longer sequence of broadcasts and blends. [A regression test](../fft/real/single/tests.blood) checks every output lane by its bits, including positive and negative zero.
+
+We isolated this change on the Intel host used for the [four-worker comparison](parallel-028.md). With the workaround at **1.00×**, the same build without the sign flips took **1.05×** at the median across 24 f32 batch shapes. The workaround reduced time on 22 shapes and increased it on 8 × 4,096 and 64 × 512. This test covers a different set of transforms from the four-lane diagnostic above.
+
+For this comparison, cross row lengths 128, 256, 512, 1,024, 2,048 and 4,096 with totals of 32,768, 65,536, 262,144 and 1,048,576 samples. Use the same Instant probes and CPU affinity as the four-worker comparison. In the control remove the four input and four output negations in `transpose_halves`. Use five repeats with shuffled shapes, rotating the build order between repeats. Time `max(8, 4194304 / total)` forward and normalized inverse pairs per interval and take the median of the paired ratios per shape.
+
 ## Four-bin rotations for odd real rows
 
 The first Broad run with automatic scheduling had 234 Apple f32 lengths over 3% slower than the previous explicit schedule. Of the 126 that crossed that threshold in all three processes, 125 were odd. We inspected the code before attributing the change to a particular kernel. At 895 and 1,369 points the [rectangular chirp](../fft/real/mixed.blood) still multiplied one complex pair per iteration on both builds. The original source of the timing change remains uncertain.

@@ -68,34 +68,68 @@ test "architecture hints require evidence for x86 vector support" {
     }
 }
 
-test "Instant considers precision, layout and worker limit before splitting a grid" {
-    let p = Planner.grid([256, 512], 4, .Avx2)?
-    let single = fft.real.single.Planner.grid([256, 512], 4, .Avx2)?
+test "Instant amortizes direct batch dispatch on small pools and longer rows" {
+    for limit in [1u64, 2, 3, 4, 8] {
+        let width = if std.os.target() is .Wasm { 1u64 } else { std.num.min(limit, 4u64) }
+        let short = Planner.batch(64, 1024, limit, .Avx2)?
+        let medium = fft.real.single.Planner.batch(512, 128, limit, .Avx512)?
+        let long = Planner.batch(8192, 8, limit, .Avx2)?
+        let smooth = fft.real.single.Planner.batch(6144, 11, limit, .Avx2)?
+        assert short.choice().workers == width && medium.choice().workers == width
+        assert long.choice().workers == width && smooth.choice().workers == width
+        let under = Planner.batch(128, 511, limit, .Avx2)?
+        let too_long = Planner.batch(16384, 8, limit, .Avx2)?
+        let portable = Planner.batch(8192, 8, limit, .Portable)?
+        assert under.choice().workers == 1 && too_long.choice().workers == 1
+        assert portable.choice().workers == 1
+    }
+    assert Plan.new(8192, .Avx2)?.local_rows()
+    assert !Plan.new(16384, .Avx2)?.local_rows()
+}
+
+test "Instant respects shape and worker limits on wide CPUs in both precisions" {
+    let expected = if std.os.target() is .Wasm { 1u64 } else { 4u64 }
+    let p = Planner.grid([256, 256], 4, .Avx2)?
+    let under = Planner.grid([255, 256], 4, .Avx2)?
+    assert under.choice().workers == 1
+    let skinny = fft.real.single.Planner.grid([8192, 8], 4, .Avx2)?
+    let deep = Planner.grid([8192, 8], 4, .Avx2)?
+    assert skinny.choice().workers == 1 && deep.choice().workers == expected
+    let single = fft.real.single.Planner.grid([256, 256], 4, .Avx512)?
     let small = Planner.grid([256, 512], 3, .Avx2)?
     let batch = Planner.batch(512, 256, 4, .Avx2)?
     let blocked = Planner.row(131072, 4, .Avx2)?
-    let small_row = fft.real.single.Planner.row(131072, 4, .Avx2)?
+    let single_row = fft.real.single.Planner.row(65536, 4, .Avx2)?
+    let tiled = Planner.row(262144, 4, .Avx2)?
+    let large_row = Planner.row(1048576, 4, .Avx2)?
+    assert tiled.choice().workers == expected && large_row.choice().workers == expected
+    let small_row = fft.real.single.Planner.row(32768, 4, .Avx2)?
+    assert single_row.choice().workers == expected
     let limited = Planner.row(131072, 3, .Avx2)?
-    assert blocked.choice().workers == 1
-    let split = false
+    assert blocked.choice().workers == expected
+    let has_serial = false
     for i in 0..blocked.count() {
         assert blocked.select(i)
-        if blocked.choice().workers == 4 { split = true }
+        if blocked.choice().workers == 1 { has_serial = true }
+        else { assert blocked.choice().workers == expected }
     }
-    assert split == !(std.os.target() is .Wasm)
+    assert has_serial
     assert small_row.choice().workers == 1 && limited.choice().workers == 1
     let narrow = Planner.grid([4, 32768], 4, .Avx2)?
     let portable = Planner.grid([256, 512], 4, .Portable)?
-    assert single.choice().workers == 1 && small.choice().workers == 1
+    assert single.choice().workers == expected && small.choice().workers == 1
     assert batch.choice().workers == p.choice().workers && narrow.choice().workers == 1
-    let below = Planner.batch(512, 95, 4, .Avx2)?
-    let exact = fft.real.single.Planner.batch(512, 96, 4, .Avx2)?
-    let few = Planner.batch(512, 96, 3, .Avx2)?
+    let below = Planner.batch(512, 63, 4, .Avx2)?
+    let exact = fft.real.single.Planner.batch(512, 64, 4, .Avx2)?
+    let few = Planner.batch(512, 64, 3, .Avx2)?
     let large = Planner.batch(8192, 8, 4, .Avx2)?
-    assert below.choice().workers == 1 && few.choice().workers == 1 && large.choice().workers == 1
+    assert below.choice().workers == 1 && few.choice().workers == 1 && large.choice().workers == expected
     assert exact.choice().workers == p.choice().workers
     assert portable.choice().workers == 1
-    assert p.choice().workers == (if std.os.target() is .Wasm { 1u64 } else { 4u64 })
+    let prime = fft.real.single.Planner.batch(997, 4, 4, .Avx2)?
+    let short = Planner.batch(67, 4, 4, .Avx2)?
+    assert prime.choice().workers == expected && short.choice().workers == 1
+    assert p.choice().workers == expected
     let serial = false
     for i in 0..p.count() {
         assert p.select(i)
@@ -109,7 +143,7 @@ test "wide single-precision rows preserve natural bin order and inverse scale" {
     // Folded openings with even and odd group counts, chirps, mixed radices
     // and both sides of the switch to cache-blocked binary transforms.
     // The 12,451-point packed transform fits a 25,600-point convolution.
-    for n in [15u64, 20, 24, 25, 28, 30, 35, 44, 55, 65, 78, 85, 95, 115, 141, 145, 148, 155, 185, 188, 256, 320, 376, 384, 402, 448, 512, 576, 640, 682, 960, 1001, 1024, 1600, 1728, 2240, 4096, 4204, 5188, 5255, 5632, 6306, 7357, 8744, 24902, 48000, 65536] {
+    for n in [15u64, 20, 24, 25, 28, 30, 35, 44, 55, 65, 78, 85, 95, 115, 141, 145, 148, 149, 155, 185, 188, 256, 320, 376, 384, 402, 448, 509, 512, 576, 640, 682, 960, 997, 1001, 1024, 1600, 1728, 2240, 4096, 4204, 5188, 5255, 5632, 6306, 7357, 8744, 24902, 48000, 65536] {
         let plan = fft.real.single.Plan.new(n, .Avx2)?
         let x = Vec.filled(n, 0.0f32)
         let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
@@ -128,9 +162,9 @@ test "wide single-precision rows preserve natural bin order and inverse scale" {
             let phase = std.f64.TAU * ((n / 2 - 3) * k % n).to_f64() / n.to_f64()
             assert (x[k].to_f64() - phase.sin()).abs() < 0.00001
         }
-        // Reuse both rectangular and full chirp workspaces. Padding left
+        // Reuse both chirp and prime workspaces. Padding left
         // by the independent inverse must not leak into a silent input.
-        if n != 141 && n != 188 { continue }
+        if n != 141 && n != 188 && n != 997 { continue }
         for sample in mut x { sample = 0.0 }
         plan.forward(x, mut z)?
         for bin in z { assert bin.re == 0.0 && bin.im == 0.0 }

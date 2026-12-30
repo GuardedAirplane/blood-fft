@@ -20,3 +20,21 @@ test "single precision preserves changing inputs across all strategies" {
         }
     }
 }
+
+test "two four-lane transposes preserve signs and lane order" {
+    let data = [0.0f32; 32]
+    for j in 0..32u64 { data[j] = j.to_f32() - 15.0 }
+    data[0] = -0.0
+    data[30] = -0.0
+    let (a, b, c, d) = transpose_halves(
+        std.simd.f32x8.load_slice(data, 0), std.simd.f32x8.load_slice(data, 8),
+        std.simd.f32x8.load_slice(data, 16), std.simd.f32x8.load_slice(data, 24))
+    let out = [a, b, c, d]
+    for col in 0..4u64 {
+        let row = std.simd.f32x8.to_array(out[col])
+        for j in 0..8u64 {
+            let from = (j % 4) * 8 + (j / 4) * 4 + col
+            assert row[j].to_bits() == data[from].to_bits()
+        }
+    }
+}

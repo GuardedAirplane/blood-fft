@@ -1,0 +1,409 @@
+/// Process two short Stockham rows together on wide CPUs. The low four
+/// lanes carry one row and the high four carry the next. Both use the
+/// serial plan's rotations. An unpaired final row uses the serial kernel.
+namespace fft.real.single
+
+@inline(always)
+priv fn oct_load_pair(x0: [f32], x1: [f32], j: u64) -> simd<f32, 8>
+    requires j + 4 <= x0.len() && j + 4 <= x1.len() {
+    together(std.simd.f32x4.load_slice(x0, j), std.simd.f32x4.load_slice(x1, j))
+}
+
+@inline(always)
+priv fn oct_store_pair(v: simd<f32, 8>, mut y: [f32], stride: u64, j: u64)
+    requires j + 4 <= stride && 2 * stride <= y.len() {
+    let q = halves(v)
+    std.simd.f32x4.store_slice(q.re, mut y, j)
+    std.simd.f32x4.store_slice(q.im, mut y, stride + j)
+}
+
+@inline(always)
+priv fn oct_forward4(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> (Oct, Oct) {
+    let ac = a + c
+    let bd = b + d
+    (Oct { re: ac + bd, im: ac - bd }, Oct { re: a - c, im: d - b })
+}
+
+@inline(always)
+priv fn oct_inverse4(a: Oct, b: Oct) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let ac = a.re + a.im
+    let bd = a.re - a.im
+    let re = b.re + b.re
+    let im = b.im + b.im
+    (ac + re, bd - im, ac - re, bd + im)
+}
+
+@inline(always)
+priv fn oct_edge(a: Oct, b: Oct, c: Oct, d: Oct) -> (Oct, Oct, Oct, Oct) {
+    let (x, z) = oct_forward4(a.re, b.re, c.re, d.re)
+    let by = std.simd.f32x8.splat(0.5f32.sqrt())
+    let t = (b.im - d.im) * by
+    let u = (b.im + d.im) * by
+    (x, Oct { re: a.im + t, im: -c.im - u }, z, Oct { re: a.im - t, im: c.im - u })
+}
+
+@inline(always)
+priv fn oct_unedge(x: Oct, y: Oct, z: Oct, t: Oct) -> (Oct, Oct, Oct, Oct) {
+    let (a, b, c, d) = oct_inverse4(x, z)
+    let by = std.simd.f32x8.splat(2.0f32.sqrt())
+    let p = y.re - t.re
+    let q = y.im + t.im
+    let u = y.re + t.re
+    let v = t.im - y.im
+    (Oct { re: a, im: u + u }, Oct { re: b, im: (p - q) * by },
+     Oct { re: c, im: v + v }, Oct { re: d, im: (-p - q) * by })
+}
+
+@inline(always)
+priv fn oct_pair_sum(x0: [f32], x1: [f32], j: u64, half: u64) -> Oct
+    requires x0.len() == 2 * half && x1.len() == 2 * half && j + 4 <= half {
+    let a = oct_load_pair(x0, x1, j)
+    let b = oct_load_pair(x0, x1, j + half)
+    Oct { re: a + b, im: a - b }
+}
+
+@inline(always)
+priv fn oct_lane_open(x0: [f32], x1: [f32], mut dst: [Oct], first: u64)
+    requires x0.len() == 8 * dst.len() && x1.len() == 8 * dst.len() && dst.len() <= 512 {
+    if first == 4 {
+        let count = dst.len() / 2
+        assert dst.len() == 2 * count && x0.len() == 16 * count && x1.len() == 16 * count && count <= 256
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b) = oct_forward4(
+                oct_load_pair(x0, x1, j), oct_load_pair(x0, x1, h + j),
+                oct_load_pair(x0, x1, 2 * h + j), oct_load_pair(x0, x1, 3 * h + j))
+            dst[2 * i] = a
+            dst[2 * i + 1] = b
+        }
+    } else {
+        let count = dst.len() / 4
+        assert dst.len() == 4 * count && x0.len() == 32 * count && x1.len() == 32 * count && count <= 128
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b, c, d) = oct_edge(
+                oct_pair_sum(x0, x1, j, 4 * h), oct_pair_sum(x0, x1, j + h, 4 * h),
+                oct_pair_sum(x0, x1, j + 2 * h, 4 * h), oct_pair_sum(x0, x1, j + 3 * h, 4 * h))
+            dst[j] = a
+            dst[j + 1] = b
+            dst[j + 2] = c
+            dst[j + 3] = d
+        }
+    }
+}
+
+@inline(always)
+priv fn oct_lane_close(src: [Oct], mut out: [f32], first: u64)
+    requires out.len() == 16 * src.len() && src.len() <= 512 {
+    let stride = 8 * src.len()
+    if first == 4 {
+        let count = src.len() / 2
+        assert src.len() == 2 * count && stride == 16 * count && count <= 256
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b, c, d) = oct_inverse4(src[2 * i], src[2 * i + 1])
+            oct_store_pair(a, mut out, stride, j)
+            oct_store_pair(b, mut out, stride, h + j)
+            oct_store_pair(c, mut out, stride, 2 * h + j)
+            oct_store_pair(d, mut out, stride, 3 * h + j)
+        }
+    } else {
+        let count = src.len() / 4
+        assert src.len() == 4 * count && stride == 32 * count && count <= 128
+        let h = 4 * count
+        for i in 0..count {
+            let j = 4 * i
+            let (a, b, c, d) = oct_unedge(src[j], src[j + 1], src[j + 2], src[j + 3])
+            oct_store_pair(a.re + a.im, mut out, stride, j)
+            oct_store_pair(b.re + b.im, mut out, stride, h + j)
+            oct_store_pair(c.re + c.im, mut out, stride, 2 * h + j)
+            oct_store_pair(d.re + d.im, mut out, stride, 3 * h + j)
+            oct_store_pair(a.re - a.im, mut out, stride, 4 * h + j)
+            oct_store_pair(b.re - b.im, mut out, stride, 5 * h + j)
+            oct_store_pair(c.re - c.im, mut out, stride, 6 * h + j)
+            oct_store_pair(d.re - d.im, mut out, stride, 7 * h + j)
+        }
+    }
+}
+
+@inline(always)
+priv fn oct_lane_butterfly(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct) -> (Oct, Oct, Oct, Oct) {
+    oct_radix4(a, Packet.times(b, wb), Packet.times(c, wc), Packet.times(d, wd))
+}
+
+@inline(always)
+priv fn oct_lane_reverse(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct) -> (Oct, Oct, Oct, Oct) {
+    let (p, q, r, s) = oct_radix4(a, oct_flip_phase(d), oct_flip_phase(c), b)
+    (p, Packet.times(q, oct_flip_phase(wb)), Packet.times(r, oct_flip_phase(wc)), Packet.times(s, oct_flip_phase(wd)))
+}
+
+@inline(always)
+priv fn oct_lane_merge(src: [Oct], mut dst: [Oct], w: [Triplet], h: u64, q: u64)
+    requires w.len() == q && q > 0 && src.len() == 3 * h + q && dst.len() == 4 * q {
+    let d0 = src.len() - q
+    let c0 = d0 - h
+    let b0 = c0 - h
+    let high = dst.len() - q
+    let mid = high - q
+    let (a, b, c, d) = oct_edge(src[0], src[b0], src[c0], src[d0])
+    dst[0] = a
+    dst[q] = b
+    dst[mid] = c
+    dst[high] = d
+    for k in 1..q {
+        let t = w[k]
+        let (x, y, z, u) = oct_lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k],
+                                              oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+        dst[k] = x
+        dst[mid + k] = y
+        dst[dst.len() - k] = oct_flip_phase(z)
+        dst[q + (q - k)] = oct_flip_phase(u)
+    }
+}
+
+@inline(always)
+priv fn oct_lane_split(src: [Oct], mut dst: [Oct], w: [Triplet], h: u64, q: u64)
+    requires w.len() == q && q > 0 && dst.len() == 3 * h + q && src.len() == 4 * q {
+    let d0 = dst.len() - q
+    let c0 = d0 - h
+    let b0 = c0 - h
+    let high = src.len() - q
+    let mid = high - q
+    let (a, b, c, d) = oct_unedge(src[0], src[q], src[mid], src[high])
+    dst[0] = a
+    dst[b0] = b
+    dst[c0] = c
+    dst[d0] = d
+    for k in 1..q {
+        let t = w[k]
+        let (x, y, z, u) = oct_lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)],
+                                            oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+        dst[k] = x
+        dst[b0 + k] = y
+        dst[c0 + k] = z
+        dst[d0 + k] = u
+    }
+}
+
+@inline(always)
+priv fn oct_lane_pass(src: [Oct], mut dst: [Oct], w: [Triplet], reverse: bool)
+    requires src.len() == dst.len() && w.len() > 0 {
+    let h = src.len() / 4
+    let q = w.len()
+    assert h <= 256 && src.len() == 4 * h && q <= h
+    let i = 0u64
+    while i < h {
+        let j = 4 * i
+        if !reverse { oct_lane_merge(src[i..i + 3 * h + q], mut dst[j..j + 4 * q], w, h, q) }
+        else { oct_lane_split(src[j..j + 4 * q], mut dst[i..i + 3 * h + q], w, h, q) }
+        i += q
+    }
+}
+
+@inline(always)
+priv fn stockham_edge_bins(a: simd<f32, 4>, b: simd<f32, 4>, q: u64, mut bins: [Complex])
+    requires bins.len() == 4 * q + 1 {
+    let ac = a.lane(0) + a.lane(2)
+    let bd = a.lane(1) + a.lane(3)
+    bins[0] = Complex { re: ac + bd, im: 0.0 }
+    bins[4 * q] = Complex { re: ac - bd, im: 0.0 }
+    bins[2 * q] = Complex { re: a.lane(0) - a.lane(2), im: a.lane(3) - a.lane(1) }
+    let t = (b.lane(1) - b.lane(3)) * 0.5f32.sqrt()
+    let u = (b.lane(1) + b.lane(3)) * 0.5f32.sqrt()
+    bins[q] = Complex { re: b.lane(0) + t, im: -b.lane(2) - u }
+    bins[3 * q] = Complex { re: b.lane(0) - t, im: b.lane(2) - u }
+}
+
+@inline(never)
+priv fn oct_lane_finish(src: [Oct], w: [Factors], mut out: [Complex])
+    requires src.len() == 4 * w.len() && out.len() == 2 * (4 * src.len() + 1) && src.len() > 0 && src.len() <= 512 {
+    let q = src.len()
+    let m = 4 * q + 1
+    for i in 0..w.len() {
+        let k = 4 * i
+        let rev = w.len() - 1 - i
+        let other = 4 * rev + 1
+        let (a, b, c, d) = oct_rows(src[k], src[k + 1], src[k + 2], src[k + 3])
+        let (x, y, z, t) = oct_lane_butterfly(a, b, c, d, oct_dup(w[i].b), oct_dup(w[i].c), oct_dup(w[i].d))
+        let (x0, x1) = unpair_rows(x)
+        let (y0, y1) = unpair_rows(y)
+        let (z_0, z_1) = unpair_rows(oct_flip_phase(oct_reversed_halves(z)))
+        let (t0, t1) = unpair_rows(oct_flip_phase(oct_reversed_halves(t)))
+        x0.scatter(mut out, k)
+        x1.scatter(mut out, m + k)
+        y0.scatter(mut out, 2 * q + k)
+        y1.scatter(mut out, m + 2 * q + k)
+        z_0.scatter(mut out, 3 * q + other)
+        z_1.scatter(mut out, m + 3 * q + other)
+        t0.scatter(mut out, q + other)
+        t1.scatter(mut out, m + q + other)
+    }
+    let (s0, s1) = unpair_rows(src[0])
+    stockham_edge_bins(s0.re, s0.im, q, mut out[..m])
+    stockham_edge_bins(s1.re, s1.im, q, mut out[m..])
+}
+
+@inline(always)
+priv fn stockham_start_edge(bins: [Complex], q: u64, scale: f32) -> Quad
+    requires bins.len() == 4 * q + 1 {
+    let dc = bins[0].re * scale
+    let ny = bins[4 * q].re * scale
+    let a = bins[q].scaled(scale)
+    let b = bins[2 * q].scaled(2.0 * scale)
+    let c = bins[3 * q].scaled(scale)
+    let p = a.re - c.re
+    let v = a.im + c.im
+    let root = 2.0f32.sqrt()
+    Quad {
+        re: pick(dc + ny + b.re, dc - ny - b.im, dc + ny - b.re, dc - ny + b.im)
+        im: pick(2.0 * (a.re + c.re), (p - v) * root, 2.0 * (c.im - a.im), (-p - v) * root)
+    }
+}
+
+@inline(never)
+priv fn oct_lane_start(z0: [Complex], z1: [Complex], w: [Factors], mut dst: [Oct])
+    requires dst.len() == 4 * w.len() && z0.len() == 4 * dst.len() + 1 && z1.len() == 4 * dst.len() + 1 && dst.len() > 0 && dst.len() <= 512 {
+    let q = dst.len()
+    let scale = 1.0f32 / (8 * q).to_f32()
+    let by = std.simd.f32x8.splat(scale)
+    for i in 0..w.len() {
+        let k = 4 * i
+        let rev = w.len() - 1 - i
+        let other = 4 * rev + 1
+        let a0 = oct(lane_load(z0, k), lane_load(z1, k))
+        let b0 = oct(lane_load(z0, 2 * q + k), lane_load(z1, 2 * q + k))
+        let c0 = oct_reversed_halves(oct(lane_load(z0, 3 * q + other), lane_load(z1, 3 * q + other)))
+        let d0 = oct_reversed_halves(oct(lane_load(z0, q + other), lane_load(z1, q + other)))
+        let (a, b, c, d) = oct_lane_reverse(
+            Oct { re: a0.re * by, im: a0.im * by },
+            Oct { re: b0.re * by, im: b0.im * by },
+            Oct { re: c0.re * by, im: c0.im * by },
+            Oct { re: d0.re * by, im: d0.im * by },
+            oct_dup(w[i].b), oct_dup(w[i].c), oct_dup(w[i].d))
+        let (x, y, z, t) = oct_rows(a, b, c, d)
+        dst[k] = x
+        dst[k + 1] = y
+        dst[k + 2] = z
+        dst[k + 3] = t
+    }
+    dst[0] = oct(stockham_start_edge(z0, q, scale), stockham_start_edge(z1, q, scale))
+}
+
+priv fn stockham_forward_pair(p: Stockham, mut a: [Oct], mut b: [Oct],
+                              x0: [f32], x1: [f32], mut out: [Complex])
+    requires a.len() == b.len() && a.len() <= 64 && x0.len() == 8 * a.len() && x1.len() == 8 * a.len()
+    requires out.len() == 2 * (4 * a.len() + 1) {
+    oct_lane_open(x0, x1, mut a, p.first)
+    assert p.first == 4 || p.first == 8
+    let q = p.first / 2
+    let offset = 0u64
+    let in_a = true
+    while offset < p.factors.len() {
+        let w = p.factors[offset..offset + q]
+        if in_a { oct_lane_pass(a, mut b, w, false) } else { oct_lane_pass(b, mut a, w, false) }
+        in_a = !in_a
+        offset += q
+        q *= 4
+    }
+    if in_a { oct_lane_finish(a, p.final_pass, mut out) }
+    else { oct_lane_finish(b, p.final_pass, mut out) }
+}
+
+priv fn stockham_inverse_pair(p: Stockham, mut a: [Oct], mut b: [Oct],
+                              z0: [Complex], z1: [Complex], mut out: [f32])
+    requires a.len() == b.len() && a.len() <= 64 && out.len() == 16 * a.len()
+    requires z0.len() == 4 * a.len() + 1 && z1.len() == 4 * a.len() + 1 {
+    oct_lane_start(z0, z1, p.final_pass, mut a)
+    let q = a.len() / 4
+    let offset = p.factors.len()
+    let in_a = true
+    while offset > 0 {
+        assert q > 0
+        let w = p.factors[offset - q..offset]
+        if in_a { oct_lane_pass(a, mut b, w, true) } else { oct_lane_pass(b, mut a, w, true) }
+        in_a = !in_a
+        offset -= q
+        q /= 4
+    }
+    if in_a { oct_lane_close(a, mut out, p.first) }
+    else { oct_lane_close(b, mut out, p.first) }
+}
+
+priv fn stockham_forward_pairs_tile(p: Stockham, n: u64, mut a: [Oct], mut b: [Oct], input: [f32], mut out: [Complex])
+    requires n > 0 && n == 8 * a.len() && a.len() == b.len() && a.len() <= 64 {
+    let m = n / 2 + 1
+    let rows = input.len() / n
+    let j = 0u64
+    while j + 2 <= rows {
+        stockham_forward_pair(p, mut a, mut b,
+                              input[j * n..(j + 1) * n], input[(j + 1) * n..(j + 2) * n],
+                              mut out[j * m..(j + 2) * m])
+        j += 2
+    }
+    if j < rows {
+        stockham_forward_64(p, n, a.len(), input[j * n..(j + 1) * n], mut out[j * m..(j + 1) * m])
+    }
+}
+
+priv fn stockham_inverse_pairs_tile(p: Stockham, n: u64, mut a: [Oct], mut b: [Oct], bins: [Complex], mut output: [f32])
+    requires n > 0 && n == 8 * a.len() && a.len() == b.len() && a.len() <= 64 {
+    let m = n / 2 + 1
+    let rows = output.len() / n
+    let j = 0u64
+    while j + 2 <= rows {
+        stockham_inverse_pair(p, mut a, mut b,
+                              bins[j * m..(j + 1) * m], bins[(j + 1) * m..(j + 2) * m],
+                              mut output[j * n..(j + 2) * n])
+        j += 2
+    }
+    if j < rows {
+        stockham_inverse_64(p, n, a.len(), bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+    }
+}
+
+@inline(never)
+priv fn stockham_forward_wide_32(p: Stockham, n: u64, size: u64, input: [f32], mut out: [Complex])
+    requires size <= 32 && n == 8 * size {
+    let a = [oct_zero(); 32]
+    let b = [oct_zero(); 32]
+    stockham_forward_pairs_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
+@inline(never)
+priv fn stockham_forward_wide_64(p: Stockham, n: u64, size: u64, input: [f32], mut out: [Complex])
+    requires size <= 64 && n == 8 * size {
+    let a = [oct_zero(); 64]
+    let b = [oct_zero(); 64]
+    stockham_forward_pairs_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
+priv fn stockham_forward_rows_wide(p: Stockham, n: u64, size: u64, input: [f32], mut out: [Complex])
+    requires size <= 64 && n == 8 * size {
+    if size <= 32 { return stockham_forward_wide_32(p, n, size, input, mut out) }
+    stockham_forward_wide_64(p, n, size, input, mut out)
+}
+
+@inline(never)
+priv fn stockham_inverse_wide_32(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f32])
+    requires size <= 32 && n == 8 * size {
+    let a = [oct_zero(); 32]
+    let b = [oct_zero(); 32]
+    stockham_inverse_pairs_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn stockham_inverse_wide_64(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f32])
+    requires size <= 64 && n == 8 * size {
+    let a = [oct_zero(); 64]
+    let b = [oct_zero(); 64]
+    stockham_inverse_pairs_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
+priv fn stockham_inverse_rows_wide(p: Stockham, n: u64, size: u64, bins: [Complex], mut output: [f32])
+    requires size <= 64 && n == 8 * size {
+    if size <= 32 { return stockham_inverse_wide_32(p, n, size, bins, mut output) }
+    stockham_inverse_wide_64(p, n, size, bins, mut output)
+}

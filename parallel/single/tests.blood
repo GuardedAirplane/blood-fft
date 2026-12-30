@@ -34,3 +34,131 @@ test "f32 large parallel transforms and independent odd batches normalize once" 
         for j in 0..51u64 { assert (x[j] - y[j]).abs() < 0.00002 }
     }
 }
+
+test "f32 large binary rows match every serial bit in both directions at each tile split" {
+    provide { fft.parallel.Pool } {
+        let sizes: Vec<u64> = [65536, 131072, 262144, 524288, 1048576, 2097152, 4194304, 8388608]
+        for n in sizes {
+            let plan = fft.real.single.Plan.new(n)?
+            let x = Vec.filled(n, 0.0f32)
+            let state = 1u64
+            for j in 0..n {
+                state = (state * 48271) % 2147483647
+                x[j] = state.to_f32() / 2147483648.0 - 0.5
+            }
+            let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 7.0, im: 7.0 })
+            let expected = z.clone()
+            plan.forward(x, mut expected)?
+            plan.forward_parallel(x, mut z)?
+            for k in 0..z.len() { assert expected[k].re.to_bits() == z[k].re.to_bits() && expected[k].im.to_bits() == z[k].im.to_bits() }
+            let y = Vec.filled(n, 7.0f32)
+            let serial = Vec.filled(n, -7.0f32)
+            plan.inverse(expected, mut serial)?
+            plan.inverse_parallel(z, mut y)?
+            for j in 0..n { assert serial[j].to_bits() == y[j].to_bits() }
+        }
+    }
+}
+
+priv fn check_batch_exact(n: u64, rows: u64, workers: u64) needs { fft.real.single.Dispatch } fails { fft.real.single.Error } {
+    let serial = fft.real.single.Plan.new(n, .Avx2)?
+    let m = serial.bins()
+    let parallel = fft.real.single.ParallelPlan.batch(n, rows, workers, .Avx2)?
+    let x = Vec.filled(parallel.len(), 0.0f32)
+    // Include a row of signed zeros so the paired transposes must also
+    // preserve sign bits at the ends of the spectrum.
+    for j in 0..x.len() {
+        x[j] = if j < n { if j % 2 == 0 { -0.0f32 } else { 0.0f32 } }
+               else { ((j * 13 + 5) % 199).to_f32() / 100.0 - 1.0 }
+    }
+    let a = Vec.filled(parallel.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+    let b = a.clone()
+    for j in 0..rows { serial.forward(x[j * n..(j + 1) * n], mut a[j * m..(j + 1) * m])? }
+    parallel.forward(x, mut b)?
+    for k in 0..a.len() {
+        assert a[k].re.to_bits() == b[k].re.to_bits() && a[k].im.to_bits() == b[k].im.to_bits()
+    }
+    let y0 = Vec.filled(parallel.len(), -3.0f32)
+    let y1 = Vec.filled(parallel.len(), -7.0f32)
+    for j in 0..rows { serial.inverse(a[j * m..(j + 1) * m], mut y0[j * n..(j + 1) * n])? }
+    parallel.inverse(b, mut y1)?
+    for j in 0..x.len() {
+        assert y0[j].to_bits() == y1[j].to_bits()
+        assert (x[j] - y1[j]).abs() < 0.00005
+    }
+}
+
+test "f32 paired batch kernels match serial across Stockham, wide, prime, and smooth lengths" {
+    provide { fft.parallel.Pool } {
+        for n in [64u64, 73, 128, 192, 256, 257, 288, 320, 448, 480, 512, 672, 800, 960, 997, 1024, 1440, 2016, 2048, 4096, 6144, 8192, 16384] {
+            for rows in [5u64, 8, 16, 19] {
+                if n >= 4096 && rows > 16 { continue }
+                for workers in [1u64, 2, 4] {
+                    check_batch_exact(n, rows, workers)?
+                }
+            }
+        }
+        // Grid rows also run through the paired row kernels.
+        for shape in [[16u64, 256], [19, 512], [8, 997]] {
+            let serial = fft.real.single.NdPlan.new(shape, .Avx2)?
+            let grid = fft.real.single.ParallelPlan.new(shape, 4, .Avx2)?
+            let x = Vec.filled(grid.len(), 0.0f32)
+            for j in 0..x.len() { x[j] = ((j * 11 + 3) % 131).to_f32() / 64.0 - 1.0 }
+            let a = Vec.filled(grid.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+            let b = a.clone()
+            serial.forward(x, mut a)?
+            grid.forward(x, mut b)?
+            for k in 0..a.len() { assert a[k].re == b[k].re && a[k].im == b[k].im }
+            let y0 = Vec.filled(grid.len(), 0.0f32)
+            let y1 = Vec.filled(grid.len(), 0.0f32)
+            serial.inverse(a, mut y0)?
+            grid.inverse(b, mut y1)?
+            for j in 0..x.len() {
+                assert y0[j] == y1[j]
+                assert (x[j] - y1[j]).abs() < 0.00005
+            }
+        }
+        // Non-real endpoint validation still rejects before modifying output.
+        let batch = fft.real.single.ParallelPlan.batch(256, 8, 4, .Avx2)?
+        let bad = Vec.filled(batch.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        bad[3 * 129].im = 0.5
+        let out = Vec.filled(batch.len(), 4.25f32)
+        let rejected = try { batch.inverse(bad, mut out)?; false } catch {
+            fft.real.single.Error.NonRealEndpoint => true
+            _ => ?
+        }
+        assert rejected
+        for v in out { assert v == 4.25 }
+    }
+}
+
+test "f32 fused 2D, 3D and 4D grids match serial across AVX2 and Portable" {
+    provide { fft.parallel.Pool } {
+        let shapes: Vec<Vec<u64>> = [[64, 64], [16, 64, 128], [5, 16, 27], [3, 4, 16, 32]]
+        for cpu in [fft.Cpu.Avx2, .Portable] {
+            for shape in shapes {
+                for workers in [2u64, 4] {
+                    let serial = fft.real.single.NdPlan.new(shape, cpu)?
+                    let multi = fft.real.single.ParallelPlan.new(shape, workers, cpu)?
+                    let x = Vec.filled(serial.len(), 0.0f32)
+                    for j in 0..x.len() { x[j] = ((j * 17 + 5) % 137).to_f32() / 64.0 - 1.0 }
+                    let a = Vec.filled(serial.bins(), fft.real.single.Complex { re: std.f32.NAN, im: std.f32.NAN })
+                    let b = a.clone()
+                    serial.forward(x, mut a)?
+                    multi.forward(x, mut b)?
+                    for k in 0..a.len() { assert a[k].re == b[k].re && a[k].im == b[k].im }
+                    let saved = b.clone()
+                    let y0 = Vec.filled(x.len(), std.f32.NAN)
+                    let y1 = y0.clone()
+                    serial.inverse(a, mut y0)?
+                    multi.inverse(b, mut y1)?
+                    for j in 0..x.len() {
+                        assert y0[j] == y1[j]
+                        assert (x[j] - y1[j]).abs() < 0.0001
+                    }
+                    for k in 0..b.len() { assert b[k].re == saved[k].re && b[k].im == saved[k].im }
+                }
+            }
+        }
+    }
+}

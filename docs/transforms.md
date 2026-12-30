@@ -1,6 +1,6 @@
 # Complex, strided and real-to-real transforms
 
-Install the core with Blood 0.0.26 and use the same tag for every FFT package.
+Install the core with Blood 0.0.28 and use the same tag for every FFT package.
 
 ```sh
 blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path fft --name fft

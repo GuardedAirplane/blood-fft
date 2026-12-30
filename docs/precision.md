@@ -1,6 +1,6 @@
 # Choosing precision
 
-Use the same release tag for every FFT dependency in a Blood 0.0.26 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
+Use the same release tag for every FFT dependency in a Blood 0.0.28 application. Keep the resulting lockfile. Neither the core nor `fft.precision` uses FFI or needs any capabilities.
 
 ```sh
 blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path fft --name fft

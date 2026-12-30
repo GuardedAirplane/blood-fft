@@ -64,22 +64,86 @@ test "independent blocks" {
 }
 ```
 
-Worker count is a positive upper bound on private workspaces, capped at the number of real rows. The runtime decides how many execute simultaneously. Use the serial plans for small grids. The parallel variants have extra scheduling, storage and data movement costs. A single large binary row can use the explicit parallel methods on `Plan`, which process four independent quarters at lengths of 65,536 or above. Other lengths and single-threaded runtimes fall back to serial processing.
+If several independent batches of the same row length are already contiguous, pass the total row count to one batch plan. For example, four batches of 64 rows of 1,024 samples can share a single call per direction. The output keeps the same row order. Each original batch occupies 64 × 513 consecutive complex bins. This saves three rounds of scheduling per direction for direct writes. For a live stream, include any time spent waiting for more rows when deciding how many to group.
 
-For independent rows, the standard adapter writes directly to disjoint output tiles when `local_rows()` is true. Each task reuses its local arrays across the tile. Budget **64 KiB in f64 or 32 KiB in f32** for the two arrays used by a 4,096-point Stockham tile, plus other stack use. Shorter Stockham tiles and the other engines use at most half as much local scratch. The limits depend on the row engine.
+```blood
+test "group four ready batches without mixing their spectra" {
+    provide { fft.parallel.Pool } {
+        let planner = fft.real.single.Planner.batch(1024, 4 * 64, 4)?
+        let plan = planner.parallel()?
+        let input = Vec.filled(plan.len(), 0.0f32)
+        for group in 0..4u64 { input[group * 64 * 1024] = (group + 1).to_f32() }
+        let bins = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        plan.forward(input, mut bins)?
+        for group in 0..4u64 {
+            let offset = group * 64 * 513
+            assert bins[offset].re == (group + 1).to_f32()
+            assert bins[offset + 513].re == 0.0
+        }
+    }
+}
+```
+
+Worker count is a positive upper bound on private workspaces, capped at the number of real rows. The runtime decides how many execute simultaneously. Use the serial plans for small grids. The parallel variants have extra scheduling, storage and data movement costs. A single binary row can use `Plan.forward_parallel` and `Plan.inverse_parallel` from 65,536 samples. Shorter rows, other factorizations and single-threaded runtimes use the serial path.
+
+For 65,536 through 4,194,304 samples the standard adapter runs [three rounds of four tiles](../fft/real/steps.blood). The first transforms columns into the destination buffer. The second joins them by frequency and the third puts the result in natural order. The plan reuses its serial workspace. Allow for additional stack space in each task. The largest local arrays occupy 128 KiB in the opening round and 256 KiB in the join, in either precision. Larger rows use the original four-quarter split.
+
+Custom `Dispatch` providers retain the quarter split by default. To opt in, return `true` from `steps()` and implement `step_bins`, `step_samples` and `step_packets`. Split the destination into contiguous slices of the supplied chunk length, pass the zero-based tile index to the matching `Round` method and finish all tiles before returning. The default methods run those tiles sequentially.
+
+For independent rows, the standard adapter writes directly to disjoint output tiles when `local_rows()` is true. Each task reuses its local arrays across the tile. Budget **64 KiB in f64 or 32 KiB in f32** for the two arrays used by a 4,096-point Stockham tile, plus other stack use. Shorter Stockham tiles use at most half as much local scratch. The limits depend on the row engine.
 
 | Engine | Largest local scratch |
 |---|---|
-| Four-lane packets | 512 packets |
-| Eight-lane f32 packets | 256 packets |
+| Four-lane packets | 1,024 packets (64 KiB in f64 or 32 KiB in f32) |
+| Eight-lane f32 packets | 512 packets for rows through 8,192 samples |
+| Paired f32 Stockham rows | Two buffers of 64 eight-lane packets each, plus two buffers of 64 four-lane packets for a final odd row |
+| Paired smooth f32 rows | 512 eight-lane packets, plus 512 four-lane packets for a final odd row |
 | Real Stockham | Two buffers of 512 four-lane packets each |
-| Real Rader | 2,048 real samples of convolution workspace and 256 four-lane packets |
+| Real Rader | 2,048 real samples and 256 four-lane packets, plus 128 eight-lane packets on the wide f32 path |
 
-When the pool reports a width within the plan's worker budget, the adapter can split independent rows into up to four tiles per worker. A worker that finishes early can take another tile. Each tile contains whole rows, including a possibly shorter final tile. This keeps the arithmetic within each row unchanged.
+When the pool width is within the plan’s worker budget, the adapter can split independent rows into up to two tiles per active worker. A worker that finishes early can take another tile. Tiles contain whole rows. The adapter prefers an even number of rows per tile when that leaves enough work for every worker.
+
+On wide x86 profiles with fused operations, the f32 kernels can process [two short Stockham rows](../fft/real/single/paired.blood) or two eligible [smooth rows](../fft/real/single/wide.blood) at once. Each row uses four lanes of an eight-lane vector and shares the phase table with its neighbor. An odd final row uses the single-row kernel. This also applies to independent batches with one worker.
 
 Other rows use the plan’s worker buffers. Parallel plans still reserve these buffers for custom dispatchers even when the standard adapter writes directly. For a batch with N samples per row, R rows and W allocated workers, allow for W × ceil(R/W) rows of both samples and bins, plus per-worker scratch and the serial plan. For grid inverses, the first outer transform reads directly from your spectrum. Later passes reuse staging. The input remains unchanged.
 
-Custom Dispatch providers should pass the dimension unchanged to `Worker.lines`. It borrows the input for the duration of the call. Check `plane_size()` before using `planes`. A zero size requests the line path. The low-level `forward_rows` and `inverse_rows` methods are for adapters with complete tiles and `local_rows()` true. The plan validates batch endpoints or projects grid endpoints before calling the adapter.
+Custom Dispatch providers should pass the dimension unchanged to `Worker.lines`. It borrows the input for the duration of the call. Check `plane_size()` before using `planes`. A zero size requests the line path. The low-level `forward_rows` and `inverse_rows` methods are for adapters with complete tiles and `local_rows()` true. The plan validates batch endpoints before dispatch. During a grid inverse, use `scatter_tile` or `planes` to project row endpoints after the last outer transform. Pass the original dimension through to these methods, including when splitting a row across tiles.
+
+### Combining grid stages
+
+In this checkout, the standard adapter can run a real row transform and the first complex axis on the same task when each worker can take a whole plane. On inverse grids it can scatter directly into a local buffer and finish the remaining transforms there. For a 32 × 64 × 128 grid with four workers, this reduces the forward pass from four scheduling rounds to three and the inverse from four to two. Larger tiles use the existing separate passes. The plan still reserves staging for those passes.
+
+Allow up to 4,100 extra complex values per task for the final row scatter, or 8,320 for a whole plane, in addition to the row and column scratch. Custom `Dispatch` providers keep their existing behavior by default. To combine stages, implement [the three grid methods](../fft/real/dispatch.blood) and return true from `fused_grid()`. The default bodies run the tiles sequentially.
+
+### Editing independent spectra in one pass
+
+Use [`process_rows`](../parallel/pipeline.blood) when a filter needs only one row’s spectrum at a time. This development API keeps the forward transform, your edit and the normalized inverse on the same task. It needs no batch-sized spectrum. For example, setting the DC bin to zero removes each row’s mean.
+
+```blood
+@derive(Copy)
+struct DropDC {}
+
+impl fft.parallel.SpectrumEdit for DropDC {
+    fn apply(_op: DropDC, _index: u64, mut bins: [fft.real.Complex]) {
+        bins[0].re = 0.0
+    }
+}
+
+test "remove a different mean from each row" {
+    provide { fft.parallel.Pool } {
+        let row = fft.real.Plan.new(1024)?
+        let input = Vec.filled(8 * row.len(), 0.0f64)
+        let output = Vec.filled(input.len(), 0.0f64)
+        for j in 0..input.len() { input[j] = (j / row.len()).to_f64() }
+        fft.parallel.process_rows(row, input, mut output, 4, DropDC {})?
+        for value in output { assert value.abs() < 1e-10 }
+    }
+}
+```
+
+Use `fft.parallel.single` and `fft.real.single` for f32. The edit must be shareable and free of effects. It receives the original zero-based row index and may run in any order. Reconstruction ignores the imaginary part of DC and, for even lengths, Nyquist. Odd lengths retain the final bin’s imaginary part.
+
+Pass a positive worker limit and a plan with `local_rows()` true and at most 8,192 samples per row. Buffers must have equal lengths and contain whole rows, up to 2³⁰ samples total. Empty buffers are valid. Each task uses up to 1,026 complex values for rows through 1,024 samples or 4,098 for longer rows, in addition to the row scratch. Use the separate batch calls for other plans, for edits that depend on other rows or to retain the full spectrum.
 
 ## Adaptive planning
 
@@ -117,9 +181,22 @@ test "inspect and pin a scheduling profile" {
 | `Planner.grid(shape)` or `Planner.batch(n, count)` | `p.serial()?` | Serial, including independent batches |
 | Any of these with a worker limit, e.g. `Planner.row(n, 4, .Neon)` | `p.parallel()?` | Requires a Dispatch provider when executing, even if the choice uses one worker |
 
-`p.profile()` reports the resolved schedule. `p.choice()` reports the row kernel, preferred tiling and grid block, and worker budget. `p.select(0)` resets to Instant. The planner considers up to 64 row workspaces, bounded by the requested workers and row count. Large binary rows can instead issue four quarter tasks after either a tiled or a sequential opening. If a smaller budget would be exceeded by the available pool, the plan executes serially. Grid blocks can shrink at stride boundaries. If the tile would exceed 64 KiB the plan falls back to the default traversal. This can process four adjacent columns together on smooth outer axes from 12 through 1,024.
+`p.profile()` reports the resolved schedule. `p.choice()` reports the row kernel, preferred tiling and grid block, and worker budget. `p.select(0)` resets to Instant. The planner considers up to 64 row workspaces, bounded by the requested workers and row count. Large binary rows can instead issue four tasks at a time. If a smaller budget would be exceeded by the available pool, the plan executes serially. Grid blocks can shrink at stride boundaries. If the tile would exceed 64 KiB the plan falls back to the default traversal. This can process four adjacent columns together on smooth outer axes from 12 through 1,024.
 
-**Instant may choose one worker at any size.** `.Portable` always does. Rader batches with at least 256 KiB of estimated convolution work can use multiple workers on native CPU profiles. With at least four workers available, `.Avx2` and `.Avx512` split grids of at least 1 MiB. They keep single rows serial under Instant. A timed search can still try splitting them. Grids need at least eight rows and eight samples per row. These x86 profiles also use four workers for batches of at least 49,152 samples when each row has 256–4,096 samples and the selected kernel is `.Binary` or `.Packets`. For example, a batch of 96 rows of length 512 qualifies. With a worker limit above one use `p.parallel()?` even if the planner sometimes selects serial execution. To force a serial plan, request one worker. `.Neon` also considers parallel execution from 256 KiB of real input. Instant uses at most four workers. WebAssembly plans always use one. Compare `ParallelPlan.new`, `ParallelPlan.batch` or `search_parallel` with the actual pool width and memory budget.
+**Instant uses at most four workers.** With a limit of at least four, the `.Avx2` and `.Avx512` profiles choose four workers at the following thresholds in either precision.
+
+| Workload | Minimum work |
+|---|---|
+| Single binary row | 65,536 samples |
+| Grid | 65,536 samples, at least eight rows and eight samples per row. Rows of eight or nine also need 512 KiB of real input in total. |
+| Batch of binary or packet rows | 32,768 samples total for 256–4,096 samples per row, or 65,536 total for 64–8,192 samples per row |
+| Batch of Rader rows | 8,192 convolution points summed over all rows, including padding |
+
+With two or three workers available, these x86 profiles also split batches of binary or packet rows at 65,536 samples total and 64–8,192 samples per row. Each plan uses at most its requested worker count.
+
+Other native profiles and smaller pools can split Rader batches when two transforms per row total at least 256 KiB of real samples. `.Neon` also considers parallel execution from 256 KiB of real input. `.Portable` and WebAssembly always select one worker under Instant.
+
+Use `p.parallel()?` with a multi-worker budget. To force a serial plan, request one worker. Compare `ParallelPlan.new`, `ParallelPlan.batch` or `search_parallel` with the actual pool width and memory budget.
 
 ### Optional offline search and files
 
@@ -188,14 +265,14 @@ Cache only choices. Rebuild saved choices after an upgrade. Records from v0.1.0,
 - The [paired real opening](fft-costs.md#keep-only-the-independent-frequencies) can leave multiple factors from 11 through 31 for the remaining passes. For example, a 143-point row has eleven columns of 13 samples. Each column needs seven independent frequencies in two four-lane packets. The remaining eleven-way pass applies rotations on input in the forward direction and on output in the inverse. The [planner compares packet counts](row-performance.md) and can instead open with a small radix or pack pairs of samples.
 - For short rows without a suitable opening, the direct real transform pairs opposite samples and processes up to eight frequencies per iteration. The table also handles even lengths, whose middle sample contributes alternating signs. This path covers remaining lengths through 31 and remaining odd rows through 63, including the seven primes from 37 to 61. It has no separate complex work line.
 - The [folded cyclic opening](fft-costs.md#use-the-exact-period-when-enough-columns-fit) handles selected lengths of the form r × p, with r from 3 through 7 and p a prime from 37 through 8,192. A real radix-r butterfly leaves at most four independent values, so one four-lane Rader convolution handles them together. The choice depends on the factors of p − 1 and the width of the alternative padded transform. The planner reports `.General`.
-- [Real Rader transforms](../fft/real/prime.blood) use one real convolution for prime lengths of 67 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. If the period is divisible by eight and has only factors 2, 3, 5 and 7, the convolution fits exactly. Otherwise the plan chooses a padded width covering positive and negative lags. It skips the zero upper half on input and discards the unused upper half on output. Leave headroom for intermediate sums and products in these convolutions.
+- [Real Rader transforms](../fft/real/prime.blood) use one real convolution for prime lengths of 67 and up. The cosine terms repeat halfway through the period and the sine terms change sign. Adding and subtracting the two halves recovers both components. If the period is divisible by eight and has only factors 2, 3, 5 and 7, the convolution fits exactly. Otherwise the plan chooses a padded width covering positive and negative lags. It skips the zero upper half on input and discards the unused upper half on output. With fused arithmetic on wide CPUs, eligible padded f32 convolutions with 256–2,048 real samples keep the filter product in eight-lane packets. Leave headroom for intermediate sums and products in these convolutions.
 - [General transforms](../fft/real/mixed.blood) handle the other lengths and complex axes. Even rows pack real samples in pairs. Odd axes up to 31 with factors above seven use small direct tables of paired sines and cosines. For composites, [the opening pass](../fft/real/factor.blood) strips factors of 2, 3, 5 and 7, then extracts additional prime factors from 11 through 31. Each of these additional stages reuses the paired butterfly. When the remaining factor is a prime through 31, four columns share paired sums. For a remaining prime through 8,192, they share a cyclic Rader convolution when its period has only factors 2, 3, 5 and 7. The period can also include [one extra prime from 11 through 31](performance-041.md#one-more-factor-in-a-rader-convolution) in a full complex transform if enough lanes are active to cover the extra work. Both paths require at least two columns. For primes above 1,024 the planner requires [at least three](fft-costs.md#use-the-exact-period-when-enough-columns-fit). Count columns after packing for even rows.
 - A complex prime length of at least 37 can also use Rader directly if its period has only factors 2, 3, 5 and 7 and is divisible by four. Remaining unsupported lengths use Bluestein's padded convolution. For odd real rows, only the first half of the spectrum is needed. A rectangular convolution needs n + floor(n/2) slots and its adjoint handles the inverse. The fused f32 path processes [four chirp rotations at a time](roofline.md#four-bin-rotations-for-odd-real-rows). For the packed even case the minimum is 2m − 1 for m = n/2. For a complex convolution the planner tries 9/16, 5/8, 3/4, 25/32 and 27/32 of the next power of two, in order, before using the full width. The width must cover all lags and leave enough lanes for the opening and final radix-four stage. Padded real Rader convolutions try only 5/8 and 3/4 before the full width.
 
   When the live input fits in half the padded line, the convolution can supply zeros directly to the opening butterflies. The reverse permutation can independently omit stores above the midpoint for short outputs. [See timings](performance-041.md#skipping-padding-in-chirp-convolutions). Small convolutions keep the product in vector form between FFTs. For the four-lane kernel, the second transform reads a contiguous buffer at 2,048 packets and above to avoid scattered final stores. The eight-lane f32 kernel keeps the product in packet order throughout its supported range.
 - [Grid plans](../fft/real/grid.blood) share immutable tables while workers own disjoint storage. On power-of-two axes from 32 to 1,024, groups of four or eight columns combine the final butterfly with the output store. `fft.real.single.Planner.grid` can use eight columns with `.Avx2` or `.Avx512` on fused builds. `NdPlan.new` uses the target default. Pass `.Portable` to keep four-column strips. A complete strip must fit in both the row and the current worker tile. Planning for eight columns reserves up to 64 KiB of extra scratch for the serial fallback and up to 64 KiB per worker whose tile can contain a complete strip.
 
-  If an axis with a four-column kernel has at most 128 entries and at least as many independent planes as active workers, the task adapter can transform whole planes in place with four lanes. This saves one dispatch and a scatter per axis and uses at most 10 KiB of temporary arrays per task.
+  For axes of up to 256 entries with a column kernel and at least one independent plane per worker, the task adapter can transform whole planes in place. This saves one dispatch and a scatter per axis. Allow 20 KiB of temporary arrays per task in f64 or 26 KiB in f32, which can process eight columns together on wide CPUs.
 
 [The plan API](../fft/real/plan.blood) keeps checks at the public boundary. Shape contracts let Blood prove many inner accesses. For example, Blood can prove bounds for adjacent packet accesses when the butterfly specifies its input span. Run `blood profile --prove fft/real/lib.blood --limit 2000` to inspect the individual sites. Remaining range, arithmetic and contract checks stay enabled. Serial allocation tests cover representative repeated calls after setup. Task scheduling may allocate.
 

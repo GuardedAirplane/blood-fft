@@ -97,6 +97,13 @@ def throughput_batches():
             yield (1 << power) // n, n
 
 
+def scheduling_batches():
+    """Exercise batch scheduling below, at and above the two-worker threshold."""
+    for total in (32768, 65536, 131072):
+        for n in (64, 128, 192, 256, 1024, 4096, 6144, 8192):
+            yield (total + n - 1) // n, n
+
+
 def supplemental_shapes():
     """Smooth grid axes and large batches used in the development panels."""
     for n in range(12, 1025):
@@ -123,6 +130,7 @@ REFERENCE_ONLY = {
     2205, 2431, 3584, 4199, 71 * 960, 12288, 16381, 24578, 32768,
     *(math.prod(shape) for shape in (*GRIDS, *BATCHES, *batch_rows(), *throughput_batches(), *supplemental_shapes())),
     7 * 48 * 512, 384 * 512, 4 * 128 * 55, 256 * 480, 11 * 32 * 127, 9 * 27 * 320, 64 * 62, 64 * 64, 1024 * 126,
+    *(math.prod(shape) for shape in scheduling_batches()),
     # Additional prime periods and batch sizes used for the Blood 0.0.25 upgrade.
     2113, 2880, 3072, 3329, 3840, 4001, 4289, 7297, 7681, 11489, 12289, 18433,
     24576, 49152, 57344, 69632, 98304,
@@ -161,6 +169,8 @@ def workloads(suite, workers, holdout):
         sizes = paired_rows()
     elif suite == "batch":
         return [(shape, True, bits) for shape in throughput_batches() for bits in (32, 64)]
+    elif suite == "scheduling":
+        return [(shape, True, bits) for shape in scheduling_batches() for bits in (32, 64)]
     elif suite == "planner":
         sizes = ([33, 154, 441, 480, 511, 997, 1002, 1024, 1331, 1536, 1633, 4093, 44100] if workers == 1 else [])
         sizes += [65536, 131072, 262144, 524288, 1048576]

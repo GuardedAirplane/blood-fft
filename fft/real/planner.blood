@@ -117,21 +117,26 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     // narrower pool, but a two-worker budget must never start four workers.
     let width = 1u64
     let bytes = total * std.mem.size_of<f64>()
-    // Each Rader row runs two real transforms per direction.
-    // Count that work before applying the scheduling threshold.
+    let four_wide = max_workers >= 4 && cpu.vector_bytes() >= 32
+    // Count the padded periods. Each Rader row runs two real transforms
+    // per direction, so 128 KiB of periods represents 256 KiB of work.
+    let convolution_limit = if four_wide { 8192u64 } else { 131072 / std.mem.size_of<f64>() }
     let convolution = layout is .Batch && row.kernel is .Rader &&
-                      2 * rows * rader_width(n - 1) * std.mem.size_of<f64>() >= 262144
+                      rows * rader_width(n - 1) >= convolution_limit
     // Outer transforms add a full pass over strided lines. Require enough
     // independent work on both sides of the transpose to amortize the pool.
     let grid = layout is .Grid && rows >= 8 && n >= 8
-    let wide_grid = grid && max_workers >= 4 && cpu.vector_bytes() >= 32 && bytes >= 1048576
-    // A batch of independent packet rows can write disjoint outputs
-    // directly. Require enough work to amortize dispatch and keep the
-    // per-row scratch within the local tile limit.
-    let local_batch = layout is .Batch && max_workers >= 4 && cpu.vector_bytes() >= 32 &&
+    // Five columns split into only three two-column tiles. Wait for more
+    // input before paying the extra dispatch and scatter on narrow grids.
+    let wide_grid = grid && four_wide && total >= 65536 && (n >= 10 || bytes >= 524288)
+    // A direct writer needs one dispatch per direction. Wider batches
+    // can also amortize that cost on smaller pools and short rows.
+    let local_batch = layout is .Batch && cpu.vector_bytes() >= 32 &&
                       (row.kernel is .Binary || row.kernel is .Packets) &&
-                      n >= 256 && n <= 4096 && total >= 49152
-    if local_batch || wide_grid || (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
+                      ((four_wide && n >= 256 && n <= 4096 && total >= 32768) ||
+                       (max_workers >= 2 && n >= 64 && n <= 8192 && total >= 65536))
+    if local_batch || wide_grid || (quarters && four_wide) ||
+       (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)
     }
     let initial = Choice { kernel: row.kernel, tiled: row.tiled, block: 1, workers: width }

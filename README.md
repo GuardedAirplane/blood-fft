@@ -12,27 +12,74 @@ Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.28.
 
 ## Performance
 
-With **v0.4.3 on Blood 0.0.25**, a real forward and normalized inverse took a median **0.63× / 0.55×** the time of RealFFT on the Intel Core Ultra 9 275HX and **0.32× / 0.42×** on the Apple M4 Pro (f32 / f64, one worker, 2,323 lengths). Blood was over 3% slower on 122 / 69 Intel lengths and 10 / 37 Apple lengths.
+**Blood FFT = 1.00×. Lower is faster.** For each workload, divide the library’s elapsed time by Blood FFT’s. A result of 0.50× means half the time and 2.00× means twice the time.
 
-The largest gains over v0.4.2 were on prime lengths. The seven primes from 37 through 61 took **56–60% less time** and now pass the large finite inverse test. Twelve longer primes that can skip padding took **38–43% less time**. Across all 2,323 lengths the median change was under 1%.
+### Development build on Blood 0.0.28
 
-The **32-shape Focus panel** also includes batches and grids. Each entry is median **Blood time ÷ library time** for a warm pair with one worker. **Below 1× favors Blood.** Counts show matched shapes per precision. A dash means no measurement.
+These are median relative times for a forward transform and normalized inverse on an Intel Core Ultra 9 275HX with up to four workers. Focus covers 11 workloads, including grids and single rows. Batch covers 30 batches of power-of-two rows. Both Blood builds use the same compiler. [See times by shape](docs/parallel-028.md), [two to four workers](docs/parallel-028.md#worker-limits), the [one-worker comparison](docs/parallel-028.md#one-worker-comparison) and [how to reproduce the results](docs/parallel-028.md#reproduction).
+
+| Library | Focus f32 | Focus f64 | Batch f32 | Batch f64 |
+|---|---:|---:|---:|---:|
+| **Blood FFT** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
+| Blood FFT at `7dd3454` | 1.37× | 1.09× | 1.09× | 1.02× |
+| oneMKL | 0.83× | 0.75× | 0.69× | 0.87× |
+
+### Published benchmarks
+
+We tested **Blood FFT v0.4.3 with Blood 0.0.25** on an Intel Core Ultra 9 275HX and an Apple M4 Pro. As above, CPU times cover a real forward transform and normalized inverse with plans and buffers ready. Each cell is the median of the per-workload time ratios, with each workload weighted equally. A dash means no measurement.
+
+#### One worker across 2,323 lengths
+
+| Library | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
+|---|---:|---:|---:|---:|
+| **Blood FFT** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
+| RealFFT / RustFFT | 1.58× | 1.82× | 3.14× | 2.36× |
+| oneMKL | 1.53× | 1.94× | — | — |
+| FFTW ESTIMATE | 2.59× | 2.56× | — | — |
+| PocketFFT | 3.42× | 3.05× | 3.59× | 2.36× |
+
+Blood FFT took over 3% longer than RealFFT on 122 Intel lengths in f32 and 69 in f64. On Apple the counts were 10 and 37, respectively.
+
+Compared with v0.4.2, the seven primes from 37 through 61 took **56–60% less time** and now pass the large finite inverse test. Twelve longer primes that can skip padding took **38–43% less time**. Across all 2,323 lengths the median change was under 1%.
+
+#### One worker across 32 Focus workloads
+
+The Focus suite gives more weight to powers of two and includes batches and grids. Counts show matched shapes per precision. A single 4,096-point f32 pair on Intel took **3.19 µs** with Blood FFT, **3.11 µs** with oneMKL and **5.20 µs** with RealFFT.
 
 | Library | Shapes | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
 |---|---:|---:|---:|---:|---:|
-| RealFFT / RustFFT | 27 | 0.64× | 0.61× | 0.43× | 0.53× |
-| PFFFT | 19 | 0.94× | 0.88× | 0.90× | 0.86× |
-| PocketFFT | 32 | 0.30× | 0.30× | 0.26× | 0.42× |
-| FFTW ESTIMATE | 32 | 0.47× | 0.64× | 0.59× | 0.77× |
-| FFTW MEASURE | 7 | 0.69× | 0.83× | 0.77× | 0.87× |
-| oneMKL | 32 | 1.03× | 0.84× | — | — |
-| AOCL-FFTZ | 32 | 0.80× | 0.70× | — | — |
-| CMSIS-DSP | 7 | — | — | 0.99× | 0.38× |
-| Accelerate vDSP | 17 | — | — | 0.75× | 0.52× |
+| **Blood FFT** | 32 | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
+| RealFFT / RustFFT | 27 | 1.55× | 1.64× | 2.32× | 1.90× |
+| oneMKL | 32 | 0.97× | 1.18× | — | — |
+| FFTW ESTIMATE | 32 | 2.13× | 1.57× | 1.69× | 1.30× |
+| FFTW MEASURE | 7 | 1.44× | 1.21× | 1.30× | 1.15× |
+| PocketFFT | 32 | 3.38× | 3.29× | 3.83× | 2.39× |
+| PFFFT | 19 | 1.07× | 1.14× | 1.12× | 1.14× |
+| AOCL-FFTZ | 32 | 1.25× | 1.43× | — | — |
+| CMSIS-DSP | 7 | — | — | 1.01× | 2.60× |
+| Accelerate vDSP | 17 | — | — | 1.34× | 1.94× |
 
-With **four workers available** on Intel, Blood took 1.85× / 1.71× the time of oneMKL and 0.42× / 0.51× the time of FFTW ESTIMATE across 11 Focus shapes. See [v0.4.3 performance and upgrade notes](docs/blood-025.md) and the [benchmark method](bench/suite/README.md).
+#### Up to four workers across 11 Focus workloads
 
-In the [earlier GPU run](docs/performance-041.md#gpu-batches) on an RTX 5090 Laptop, resident complex f32 forward transforms took **1.04× the time of cuFFT and 1.03× that of VkFFT** across four shapes. With transfers those ratios were 1.02× and 1.00×. See also [nonuniform FFTs](docs/performance-041.md#nonuniform-transforms) and [MPI and file workloads](docs/advanced-results.md#mpi-and-file-throughput).
+| Library | Intel f32 | Intel f64 | Apple f32 | Apple f64 |
+|---|---:|---:|---:|---:|
+| **Blood FFT** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
+| oneMKL | 0.54× | 0.58× | — | — |
+| FFTW ESTIMATE | 2.36× | 1.95× | 2.03× | 1.26× |
+
+See the [benchmark method](bench/suite/README.md) and [v0.4.3 performance notes](docs/blood-025.md). The CPU reports use the opposite ratio. To reproduce these tables, take `1 / ratio` for each matched workload in `cost.csv` before taking the median.
+
+#### GPU time on an RTX 5090 Laptop
+
+The [v0.4.1 GPU tests](docs/performance-041.md#gpu-batches) measured complex f32 forward transforms across four shapes. The table shows median relative times with data already on the GPU and with upload and download included.
+
+| Library | Data on GPU | With transfers |
+|---|---:|---:|
+| **Blood FFT** | **1.00×** | **1.00×** |
+| cuFFT | 0.96× | 0.98× |
+| VkFFT | 0.97× | 1.00× |
+
+See also [nonuniform FFTs](docs/performance-041.md#nonuniform-transforms) and [MPI and file workloads](docs/advanced-results.md#mpi-and-file-throughput).
 
 ## Quick start
 

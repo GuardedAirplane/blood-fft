@@ -6,9 +6,59 @@ pub service Dispatch {
     /// A width of zero or one selects serial execution.
     fn width() -> u64
     fn quarters(p: Packed, mut work: [Quad])
+    /// Opt in to the three calls below for large binary rows. Providers
+    /// written before they existed inherit `false` and keep using quarters.
+    fn steps() -> bool { false }
+    /// Split the destination into tiles of `chunk` elements and pass each
+    /// one to the matching Round method with its index. Finish every tile
+    /// before returning. The bodies here run them in turn.
+    fn step_bins(s: Round, mut out: [Complex], chunk: u64) {
+        std.slice.chunks_mut_each(mut out, chunk, |index: u64, mut part: [Complex]| -> () { s.bins_tile(index, chunk, mut part) })
+    }
+    fn step_samples(s: Round, mut out: [f64], chunk: u64) {
+        std.slice.chunks_mut_each(mut out, chunk, |index: u64, mut part: [f64]| -> () { s.samples_tile(index, chunk, mut part) })
+    }
+    fn step_packets(s: Round, mut out: [Quad], chunk: u64) {
+        std.slice.chunks_mut_each(mut out, chunk, |index: u64, mut part: [Quad]| -> () { s.packets_tile(index, mut part) })
+    }
     /// Pass the dimension unchanged to Worker.lines. On the first inverse
     /// axis it lends workers a separate input spectrum and disables in-place planes.
     fn lines(d: Dimension, mut data: [Complex], mut pool: [Worker], inverse: bool, lines: u64, chunk: u64, block: u64)
     fn forward(row: Plan, mut pool: [Worker], input: [f64], mut out: [Complex])
     fn inverse(row: Plan, mut pool: [Worker], bins: [Complex], mut out: [f64])
+    /// Opt in to fused grid rounds below. Providers written before they
+    /// existed inherit `false` and keep calling forward, lines and inverse.
+    fn fused_grid() -> bool { false }
+    /// Transform rows and the innermost plane axis together per plane tile.
+    fn forward_planes(row: Plan, d: Dimension, _limit: u64, input: [f64], mut out: [Complex]) {
+        let plane = d.plane_size()
+        let in_plane = d.plane_rows() * row.len()
+        std.slice.chunks_mut_each(mut out, plane, |index: u64, mut part: [Complex]| -> () {
+            let start = index * in_plane
+            d.forward_plane_tile(row, input[start..start + in_plane], mut part)
+        })
+    }
+    /// Run the final outer inverse axis into worker storage, then scatter
+    /// directly into local row inverses without writing staging.
+    fn lines_inverse(row: Plan, d: Dimension, data: [Complex], mut pool: [Worker],
+                     lines: u64, chunk: u64, _limit: u64, mut out: [f64]) {
+        std.slice.chunks_mut_each(mut pool, 1, |index: u64, mut slot: [Worker]| -> () {
+            let from = index * chunk
+            slot[0].lines(d, data, from, std.num.min(lines - from, chunk), true)
+        })
+        d.scatter_inverse_tile(row, pool, chunk, 0, mut out)
+    }
+    /// Run an outer inverse axis into worker storage, then scatter each
+    /// inner plane, transform it and run its row inverses in one round.
+    fn lines_planes_inverse(row: Plan, outer: Dimension, inner: Dimension, data: [Complex],
+                            mut pool: [Worker], lines: u64, chunk: u64, _limit: u64, mut out: [f64]) {
+        std.slice.chunks_mut_each(mut pool, 1, |index: u64, mut slot: [Worker]| -> () {
+            let from = index * chunk
+            slot[0].lines(outer, data, from, std.num.min(lines - from, chunk), true)
+        })
+        let plane_samples = inner.plane_rows() * row.len()
+        std.slice.chunks_mut_each(mut out, plane_samples, |index: u64, mut part: [f64]| -> () {
+            outer.scatter_planes_inverse_tile(row, inner, pool, chunk, index, mut part)
+        })
+    }
 }

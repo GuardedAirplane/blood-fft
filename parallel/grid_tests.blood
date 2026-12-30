@@ -39,6 +39,9 @@ test "uneven disjoint workers reproduce serial grids with singleton, prime and m
         compare_grid([8, 32, 64], 3)?
         compare_grid([7, 21, 20], 3)?
         compare_grid([4, 128, 55], 4)?
+        compare_grid([4, 256, 26], 4)?
+        compare_grid([32, 43], 4)?
+        compare_grid([3, 15, 26], 4)?
         compare_grid([16, 17], 2)?
         compare_grid([15, 3, 16], 3)?
         compare_grid([42, 17], 4)?
@@ -205,6 +208,74 @@ test "Neon Stockham tiles cover short and long rows and an uneven last tile" {
                 assert (u[j] - x[j]).abs() < 1e-11
                 assert (v[j] - y[j]).abs() < 1e-5
             }
+        }
+    }
+}
+
+test "wide plane workers project independent inverse endpoints only after the final axis" {
+    provide { fft.parallel.Pool } {
+        // Fourteen bins leave an eight-lane strip, a quad and two tails.
+        // A three-plane grid must split lines across four workers instead.
+        for outer in [3u64, 5] {
+            for n in [26u64, 27] {
+                let shape: Vec<u64> = [outer, 256, n]
+                let serial = fft.real.single.NdPlan.new(shape, .Avx2)?
+                let multi = fft.real.single.ParallelPlan.new(shape, 4, .Avx2)?
+                let z = Vec.filled(serial.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+                for j in 0..z.len() {
+                    z[j].re = ((31 * j + 13) % 59).to_f32() - 29.0
+                    z[j].im = ((j * j + 19) % 53).to_f32() - 26.0
+                }
+                let saved = z.clone()
+                let expected = Vec.filled(serial.len(), std.f32.NAN)
+                let actual = expected.clone()
+                serial.inverse(z, mut expected)?
+                multi.inverse(z, mut actual)?
+                for j in 0..actual.len() { assert actual[j] == expected[j] }
+                for j in 0..z.len() { assert z[j].re == saved[j].re && z[j].im == saved[j].im }
+            }
+        }
+    }
+}
+
+test "fused 2D, 3D and 4D grids match serial across worker caps and preserve inputs" {
+    provide { fft.parallel.Pool } {
+        // Cover fused 2D inverse, 3D forward+inverse (including odd rows and
+        // uneven plane counts), prime inner axis from staging, and 4D grids.
+        compare_grid([64, 64], 4)?
+        compare_grid([64, 64], 2)?
+        compare_grid([16, 64, 128], 4)?
+        compare_grid([16, 64, 128], 2)?
+        compare_grid([5, 16, 27], 4)?
+        compare_grid([5, 16, 27], 3)?
+        compare_grid([4, 17, 64], 4)?
+        compare_grid([3, 4, 16, 32], 4)?
+        compare_grid([2, 8, 128, 128], 4)?
+        // Exactly 8,320 bins is the last whole-plane buffer. The next
+        // larger row falls back to separate passes. Both skip singleton axes.
+        compare_grid([4, 1, 128, 128], 4)?
+        compare_grid([4, 1, 128, 160], 4)?
+        compare_grid([5, 8192], 3)?
+    }
+}
+
+test "fused 3D inverse grids project endpoints only after the innermost outer axis" {
+    provide { fft.parallel.Pool } {
+        for shape in [[4u64, 16, 32], [5, 16, 27], [16, 64, 128]] {
+            let serial = fft.real.NdPlan.new(shape)?
+            let multi = fft.real.ParallelPlan.new(shape, 4)?
+            let z = Vec.filled(serial.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
+            for j in 0..z.len() {
+                z[j].re = ((37 * j + 11) % 61).to_f64() - 30.0
+                z[j].im = ((13 * j + 7) % 53).to_f64() - 26.0
+            }
+            let saved = z.clone()
+            let expected = Vec.filled(serial.len(), std.f64.NAN)
+            let actual = expected.clone()
+            serial.inverse(z, mut expected)?
+            multi.inverse(z, mut actual)?
+            for j in 0..actual.len() { assert actual[j] == expected[j] }
+            for j in 0..z.len() { assert z[j].re == saved[j].re && z[j].im == saved[j].im }
         }
     }
 }

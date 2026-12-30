@@ -1,0 +1,86 @@
+namespace fft.parallel
+
+@derive(Copy)
+priv struct RowGain { scale: f64 }
+
+impl SpectrumEdit for RowGain {
+    fn apply(op: RowGain, index: u64, mut bins: [fft.real.Complex]) {
+        let gain = op.scale * (index + 1).to_f64()
+        for j in 0..bins.len() {
+            bins[j].re *= gain
+            bins[j].im *= gain
+        }
+        bins[0].im = 123.0
+    }
+}
+
+test "fused spectral edits preserve row indices and the last odd bin" {
+    provide { fft.parallel.Pool } {
+        for n in [17u64, 64, 73, 480, 997, 1024, 2048, 4096, 8192] {
+            let p = fft.real.Plan.new(n, .Avx2)?
+            let x = Vec.filled(19 * n, 0.0f64)
+            for j in 0..x.len() { x[j] = ((j * 101 + 7) % 479).to_f64() / 256.0 - 1.0 }
+            let before = x.clone()
+            let y = Vec.filled(x.len(), 9.0f64)
+            for workers in [1u64, 2, 3, 4, 32] {
+                process_rows(p, x, mut y, workers, RowGain { scale: 0.125 })?
+                for j in 0..x.len() {
+                    let gain = (1 + j / n).to_f64() * 0.125
+                    assert (y[j] - before[j] * gain).abs() < 1e-11
+                    assert x[j] == before[j]
+                }
+            }
+        }
+    }
+}
+
+test "fused spectral edits reject invalid buffers and limits before writing" {
+    provide { fft.parallel.Pool } {
+        let p = fft.real.Plan.new(128, .Avx2)?
+        let nonlocal = fft.real.Plan.new(4093, .Portable)?
+        assert !nonlocal.local_rows()
+        let other = fft.real.Plan.new(16384, .Avx2)?
+        let x = Vec.filled(16384, 1.0f64)
+        let y = Vec.filled(x.len(), 9.0f64)
+        process_rows(p, x[..0], mut y[..0], 4, RowGain { scale: 1.0 })?
+        for n in [127u64, 128] {
+            let bad = try { process_rows(p, x[..n], mut y[..127], 4, RowGain { scale: 1.0 })?; false }
+                      catch { fft.real.Error.WrongBufferLength => true, _ => ? }
+            assert bad
+        }
+        let zero = try { process_rows(p, x, mut y, 0, RowGain { scale: 1.0 })?; false }
+                   catch { fft.real.Error.UnsupportedLength => true, _ => ? }
+        let unsupported = try { process_rows(nonlocal, x[..4093], mut y[..4093], 4, RowGain { scale: 1.0 })?; false }
+                          catch { fft.real.Error.UnsupportedLength => true, _ => ? }
+        let long = try { process_rows(other, x, mut y, 4, RowGain { scale: 1.0 })?; false }
+                   catch { fft.real.Error.UnsupportedLength => true, _ => ? }
+        assert zero
+        assert unsupported
+        assert long
+        for value in y { assert value == 9.0 }
+    }
+}
+
+@derive(Copy)
+priv struct RemoveMean {}
+
+impl fft.parallel.single.SpectrumEdit for RemoveMean {
+    fn apply(_op: RemoveMean, _index: u64, mut bins: [fft.real.single.Complex]) {
+        bins[0].re = 0.0
+        bins[bins.len() - 1].im = 9.0
+    }
+}
+
+test "fused f32 edits agree with independent rows across paired and unpaired tiles" {
+    provide { fft.parallel.Pool } {
+        for n in [128u64, 480, 1024, 2048, 8192] {
+            let p = fft.real.single.Plan.new(n, .Avx2)?
+            let x = Vec.filled(17 * n, 0.5f32)
+            let y = Vec.filled(x.len(), 9.0f32)
+            for j in 0..17u64 { x[n * j + 1] = 1.5 }
+            fft.parallel.single.process_rows(p, x, mut y, 4, RemoveMean {})?
+            let mean = 1.0f32 / n.to_f32()
+            for j in 0..x.len() { assert (y[j] - (x[j] - 0.5 - mean)).abs() < 0.00001 }
+        }
+    }
+}

@@ -90,7 +90,7 @@ For 65,536 through 4,194,304 samples the standard adapter runs [three rounds of 
 
 Custom `Dispatch` providers retain the quarter split by default. To opt in, return `true` from `steps()` and implement `step_bins`, `step_samples` and `step_packets`. Split the destination into contiguous slices of the supplied chunk length, pass the zero-based tile index to the matching `Round` method and finish all tiles before returning. The default methods run those tiles sequentially.
 
-For independent rows, the standard adapter writes directly to disjoint output tiles when `local_rows()` is true. Each task reuses its local arrays across the tile. Budget **64 KiB in f64 or 32 KiB in f32** for the two arrays used by a 4,096-point Stockham tile, plus other stack use. Shorter Stockham tiles use at most half as much local scratch. The limits depend on the row engine.
+For independent rows, the standard adapter writes directly to disjoint output tiles when `local_rows()` is true. Each task reuses its local arrays across the tile. The two Stockham arrays use **64 KiB in f64 or 32 KiB in f32** at 4,096 samples. The Neon profile also uses Stockham for 8,192-sample f32 rows, which need 64 KiB. Allow for other stack use in addition to these arrays.
 
 | Engine | Largest local scratch |
 |---|---|
@@ -98,7 +98,7 @@ For independent rows, the standard adapter writes directly to disjoint output ti
 | Eight-lane f32 packets | 512 packets for rows through 8,192 samples |
 | Paired f32 Stockham rows | Two buffers of 64 eight-lane packets each, plus two buffers of 64 four-lane packets for a final odd row |
 | Paired smooth f32 rows | 512 eight-lane packets, plus 512 four-lane packets for a final odd row |
-| Real Stockham | Two buffers of 512 four-lane packets each |
+| Real Stockham | Two buffers of 512 four-lane packets each in f64 or 1,024 each in f32 |
 | Real Rader | 2,048 real samples and 256 four-lane packets, plus 128 eight-lane packets on the wide f32 path |
 
 When the pool width is within the plan’s worker budget, the adapter can split independent rows into up to two tiles per active worker. A worker that finishes early can take another tile. Tiles contain whole rows. The adapter prefers an even number of rows per tile when that leaves enough work for every worker.

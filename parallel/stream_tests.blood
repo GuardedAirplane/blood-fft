@@ -111,6 +111,8 @@ test "stream plans cover row kernels through the longest supported row" {
         for n in [1u64, 2, 3, 73, 997, 1024, 2048, 8192] {
             check_stream_reuse(n, 5, 3, fft.default_profile())?
         }
+        // The Neon profile selects Stockham for 8,192-point f32 rows.
+        check_stream_reuse(8192, 5, 3, .Neon)?
     }
 }
 

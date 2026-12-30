@@ -107,8 +107,8 @@ This separate four-worker test includes a spectral edit. It multiplies each row�
 
 | Blood API | Median f32 | Median f64 | 64 × 1,024 f32 | 64 × 1,024 f64 |
 |---|---:|---:|---:|---:|
-| **`process_rows`** | **1.00×** | **1.00×** | 21.23 µs | 27.10 µs |
-| Separate batch calls | 1.30× | 1.17× | 27.45 µs | 31.97 µs |
+| **`process_rows`** | **1.00×** | **1.00×** | 20.37 µs | 27.36 µs |
+| Separate batch calls | 1.22× | 1.14× | 26.23 µs | 31.98 µs |
 
 We ran the [filter benchmark](../bench/suite/README.md#independent-row-filters) in five processes on cores 4–7. The first two columns take the median paired ratio for each shape across processes, then the median across 27 shapes. The last two columns give the median elapsed time for one complete batch of the indicated shape.
 

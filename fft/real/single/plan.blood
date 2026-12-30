@@ -221,7 +221,7 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
 /// The adapter can lend a task its destination directly if the row
 /// scratch fits in a bounded local array. Wider rows use Worker storage.
 pub fn Plan.local_rows(row: Plan) -> bool {
-    if row.engine is .Stockham(_) { return row.work.quads.len() <= 512 }
+    if row.engine is .Stockham(_) { return row.work.quads.len() <= 1024 }
     if row.engine is .Prime(_) { return row.work.real.len() <= 2048 }
     if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 512 }
     row.engine is .Packet(_) && row.work.quads.len() <= 1024
@@ -255,6 +255,13 @@ priv fn stockham_forward_256(p: Stockham, n: u64, size: u64, input: [f32], mut o
     let a = [quad_zero(); 256]
     let b = [quad_zero(); 256]
     stockham_forward_tile(p, n, mut a[..size], mut b[..size], input, mut out)
+}
+
+@inline(never)
+priv fn stockham_forward_1024(p: Stockham, input: [f32], mut out: [Complex]) {
+    let a = [quad_zero(); 1024]
+    let b = [quad_zero(); 1024]
+    stockham_forward_tile(p, 8192, mut a, mut b, input, mut out)
 }
 
 @inline(never)
@@ -360,6 +367,7 @@ pub fn Plan.forward_rows(row: Plan, input: [f32], mut out: [Complex])
         packet_forward_1024(p, n, size, input, mut out)
     } else if row.engine is .Stockham(p) {
         let size = row.work.quads.len()
+        if size == 1024 { return stockham_forward_1024(p, input, mut out) }
         if size == 512 { return stockham_forward_large(p, input, mut out) }
         assert size <= 256
         if size <= 32 { return stockham_forward_32(p, n, size, input, mut out) }
@@ -400,6 +408,13 @@ priv fn stockham_inverse_256(p: Stockham, n: u64, size: u64, bins: [Complex], mu
     let a = [quad_zero(); 256]
     let b = [quad_zero(); 256]
     stockham_inverse_tile(p, n, mut a[..size], mut b[..size], bins, mut output)
+}
+
+@inline(never)
+priv fn stockham_inverse_1024(p: Stockham, bins: [Complex], mut output: [f32]) {
+    let a = [quad_zero(); 1024]
+    let b = [quad_zero(); 1024]
+    stockham_inverse_tile(p, 8192, mut a, mut b, bins, mut output)
 }
 
 @inline(never)
@@ -507,6 +522,7 @@ pub fn Plan.inverse_rows(row: Plan, bins: [Complex], mut output: [f32])
         packet_inverse_1024(p, n, size, bins, mut output)
     } else if row.engine is .Stockham(p) {
         let size = row.work.quads.len()
+        if size == 1024 { return stockham_inverse_1024(p, bins, mut output) }
         if size == 512 { return stockham_inverse_large(p, bins, mut output) }
         assert size <= 256
         if size <= 32 { return stockham_inverse_32(p, n, size, bins, mut output) }

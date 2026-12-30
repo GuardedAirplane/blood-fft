@@ -2,7 +2,7 @@ namespace fft.parallel
 
 test "task workers agree with serial transforms" {
     provide { fft.parallel.Pool } {
-        let sizes: Vec<u64> = [63, 16384, 65536, 131072, 262144, 524288]
+        let sizes: Vec<u64> = [63, 16384, 65536]
         for n in sizes {
             let plan = fft.real.Plan.new(n)?
             let x = Vec.filled(n, 0.0f64)

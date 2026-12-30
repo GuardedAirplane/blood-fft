@@ -36,6 +36,8 @@ def specialize(source: str) -> str:
 def single_plan(source: str) -> str:
     """Wire in the f32-only eight-lane engine beside the shared engines."""
     hooks = {
+        "if row.engine is .Stockham(_) { return row.work.quads.len() <= 512 }":
+            "if row.engine is .Stockham(_) { return row.work.quads.len() <= 1024 }",
         "    Packet(PacketRow)": "    Packet(PacketRow)\n    Wide(Wide)",
         "    row.engine is .Packet(_)": """    if row.engine is .Wide(_) { return row.work.scratch.octs.len() <= 512 }
     row.engine is .Packet(_)""",
@@ -79,6 +81,24 @@ priv fn build_row(n: u64, pick: Row) -> Plan {""",
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
         .Packet(p) => p.inverse""",
     }
+    # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
+    # buffers fit the same 64 KiB budget as two 512-packet buffers in f64.
+    for direction, signature, args in (
+        ("forward", "input: [f32], mut out: [Complex]", "input, mut out"),
+        ("inverse", "bins: [Complex], mut output: [f32]", "bins, mut output"),
+    ):
+        name = f"stockham_{direction}"
+        large = f"@inline(never)\npriv fn {name}_large("
+        hooks[large] = f"""@inline(never)
+priv fn {name}_1024(p: Stockham, {signature}) {{
+    let a = [quad_zero(); 1024]
+    let b = [quad_zero(); 1024]
+    {name}_tile(p, 8192, mut a, mut b, {args})
+}}
+
+{large}"""
+        case = f"if size == 512 {{ return {name}_large(p, {args}) }}"
+        hooks[case] = f"if size == 1024 {{ return {name}_1024(p, {args}) }}\n        {case}"
     return insert_hooks(source, hooks)
 
 

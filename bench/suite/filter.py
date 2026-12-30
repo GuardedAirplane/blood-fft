@@ -13,7 +13,7 @@ from build import HERE, ROOT, build, workspace
 
 def compile_filter(folder):
     folder.mkdir()
-    module = workspace(folder, ROOT, parallel=True, tune=True)
+    module = workspace(folder, ROOT, parallel=True)
     template = (HERE / "filter.blood.in").read_text()
     code = "namespace probe\n\npub fn root() -> u64 { 1 }\n"
     for bits in (32, 64):
@@ -25,6 +25,7 @@ def compile_filter(folder):
 
 
 def measure(lib, workers, out):
+    lib.blood_thread_enter()
     rng = np.random.default_rng(48)
     out.writerow(("bits", "length", "rows", "separate_us", "fused_us", "separate_over_fused"))
     for bits in (32, 64):

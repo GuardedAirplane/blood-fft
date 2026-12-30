@@ -1,6 +1,6 @@
 # <img src="docs/fft.png" width="56" height="56" alt=""> Blood FFT
 
-Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.26. The MIT-licensed core has no external dependencies, FFI or capability requirements.
+Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.28. The MIT-licensed core has no external dependencies, FFI or capability requirements.
 
 - [Real and complex FFTs](docs/transforms.md) support arbitrary lengths, multidimensional arrays, selected axes, signed strides and in-place transforms. DCT and DST types I–IV and Hartley transforms are included.
 - [Reusable real plans](docs/real-plans.md) select an Arm, x86 or portable schedule at construction and own their scratch space. Add parallel batches, offline tuning or a plan cache independently.

@@ -47,7 +47,7 @@ def workspace(folder, source_root, *, parallel=False, executable=False, tune=Fal
         caps = ", caps: [.Scheduler]" if parallel else ""
         deps.append('Dep { name: "rfft"' + caps + ' }')
     (folder / "workspace.blood").write_text(
-        'Workspace { members: [' + ", ".join(members) + '], toolchain: "0.0.26" }\n'
+        'Workspace { members: [' + ", ".join(members) + '], toolchain: "0.0.28" }\n'
     )
     entry = "main" if executable else "root"
     ffi = '' if executable else ', ffi: Ffi { symbols: ["trial_*"] }'

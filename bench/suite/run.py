@@ -16,7 +16,7 @@ import numpy as np
 
 from cases import SEARCH, workloads
 
-BLOOD = {"blood", "baseline", *SEARCH}
+BLOOD = {"blood", "baseline", "team", *SEARCH}
 
 
 def aligned(shape, dtype):
@@ -72,19 +72,19 @@ def libraries(folder, single, planner):
         source = "baseline" if single == "oldpower" else "blood"
         return {(single, bits): lib for (_, bits), lib in libraries(folder, source, False).items()}
     result = {}
-    for name in ("blood", "baseline", "rust", "fftw", "pocket", "pffft", "mkl", "vdsp", "aocl", "fftz", "armpl", "cmsis"):
+    for name in ("blood", "baseline", "team", "rust", "fftw", "pocket", "pffft", "mkl", "vdsp", "aocl", "fftz", "armpl", "cmsis"):
         if single and single not in (name, name + "32", name + "64"):
             continue
-        if name == "baseline" and not (folder / "baseline.so").exists():
+        if name in ("baseline", "team") and not (folder / f"{name}.so").exists():
             continue
-        shared = name in ("blood", "baseline", "rust")
+        shared = name in ("blood", "baseline", "team", "rust")
         if not shared and not (folder / f"{name}32.so").exists():
             continue
         for bits in (32, 64):
             if not shared and single and single not in (name, name + str(bits)):
                 continue
             lib = c.CDLL(str(folder / (name + ("" if shared else str(bits)) + ".so")))
-            if name in ("blood", "baseline") and bits == 32:
+            if name in ("blood", "baseline", "team") and bits == 32:
                 lib.blood_thread_enter()
             result[name, bits] = lib
     if planner and not single:
@@ -283,8 +283,7 @@ def main():
     for key in ("KMP_BLOCKTIME", "OMP_WAIT_POLICY"):
         env.pop(key, None)
     backends = ["blood", "rust"] + sorted(k[:-5] for k in meta["probes"] if k.endswith("32.so"))
-    if "baseline.so" in meta["probes"]:
-        backends.append("baseline")
+    backends += [name for name in ("baseline", "team") if name + ".so" in meta["probes"]]
     if args.suite == "planner":
         if "baseline.so" not in meta["probes"]:
             cli.error("build with --planner and --baseline for this panel")

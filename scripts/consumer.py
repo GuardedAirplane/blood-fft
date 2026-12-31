@@ -13,7 +13,7 @@ def native_profile():
     return "fft.host_profile(std.os.host_arch_raw())"
 
 
-def workspace(folder, source_root, *, parallel=False, executable=False, tune=False):
+def workspace(folder, source_root, *, parallel=False, executable=False, tune=False, team=False):
     folder.mkdir(exist_ok=True)
     probe = folder / "probe"
     probe.mkdir()
@@ -21,7 +21,9 @@ def workspace(folder, source_root, *, parallel=False, executable=False, tune=Fal
     deps = []
     if (source_root / "fft/package.blood").is_file():
         module = "fft.real"
-        for name in ["fft"] + (["parallel"] if parallel else []) + (["tune"] if tune else []):
+        for name, on in [("fft", True), ("parallel", parallel), ("tune", tune), ("team", team)]:
+            if not on:
+                continue
             shutil.copytree(source_root / name, folder / name, ignore=shutil.ignore_patterns(".blood"))
             members.append(f'"{name}"')
         deps.append('Dep { name: "fft" }')
@@ -29,6 +31,8 @@ def workspace(folder, source_root, *, parallel=False, executable=False, tune=Fal
             deps.append('Dep { name: "fft.tune", caps: [.Clock] }')
         if parallel:
             deps.append('Dep { name: "fft.parallel", caps: [.Scheduler] }')
+        if team:
+            deps.append('Dep { name: "fft.team", caps: [.Scheduler], allow_ffi: true }')
     else:
         # Earlier archives are single-package rfft trees. Keep their original
         # namespace and grants, moving only the toolchain pin to the workspace.
@@ -51,7 +55,7 @@ def workspace(folder, source_root, *, parallel=False, executable=False, tune=Fal
     )
     entry = "main" if executable else "root"
     ffi = '' if executable else ', ffi: Ffi { symbols: ["trial_*"] }'
-    caps = ", ".join(c for c, on in [(".Scheduler", parallel), (".Clock", tune)] if on)
+    caps = ", ".join(c for c, on in [(".Scheduler", parallel or team), (".Clock", tune)] if on)
     (probe / "package.blood").write_text(
         f'Package {{ name: "probe", entry: "probe.{entry}", deps: [{", ".join(deps)}], '
         f'caps: [{caps}]{ffi} }}\n'

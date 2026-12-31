@@ -303,6 +303,20 @@ def single_lib(source: str) -> str:
     })
 
 
+def single_stockham(source: str) -> str:
+    """Use eight-lane Oct Stockham passes on single f32 rows of 512+ points when fused products are enabled."""
+    return insert_hooks(source, {
+        "priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])\n    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_open": """priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    if !fft.split_products() && a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+    lane_open""",
+        "priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])\n    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_start": """priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    if !fft.split_products() && a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
+    lane_start""",
+    })
+
+
 def insert_hooks(source: str, hooks: dict[str, str]) -> str:
     for anchor, replacement in hooks.items():
         if source.count(anchor) != 1:
@@ -324,6 +338,8 @@ def main():
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if src == real / "lib.blood":
             rendered = single_lib(rendered)
+        if src == real / "stockham.blood":
+            rendered = single_stockham(rendered)
         if src == real / "plan.blood":
             rendered = single_plan(rendered)
         if src == real / "grid.blood":

@@ -2228,3 +2228,477 @@ priv fn oct_inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
     let mid = center(bins)
     work[turns.len()] = last.mirrored(quad_splat(Complex { re: -mid.im * (2.0 * scale), im: mid.re * (2.0 * scale) }))
 }
+
+/// Eight-lane Stockham passes for single-row f32 transforms (128, 256, 512).
+/// Every butterfly matches the four-lane Stockham and paired-row paths bit for bit.
+@inline(always)
+priv fn wide_lane_forward4(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>) -> (Oct, Oct) {
+    let ac = a + c
+    let bd = b + d
+    (Oct { re: ac + bd, im: ac - bd }, Oct { re: a - c, im: d - b })
+}
+
+@inline(always)
+priv fn wide_lane_inverse4(a: Oct, b: Oct) -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let ac = a.re + a.im
+    let bd = a.re - a.im
+    let re = b.re + b.re
+    let im = b.im + b.im
+    (ac + re, bd - im, ac - re, bd + im)
+}
+
+@inline(always)
+priv fn wide_lane_edge(a: Oct, b: Oct, c: Oct, d: Oct) -> (Oct, Oct, Oct, Oct) {
+    let (x, z) = wide_lane_forward4(a.re, b.re, c.re, d.re)
+    let by = std.simd.f32x8.splat(0.5f32.sqrt())
+    let t = (b.im - d.im) * by
+    let u = (b.im + d.im) * by
+    (x, Oct { re: a.im + t, im: -c.im - u }, z, Oct { re: a.im - t, im: c.im - u })
+}
+
+@inline(always)
+priv fn wide_lane_unedge(x: Oct, y: Oct, z: Oct, t: Oct) -> (Oct, Oct, Oct, Oct) {
+    let (a, b, c, d) = wide_lane_inverse4(x, z)
+    let by = std.simd.f32x8.splat(2.0f32.sqrt())
+    let p = y.re - t.re
+    let q = y.im + t.im
+    let u = y.re + t.re
+    let v = t.im - y.im
+    (Oct { re: a, im: u + u }, Oct { re: b, im: (p - q) * by },
+     Oct { re: c, im: v + v }, Oct { re: d, im: (-p - q) * by })
+}
+
+@inline(always)
+priv fn wide_lane_pair(input: [f32], j: u64, half: u64) -> Oct
+    requires input.len() == 2 * half && j + 8 <= half {
+    let a = std.simd.f32x8.load_slice(input, j)
+    let b = std.simd.f32x8.load_slice(input, j + half)
+    Oct { re: a + b, im: a - b }
+}
+
+@inline(always)
+priv fn wide_lane_open(input: [f32], mut dst: [Quad], first: u64)
+    requires input.len() == 8 * dst.len() {
+    if first == 4 {
+        let count = dst.len() / 2
+        assert dst.len() == 2 * count && input.len() == 16 * count
+        let h = 4 * count
+        let i = 0u64
+        while i + 2 <= count {
+            let j = 4 * i
+            let (a, b) = wide_lane_forward4(
+                std.simd.f32x8.load_slice(input, j), std.simd.f32x8.load_slice(input, h + j),
+                std.simd.f32x8.load_slice(input, 2 * h + j), std.simd.f32x8.load_slice(input, 3 * h + j))
+            let (a0, a1) = a.split()
+            let (b0, b1) = b.split()
+            dst[2 * i] = a0
+            dst[2 * i + 1] = b0
+            dst[2 * i + 2] = a1
+            dst[2 * i + 3] = b1
+            i += 2
+        }
+        if i < count {
+            let j = 4 * i
+            let (a, b) = lane_forward4(
+                std.simd.f32x4.load_slice(input, j), std.simd.f32x4.load_slice(input, h + j),
+                std.simd.f32x4.load_slice(input, 2 * h + j), std.simd.f32x4.load_slice(input, 3 * h + j))
+            dst[2 * i] = a
+            dst[2 * i + 1] = b
+        }
+    } else {
+        let count = dst.len() / 4
+        assert dst.len() == 4 * count && input.len() == 32 * count
+        let h = 4 * count
+        let i = 0u64
+        while i + 2 <= count {
+            let j = 4 * i
+            let (a, b, c, d) = wide_lane_edge(
+                wide_lane_pair(input, j, 4 * h), wide_lane_pair(input, j + h, 4 * h),
+                wide_lane_pair(input, j + 2 * h, 4 * h), wide_lane_pair(input, j + 3 * h, 4 * h))
+            let (a0, a1) = a.split()
+            let (b0, b1) = b.split()
+            let (c0, c1) = c.split()
+            let (d0, d1) = d.split()
+            dst[j] = a0
+            dst[j + 1] = b0
+            dst[j + 2] = c0
+            dst[j + 3] = d0
+            dst[j + 4] = a1
+            dst[j + 5] = b1
+            dst[j + 6] = c1
+            dst[j + 7] = d1
+            i += 2
+        }
+        if i < count {
+            let j = 4 * i
+            let (a, b, c, d) = lane_edge(
+                lane_pair(input, j, 4 * h), lane_pair(input, j + h, 4 * h),
+                lane_pair(input, j + 2 * h, 4 * h), lane_pair(input, j + 3 * h, 4 * h))
+            dst[j] = a
+            dst[j + 1] = b
+            dst[j + 2] = c
+            dst[j + 3] = d
+        }
+    }
+}
+
+@inline(always)
+priv fn wide_lane_close(src: [Quad], mut out: [f32], first: u64)
+    requires out.len() == 8 * src.len() {
+    if first == 4 {
+        let count = src.len() / 2
+        assert src.len() == 2 * count && out.len() == 16 * count
+        let h = 4 * count
+        let i = 0u64
+        while i + 2 <= count {
+            let j = 4 * i
+            let (a, b, c, d) = wide_lane_inverse4(
+                oct(src[2 * i], src[2 * i + 2]), oct(src[2 * i + 1], src[2 * i + 3]))
+            std.simd.f32x8.store_slice(a, mut out, j)
+            std.simd.f32x8.store_slice(b, mut out, h + j)
+            std.simd.f32x8.store_slice(c, mut out, 2 * h + j)
+            std.simd.f32x8.store_slice(d, mut out, 3 * h + j)
+            i += 2
+        }
+        if i < count {
+            let j = 4 * i
+            let (a, b, c, d) = lane_inverse4(src[2 * i], src[2 * i + 1])
+            std.simd.f32x4.store_slice(a, mut out, j)
+            std.simd.f32x4.store_slice(b, mut out, h + j)
+            std.simd.f32x4.store_slice(c, mut out, 2 * h + j)
+            std.simd.f32x4.store_slice(d, mut out, 3 * h + j)
+        }
+    } else {
+        let count = src.len() / 4
+        assert src.len() == 4 * count && out.len() == 32 * count
+        let h = 4 * count
+        let i = 0u64
+        while i + 2 <= count {
+            let j = 4 * i
+            let (a, b, c, d) = wide_lane_unedge(
+                oct(src[j], src[j + 4]), oct(src[j + 1], src[j + 5]),
+                oct(src[j + 2], src[j + 6]), oct(src[j + 3], src[j + 7]))
+            std.simd.f32x8.store_slice(a.re + a.im, mut out, j)
+            std.simd.f32x8.store_slice(b.re + b.im, mut out, h + j)
+            std.simd.f32x8.store_slice(c.re + c.im, mut out, 2 * h + j)
+            std.simd.f32x8.store_slice(d.re + d.im, mut out, 3 * h + j)
+            std.simd.f32x8.store_slice(a.re - a.im, mut out, 4 * h + j)
+            std.simd.f32x8.store_slice(b.re - b.im, mut out, 5 * h + j)
+            std.simd.f32x8.store_slice(c.re - c.im, mut out, 6 * h + j)
+            std.simd.f32x8.store_slice(d.re - d.im, mut out, 7 * h + j)
+            i += 2
+        }
+        if i < count {
+            let j = 4 * i
+            let (a, b, c, d) = lane_unedge(src[j], src[j + 1], src[j + 2], src[j + 3])
+            std.simd.f32x4.store_slice(a.re + a.im, mut out, j)
+            std.simd.f32x4.store_slice(b.re + b.im, mut out, h + j)
+            std.simd.f32x4.store_slice(c.re + c.im, mut out, 2 * h + j)
+            std.simd.f32x4.store_slice(d.re + d.im, mut out, 3 * h + j)
+            std.simd.f32x4.store_slice(a.re - a.im, mut out, 4 * h + j)
+            std.simd.f32x4.store_slice(b.re - b.im, mut out, 5 * h + j)
+            std.simd.f32x4.store_slice(c.re - c.im, mut out, 6 * h + j)
+            std.simd.f32x4.store_slice(d.re - d.im, mut out, 7 * h + j)
+        }
+    }
+}
+
+@inline(always)
+priv fn wide_lane_reverse(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct) -> (Oct, Oct, Oct, Oct) {
+    let (p, q, r, s) = oct_radix4(a, oct_flip_phase(d), oct_flip_phase(c), b)
+    (p, q.mul(oct_flip_phase(wb)), r.mul(oct_flip_phase(wc)), s.mul(oct_flip_phase(wd)))
+}
+
+@inline(always)
+priv fn wide_lane_pass(src: [Quad], mut dst: [Quad], w: [Triplet], reverse: bool)
+    requires src.len() == dst.len() && w.len() > 0 {
+    let h = src.len() / 4
+    let q = w.len()
+    assert h <= 256 && src.len() == 4 * h && q <= h
+    let i = 0u64
+    if !reverse {
+        while i + 2 * q <= h {
+            let s0 = i
+            let s1 = i + q
+            let d0 = 4 * i
+            let d1 = 4 * (i + q)
+            let (a, b, c, d) = wide_lane_edge(
+                oct(src[s0], src[s1]), oct(src[s0 + h], src[s1 + h]),
+                oct(src[s0 + 2 * h], src[s1 + 2 * h]), oct(src[s0 + 3 * h], src[s1 + 3 * h]))
+            oct_store_two(a, mut dst, d0, d1)
+            oct_store_two(b, mut dst, d0 + q, d1 + q)
+            oct_store_two(c, mut dst, d0 + 2 * q, d1 + 2 * q)
+            oct_store_two(d, mut dst, d0 + 3 * q, d1 + 3 * q)
+            for k in 1..q {
+                let t = w[k]
+                let wb = oct_splat_complex(t.b)
+                let wc = oct_splat_complex(t.c)
+                let wd = oct_splat_complex(t.d)
+                let (x, y, z, u) = oct_radix4(
+                    oct(src[s0 + k], src[s1 + k]),
+                    oct(src[s0 + h + k], src[s1 + h + k]).mul(wb),
+                    oct(src[s0 + 2 * h + k], src[s1 + 2 * h + k]).mul(wc),
+                    oct(src[s0 + 3 * h + k], src[s1 + 3 * h + k]).mul(wd))
+                oct_store_two(x, mut dst, d0 + k, d1 + k)
+                oct_store_two(y, mut dst, d0 + 2 * q + k, d1 + 2 * q + k)
+                oct_store_two(oct_flip_phase(z), mut dst, d0 + 4 * q - k, d1 + 4 * q - k)
+                oct_store_two(oct_flip_phase(u), mut dst, d0 + 2 * q - k, d1 + 2 * q - k)
+            }
+            i += 2 * q
+        }
+        while i < h {
+            let j = 4 * i
+            let (a, b, c, d) = lane_edge(src[i], src[i + h], src[i + 2 * h], src[i + 3 * h])
+            dst[j] = a
+            dst[j + q] = b
+            dst[j + 2 * q] = c
+            dst[j + 3 * q] = d
+            let k = 1u64
+            while k + 2 <= q {
+                let t0 = w[k]
+                let t1 = w[k + 1]
+                let wb = oct(quad_splat(t0.b), quad_splat(t1.b))
+                let wc = oct(quad_splat(t0.c), quad_splat(t1.c))
+                let wd = oct(quad_splat(t0.d), quad_splat(t1.d))
+                let (x, y, z, u) = oct_radix4(
+                    oct(src[i + k], src[i + k + 1]),
+                    oct(src[i + h + k], src[i + h + k + 1]).mul(wb),
+                    oct(src[i + 2 * h + k], src[i + 2 * h + k + 1]).mul(wc),
+                    oct(src[i + 3 * h + k], src[i + 3 * h + k + 1]).mul(wd))
+                oct_put_pair(x, mut dst, j + k)
+                oct_put_pair(y, mut dst, j + 2 * q + k)
+                oct_store_two(oct_flip_phase(z), mut dst, j + 4 * q - k, j + 4 * q - (k + 1))
+                oct_store_two(oct_flip_phase(u), mut dst, j + 2 * q - k, j + 2 * q - (k + 1))
+                k += 2
+            }
+            if k < q {
+                let (x, y, z, u) = lane_butterfly(
+                    src[i + k], src[i + h + k], src[i + 2 * h + k], src[i + 3 * h + k], Factors { b: quad_splat(w[k].b), c: quad_splat(w[k].c), d: quad_splat(w[k].d) })
+                dst[j + k] = x
+                dst[j + 2 * q + k] = y
+                dst[j + 4 * q - k] = flip_phase(z)
+                dst[j + 2 * q - k] = flip_phase(u)
+            }
+            i += q
+        }
+        return
+    }
+    while i + 2 * q <= h {
+        let s0 = 4 * i
+        let s1 = 4 * (i + q)
+        let d0 = i
+        let d1 = i + q
+        let (a, b, c, d) = wide_lane_unedge(
+            oct(src[s0], src[s1]), oct(src[s0 + q], src[s1 + q]),
+            oct(src[s0 + 2 * q], src[s1 + 2 * q]), oct(src[s0 + 3 * q], src[s1 + 3 * q]))
+        oct_store_two(a, mut dst, d0, d1)
+        oct_store_two(b, mut dst, d0 + h, d1 + h)
+        oct_store_two(c, mut dst, d0 + 2 * h, d1 + 2 * h)
+        oct_store_two(d, mut dst, d0 + 3 * h, d1 + 3 * h)
+        for k in 1..q {
+            let t = w[k]
+            let wb = oct_splat_complex(t.b)
+            let wc = oct_splat_complex(t.c)
+            let wd = oct_splat_complex(t.d)
+            let (x, y, z, u) = wide_lane_reverse(
+                oct(src[s0 + k], src[s1 + k]),
+                oct(src[s0 + 2 * q + k], src[s1 + 2 * q + k]),
+                oct(src[s0 + 4 * q - k], src[s1 + 4 * q - k]),
+                oct(src[s0 + 2 * q - k], src[s1 + 2 * q - k]), wb, wc, wd)
+            oct_store_two(x, mut dst, d0 + k, d1 + k)
+            oct_store_two(y, mut dst, d0 + h + k, d1 + h + k)
+            oct_store_two(z, mut dst, d0 + 2 * h + k, d1 + 2 * h + k)
+            oct_store_two(u, mut dst, d0 + 3 * h + k, d1 + 3 * h + k)
+        }
+        i += 2 * q
+    }
+    while i < h {
+        let j = 4 * i
+        let (a, b, c, d) = lane_unedge(src[j], src[j + q], src[j + 2 * q], src[j + 3 * q])
+        dst[i] = a
+        dst[i + h] = b
+        dst[i + 2 * h] = c
+        dst[i + 3 * h] = d
+        let k = 1u64
+        while k + 2 <= q {
+            let t0 = w[k]
+            let t1 = w[k + 1]
+            let wb = oct(quad_splat(t0.b), quad_splat(t1.b))
+            let wc = oct(quad_splat(t0.c), quad_splat(t1.c))
+            let wd = oct(quad_splat(t0.d), quad_splat(t1.d))
+            let (x, y, z, u) = wide_lane_reverse(
+                oct(src[j + k], src[j + k + 1]),
+                oct(src[j + 2 * q + k], src[j + 2 * q + k + 1]),
+                oct(src[j + 4 * q - k], src[j + 4 * q - (k + 1)]),
+                oct(src[j + 2 * q - k], src[j + 2 * q - (k + 1)]), wb, wc, wd)
+            oct_put_pair(x, mut dst, i + k)
+            oct_put_pair(y, mut dst, i + h + k)
+            oct_put_pair(z, mut dst, i + 2 * h + k)
+            oct_put_pair(u, mut dst, i + 3 * h + k)
+            k += 2
+        }
+        if k < q {
+            let (x, y, z, u) = lane_reverse(
+                src[j + k], src[j + 2 * q + k], src[j + 4 * q - k], src[j + 2 * q - k], Factors { b: quad_splat(w[k].b), c: quad_splat(w[k].c), d: quad_splat(w[k].d) })
+            dst[i + k] = x
+            dst[i + h + k] = y
+            dst[i + 2 * h + k] = z
+            dst[i + 3 * h + k] = u
+        }
+        i += q
+    }
+}
+
+@inline(always)
+priv fn wide_lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
+    requires src.len() == 4 * w.len() && bins.len() == 4 * src.len() + 1 && src.len() > 0 {
+    let q = src.len()
+    let i = 0u64
+    while i + 2 <= w.len() {
+        let k = 4 * i
+        let rev0 = w.len() - 1 - i
+        let other0 = 4 * rev0 + 1
+        let (a, b, c, d) = oct_rows(
+            oct(src[k], src[k + 4]), oct(src[k + 1], src[k + 5]),
+            oct(src[k + 2], src[k + 6]), oct(src[k + 3], src[k + 7]))
+        let w0 = w[i]
+        let w1 = w[i + 1]
+        let (x, y, z, t) = oct_radix4(a, b.mul(oct(w0.b, w1.b)), c.mul(oct(w0.c, w1.c)), d.mul(oct(w0.d, w1.d)))
+        let (x0, x1) = x.split()
+        let (y0, y1) = y.split()
+        let (z0, z1) = oct_flip_phase(oct_reversed_halves(z)).split()
+        let (t0, t1) = oct_flip_phase(oct_reversed_halves(t)).split()
+        x0.scatter(mut bins, k)
+        x1.scatter(mut bins, k + 4)
+        y0.scatter(mut bins, 2 * q + k)
+        y1.scatter(mut bins, 2 * q + k + 4)
+        z0.scatter(mut bins, 3 * q + other0)
+        z1.scatter(mut bins, 3 * q + other0 - 4)
+        t0.scatter(mut bins, q + other0)
+        t1.scatter(mut bins, q + other0 - 4)
+        i += 2
+    }
+    if i < w.len() {
+        let k = 4 * i
+        let rev = w.len() - 1 - i
+        let other = 4 * rev + 1
+        let (a, b, c, d) = rows(src[k], src[k + 1], src[k + 2], src[k + 3])
+        let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i])
+        lane_store(x, mut bins, k)
+        lane_store(y, mut bins, 2 * q + k)
+        lane_store(flip_phase(z.reversed()), mut bins, 3 * q + other)
+        lane_store(flip_phase(t.reversed()), mut bins, q + other)
+    }
+    let a = src[0].re
+    let b = src[0].im
+    let ac = a.lane(0) + a.lane(2)
+    let bd = a.lane(1) + a.lane(3)
+    bins[0] = Complex { re: ac + bd, im: 0.0 }
+    bins[4 * q] = Complex { re: ac - bd, im: 0.0 }
+    bins[2 * q] = Complex { re: a.lane(0) - a.lane(2), im: a.lane(3) - a.lane(1) }
+    let t = (b.lane(1) - b.lane(3)) * 0.5f32.sqrt()
+    let u = (b.lane(1) + b.lane(3)) * 0.5f32.sqrt()
+    bins[q] = Complex { re: b.lane(0) + t, im: -b.lane(2) - u }
+    bins[3 * q] = Complex { re: b.lane(0) - t, im: b.lane(2) - u }
+}
+
+@inline(always)
+priv fn wide_lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
+    requires dst.len() == 4 * w.len() && bins.len() == 4 * dst.len() + 1 && dst.len() > 0 {
+    let q = dst.len()
+    let scale = 1.0f32 / (8 * q).to_f32()
+    let by = std.simd.f32x8.splat(scale)
+    let i = 0u64
+    while i + 2 <= w.len() {
+        let k = 4 * i
+        let rev0 = w.len() - 1 - i
+        let other0 = 4 * rev0 + 1
+        let a0 = oct_gather(bins, k)
+        let b0 = oct_gather(bins, 2 * q + k)
+        let c0 = oct_backward(oct_gather(bins, 3 * q + other0 - 4))
+        let d0 = oct_backward(oct_gather(bins, q + other0 - 4))
+        let w0 = w[i]
+        let w1 = w[i + 1]
+        let (a, b, c, d) = wide_lane_reverse(
+            Oct { re: a0.re * by, im: a0.im * by }, Oct { re: b0.re * by, im: b0.im * by },
+            Oct { re: c0.re * by, im: c0.im * by }, Oct { re: d0.re * by, im: d0.im * by },
+            oct(w0.b, w1.b), oct(w0.c, w1.c), oct(w0.d, w1.d))
+        let (x, y, z, t) = oct_rows(a, b, c, d)
+        let (x0, x1) = x.split()
+        let (y0, y1) = y.split()
+        let (z0, z1) = z.split()
+        let (t0, t1) = t.split()
+        dst[k] = x0
+        dst[k + 1] = y0
+        dst[k + 2] = z0
+        dst[k + 3] = t0
+        dst[k + 4] = x1
+        dst[k + 5] = y1
+        dst[k + 6] = z1
+        dst[k + 7] = t1
+        i += 2
+    }
+    if i < w.len() {
+        let k = 4 * i
+        let rev = w.len() - 1 - i
+        let other = 4 * rev + 1
+        let by4 = std.simd.f32x4.splat(scale)
+        let (a, b, c, d) = lane_reverse(
+            lane_load(bins, k).scaled(by4), lane_load(bins, 2 * q + k).scaled(by4),
+            lane_load(bins, 3 * q + other).reversed().scaled(by4),
+            lane_load(bins, q + other).reversed().scaled(by4), w[i])
+        let (x, y, z, t) = rows(a, b, c, d)
+        dst[k] = x
+        dst[k + 1] = y
+        dst[k + 2] = z
+        dst[k + 3] = t
+    }
+    let dc = bins[0].re * scale
+    let ny = bins[4 * q].re * scale
+    let a = bins[q].scaled(scale)
+    let b = bins[2 * q].scaled(2.0 * scale)
+    let c = bins[3 * q].scaled(scale)
+    let p = a.re - c.re
+    let v = a.im + c.im
+    let root = 2.0f32.sqrt()
+    dst[0] = Quad {
+        re: pick(dc + ny + b.re, dc - ny - b.im, dc + ny - b.re, dc - ny + b.im)
+        im: pick(2.0 * (a.re + c.re), (p - v) * root, 2.0 * (c.im - a.im), (-p - v) * root)
+    }
+}
+
+@inline(never)
+priv fn wide_stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 && a.len() >= 64 {
+    wide_lane_open(input, mut a, p.first)
+    assert p.first == 4 || p.first == 8
+    let q = p.first / 2
+    let offset = 0u64
+    let in_a = true
+    while offset < p.factors.len() {
+        let w = p.factors[offset..offset + q]
+        if in_a { wide_lane_pass(a, mut b, w, false) } else { wide_lane_pass(b, mut a, w, false) }
+        in_a = !in_a
+        offset += q
+        q *= 4
+    }
+    if in_a { wide_lane_finish(a, p.final_pass, mut bins) } else { wide_lane_finish(b, p.final_pass, mut bins) }
+}
+
+@inline(never)
+priv fn wide_stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 && a.len() >= 64 {
+    wide_lane_start(bins, p.final_pass, mut a)
+    let q = a.len() / 4
+    let offset = p.factors.len()
+    let in_a = true
+    while offset > 0 {
+        assert q > 0
+        let w = p.factors[offset - q..offset]
+        if in_a { wide_lane_pass(a, mut b, w, true) } else { wide_lane_pass(b, mut a, w, true) }
+        in_a = !in_a
+        offset -= q
+        q /= 4
+    }
+    if in_a { wide_lane_close(a, mut output, p.first) } else { wide_lane_close(b, mut output, p.first) }
+}

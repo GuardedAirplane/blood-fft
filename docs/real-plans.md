@@ -109,6 +109,45 @@ Other rows use the plan’s worker buffers. Parallel plans still reserve these b
 
 Custom Dispatch providers should pass the dimension unchanged to `Worker.lines`. It borrows the input for the duration of the call. Check `plane_size()` before using `planes`. A zero size requests the line path. The low-level `forward_rows` and `inverse_rows` methods are for adapters with complete tiles and `local_rows()` true. The plan validates batch endpoints before dispatch. During a grid inverse, use `scatter_tile` or `planes` to project row endpoints after the last outer transform. Pass the original dimension through to these methods, including when splitting a row across tiles.
 
+### Keeping workers awake
+
+`fft.parallel.Pool` parks its workers between rounds. That suits occasional transforms, but on small and medium workloads waking them can cost more than the transform saves. The optional `fft.team` package keeps a small team awake while you run many transforms in a row. It is new in this checkout and not in a tagged release yet.
+
+```sh
+blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path team --name fft.team --caps Scheduler --allow-ffi
+```
+
+Add `.Scheduler` to `caps` and `ffi: Ffi { symbols: [] }` to the application's own package. Open one team around the whole processing loop, because starting it costs far more than a round. Use `On` for f64 plans and `OnSingle` for f32.
+
+```blood development
+test "many transforms on one team" {
+    provide { std.tasks.PoolTasks, fft.team.Gang } {
+        let planner = fft.real.single.Planner.batch(1024, 64, 4, fft.default_profile(), true)?
+        let plan = planner.parallel()?
+        let input = Vec.filled(plan.len(), 1.0f32)
+        let bins = Vec.filled(plan.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
+        let output = Vec.filled(plan.len(), 0.0f32)
+        fft.team.run(4) { team =>
+            provide { fft.team.OnSingle(team) } {
+                for _ in 0..100 {
+                    plan.forward(input, mut bins)?
+                    plan.inverse(bins, mut output)?
+                }
+            }
+        }
+        assert bins[513].re == 1024.0 && (output[0] - 1.0).abs() < 0.00001
+    }
+}
+```
+
+The last argument of `Planner.batch` and `Planner.grid` tells Instant that the workers stay awake. It then uses four workers from 3,072 samples in a batch and 6,144 in a grid. Without it, those limits are 32,768 and 65,536 samples.
+
+A waiting worker keeps its core busy for up to 1 ms and then parks. Set `fft.team.Options { spin_ns: ... }` to change that. The team is a poor fit when transforms are far apart or other threads need the same cores. `run` joins every worker before it returns, also when the body fails.
+
+**Limits.** [One C file](../team/gang.c) holds the atomic words that start and finish a round, so the package needs `allow_ffi`. A trap inside a transform's tile ends the whole process, also in a native library where `fft.parallel` would recover. Tiles write different elements of one shared slice, which the compiler cannot check for this provider. The tests compare every result with the serial plan bit for bit on one to eight workers and run under ThreadSanitizer. In WebAssembly a team has one worker.
+
+Because its tasks can share an output, a team transforms strided grid axes in place and finishes large binary rows in two rounds instead of three. A custom `Dispatch` provider with the same property can return true from `shared_output()` and implement [the calls that follow it](../fft/real/dispatch.blood).
+
 ### Combining grid stages
 
 In this checkout, the standard adapter can run a real row transform and the first complex axis on the same task when each worker can take a whole plane. On inverse grids it can scatter directly into a local buffer and finish the remaining transforms there. For a 32 × 64 × 128 grid with four workers, this reduces the forward pass from four scheduling rounds to three and the inverse from four to two. Larger tiles use the existing separate passes. The plan still reserves staging for those passes.

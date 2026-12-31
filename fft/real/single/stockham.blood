@@ -27,7 +27,7 @@ priv fn prefer_stockham(n: u64, cpu: fft.Cpu) -> bool {
     if n < 128 || fft.split_products() { return false }
     if cpu is .Neon { return n * std.mem.size_of<f32>() <= 32768 }
     if cpu.vector_bytes() >= 32 {
-        return n <= (if std.mem.size_of<f32>() == 4 { 512u64 } else { 1024u64 })
+        return n <= (if fft.eight_lanes() { 2048u64 } else { 512u64 })
     }
     false
 }
@@ -323,6 +323,12 @@ priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32]
         if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
             return stockham_512_forward(p, mut a, mut b, input, mut bins)
         }
+        if a.len() == 128 && p.factors.len() == 42 && p.final_pass.len() == 32 {
+            return stockham_1024_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() == 256 && p.factors.len() == 84 && p.final_pass.len() == 64 {
+            return stockham_2048_forward(p, mut a, mut b, input, mut bins)
+        }
         if a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
     }
     lane_open(input, mut a, p.first)
@@ -348,6 +354,12 @@ priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Compl
         }
         if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
             return stockham_512_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() == 128 && p.factors.len() == 42 && p.final_pass.len() == 32 {
+            return stockham_1024_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() == 256 && p.factors.len() == 84 && p.final_pass.len() == 64 {
+            return stockham_2048_inverse(p, mut a, mut b, bins, mut output)
         }
         if a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
     }

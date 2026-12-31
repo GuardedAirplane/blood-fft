@@ -1055,7 +1055,7 @@ priv fn parallel_lines(d: GridAxis, mut data: [Complex], mut pool: [Worker], inv
     let chunk = ceiling(lines, pool.len())
     let used = ceiling(lines, chunk)
     let single_plane = lines == d.stride
-    if source.is_empty() && project == 0 && Dispatch.shared_columns() {
+    if source.is_empty() && project == 0 && Dispatch.shared_output() {
         let pass = Dimension { plan: d, source, single_plane, project }
         let plane = pass.plane_size()
         // Whole planes are contiguous. Split them first when there are enough.

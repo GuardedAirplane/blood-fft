@@ -60,7 +60,19 @@ pub layer OnSingle(team: Team): fft.real.single.Dispatch needs { Gang } {
     }
 
     // Tasks here write through one borrowed slice already. See `split`.
-    fn shared_columns() -> bool { true }
+    fn shared_output() -> bool { true }
+
+    fn finish_bins(s: fft.real.single.Round, mut out: [fft.real.single.Complex]) {
+        split(team, team.width(), s.tiles(), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.finish_bins(i, mut out) }
+        })
+    }
+
+    fn finish_samples(s: fft.real.single.Round, mut out: [f32]) {
+        split(team, team.width(), s.tiles(), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.finish_samples(i, mut out) }
+        })
+    }
 
     fn columns(d: fft.real.single.Dimension, mut data: [fft.real.single.Complex], mut pool: [fft.real.single.Worker], inverse: bool) {
         split(team, pool.len(), pool.len(), 1, |from: u64, to: u64| -> () {

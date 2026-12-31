@@ -11,6 +11,8 @@ pub struct Round {
     priv table: view Packed
     priv columns: u64
     priv inverse: bool
+    /// Open into the workspace and join straight into the destination.
+    priv direct: bool
     /// The samples or the bins hold either the caller's input or, once it
     /// has been transformed, the finished columns inside its destination.
     priv samples: [f32]
@@ -150,6 +152,13 @@ impl PacketCell for Complex {
         Quad { re: pick(q.re.lane(0), q.im.lane(0), q.re.lane(1), q.im.lane(1))
                im: pick(q.re.lane(2), q.im.lane(2), q.re.lane(3), q.im.lane(3)) }
     }
+}
+
+impl PacketCell for Quad {
+    @inline(always)
+    fn put(q: Quad, mut out: [Quad], at: u64) { out[at] = q }
+    @inline(always)
+    fn take(x: [Quad], at: u64) -> Quad { x[at] }
 }
 
 @inline(always)
@@ -383,103 +392,130 @@ priv fn join_column<V: Packet + std.Copy + std.Storable, T: PacketCell>(p: Packe
 
 /// Tile s holds the s-th eighth of every spectrum row and its mirror image,
 /// alternating between the two. Both ends of a real split stay in one task.
-priv fn Round.join_tile(s: Round, index: u64, mut out: [Quad]) {
-    if s.columns == 64 { return s.join_small(index, mut out) }
-    if s.columns == 256 { return s.join_medium(index, mut out) }
-    s.join_large(index, mut out)
+priv fn Round.join_tile<S: PacketCell, T: PacketCell>(s: Round, x: [S], index: u64, mut out: [T]) {
+    if s.columns == 64 { return s.join_small(x, index, mut out) }
+    if s.columns == 256 { return s.join_medium(x, index, mut out) }
+    s.join_large(x, index, mut out)
 }
 
 @inline(never)
-priv fn Round.join_small(s: Round, index: u64, mut out: [Quad]) {
+priv fn Round.join_small<S: PacketCell, T: PacketCell>(s: Round, x: [S], index: u64, mut out: [T]) {
     let zero = empty_band()
     let a = [zero; 64]
     let b = [zero; 64]
     let c = [zero; 64]
     let d = [zero; 64]
-    s.join_band(index, mut a, mut b, mut c, mut d, mut out)
+    s.join_band(x, index, mut a, mut b, mut c, mut d, mut out)
 }
 
 @inline(never)
-priv fn Round.join_medium(s: Round, index: u64, mut out: [Quad]) {
+priv fn Round.join_medium<S: PacketCell, T: PacketCell>(s: Round, x: [S], index: u64, mut out: [T]) {
     let zero = empty_band()
     let a = [zero; 256]
     let b = [zero; 256]
     let c = [zero; 256]
     let d = [zero; 256]
-    s.join_band(index, mut a, mut b, mut c, mut d, mut out)
+    s.join_band(x, index, mut a, mut b, mut c, mut d, mut out)
 }
 
 @inline(never)
-priv fn Round.join_large(s: Round, index: u64, mut out: [Quad]) {
+priv fn Round.join_large<S: PacketCell, T: PacketCell>(s: Round, x: [S], index: u64, mut out: [T]) {
     let zero = empty_band()
     let a = [zero; 1024]
     let b = [zero; 1024]
     let c = [zero; 1024]
     let d = [zero; 1024]
-    s.join_band(index, mut a, mut b, mut c, mut d, mut out)
+    s.join_band(x, index, mut a, mut b, mut c, mut d, mut out)
+}
+
+/// Where one task's join leaves its packets. A task owns `strip` packets at
+/// each end of every row. Its own tile keeps them together. In a complete
+/// destination they go to their final places.
+@derive(Copy)
+priv struct Band { direct: bool, block: u64, strip: u64, first: u64 }
+
+@inline(always)
+priv fn Band.near(b: Band, row: u64, i: u64) -> u64 {
+    if b.direct { row * b.block + b.first + i } else { 2 * row * b.strip + i }
+}
+
+@inline(always)
+priv fn Band.far(b: Band, row: u64, i: u64) -> u64 {
+    if b.direct { row * b.block + b.block - 1 - b.first - i } else { (2 * row + 1) * b.strip + b.strip - 1 - i }
+}
+
+@inline(always)
+priv fn deliver<V: Packet + std.Copy + std.Storable, T: PacketCell>(q: V, mut out: [T], at: u64) {
+    let cells = [quad_zero(); 2]
+    Packet.finish(q, mut cells, 0)
+    if lanes<V>() == 4 { return PacketCell.put(cells[0], mut out, at) }
+    PacketCell.put(cells[0], mut out, 2 * at)
+    PacketCell.put(cells[1], mut out, 2 * at + 1)
 }
 
 /// Walk inward from both ends of each row. A mirrored packet takes lane zero
 /// from the following packet, so keep one column of lookahead on each side.
 @inline(always)
-priv fn Round.join_band<V: Packet + std.Copy + std.Storable>(s: Round, index: u64, mut here: [V], mut next: [V],
-                                               mut far: [V], mut wrap: [V], mut out: [Quad]) {
+priv fn Round.join_band<V: Packet + std.Copy + std.Storable, S: PacketCell, T: PacketCell>(
+    s: Round, x: [S], index: u64, mut here: [V], mut next: [V], mut far: [V], mut wrap: [V], mut out: [T]) {
     let l = lanes<V>()
     let c = here.len()
     let block = s.table.size / c / l
     let strip = block / 8
     let first = index * strip
+    let band = Band { direct: std.mem.size_of<T>() < std.mem.size_of<Quad>(), block, strip, first }
     assert strip % 2 == 0
     if s.inverse {
         for i in 0..strip {
-            join_column(s.table, s.samples, first + i, mut here)
-            join_column(s.table, s.samples, block - 1 - first - i, mut far)
+            join_column(s.table, x, first + i, mut here)
+            join_column(s.table, x, block - 1 - first - i, mut far)
             for row in 0..c {
-                Packet.finish(Packet.exchange(here[row]), mut out, (2 * row * strip + i) * l / 4)
-                Packet.finish(Packet.exchange(far[row]), mut out, ((2 * row + 1) * strip + strip - 1 - i) * l / 4)
+                deliver(Packet.exchange(here[row]), mut out, band.near(row, i))
+                deliver(Packet.exchange(far[row]), mut out, band.far(row, i))
             }
         }
         return
     }
-    join_column(s.table, s.bins, first, mut here)
+    join_column(s.table, x, first, mut here)
     if first == 0 {
         // The packet after the last one starts the following row.
         for row in 0..c { wrap[row] = here[(row + 1) % c] }
     } else {
-        join_column(s.table, s.bins, block - first, mut wrap)
+        join_column(s.table, x, block - first, mut wrap)
     }
     // Exchange the roles of the buffers instead of moving their contents.
     for pair in 0..strip / 2 {
         let i = 2 * pair
         let low = first + i
-        join_column(s.table, s.bins, block - 1 - low, mut far)
-        join_column(s.table, s.bins, low + 1, mut next)
-        split_rows(here, next, far, wrap, s.table.turns, low, mut out, i)
-        join_column(s.table, s.bins, block - 2 - low, mut wrap)
-        join_column(s.table, s.bins, low + 2, mut here)
-        split_rows(next, here, wrap, far, s.table.turns, low + 1, mut out, i + 1)
+        join_column(s.table, x, block - 1 - low, mut far)
+        join_column(s.table, x, low + 1, mut next)
+        split_rows(here, next, far, wrap, s.table.turns, band, mut out, i)
+        join_column(s.table, x, block - 2 - low, mut wrap)
+        join_column(s.table, x, low + 2, mut here)
+        split_rows(next, here, wrap, far, s.table.turns, band, mut out, i + 1)
     }
 }
 
 /// Split both packets of a row against their mirrors in the opposite row.
 @inline(always)
-priv fn split_rows<V: Packet + std.Copy + std.Storable>(here: [V], next: [V], far: [V], wrap: [V], turns: [Quad],
-                                         low: u64, mut out: [Quad], i: u64) {
-    let l = lanes<V>()
+priv fn split_rows<V: Packet + std.Copy + std.Storable, T: PacketCell>(
+    here: [V], next: [V], far: [V], wrap: [V], turns: [Quad], band: Band, mut out: [T], i: u64) {
     let c = here.len()
-    let strip = out.len() * 4 / l / (2 * c)
-    let block = 8 * strip
+    let block = band.block
+    let low = band.first + i
     let high = block - 1 - low
+    // Bins above the middle one move up by one. It starts the upper rows.
+    let skip = if band.direct { 1u64 } else { 0u64 }
     assert next.len() == c && far.len() == c && wrap.len() == c
-    assert i < strip && low < block
+    assert i < band.strip && low < block && skip <= out.len()
     for row in 0..c / 2 {
         let back = c - 1 - row
         let (a, b) = Packet.unmix(here[row], Packet.mirror(far[back], wrap[back]), Packet.roots(turns, block * row + low), 0.5, false)
         let (d, e) = Packet.unmix(far[row], Packet.mirror(here[back], next[back]), Packet.roots(turns, block * row + high), 0.5, false)
-        Packet.finish(a, mut out, (2 * row * strip + i) * l / 4)
-        Packet.finish(d, mut out, ((2 * row + 1) * strip + strip - 1 - i) * l / 4)
-        Packet.finish(Packet.backward(e), mut out, (2 * back * strip + i) * l / 4)
-        Packet.finish(Packet.backward(b), mut out, ((2 * back + 1) * strip + strip - 1 - i) * l / 4)
+        deliver(a, mut out, band.near(row, i))
+        deliver(d, mut out, band.far(row, i))
+        deliver(Packet.backward(e), mut out[skip..], band.near(back, i))
+        deliver(Packet.backward(b), mut out[skip..], band.far(back, i))
     }
 }
 
@@ -548,28 +584,50 @@ pub fn Round.samples_tile(s: Round, index: u64, chunk: u64, mut out: [f32]) {
 }
 
 /// Fill one tile of the plan's workspace.
-pub fn Round.packets_tile(s: Round, index: u64, mut out: [Quad]) { s.join_tile(index, mut out) }
+pub fn Round.packets_tile(s: Round, index: u64, mut out: [Quad]) {
+    if s.direct { s.open(index, mut out) }
+    else if s.inverse { s.join_tile(s.samples, index, mut out) }
+    else { s.join_tile(s.bins, index, mut out) }
+}
+
+/// Tiles in every round.
+pub fn Round.tiles(_s: Round) -> u64 { TILES }
+
+/// Write one task's share of a complete destination. Tasks with different
+/// indices never write the same element.
+pub fn Round.finish_bins(s: Round, index: u64, mut out: [Complex])
+    requires out.len() == s.table.size + 1 { s.join_tile(s.packets, index, mut out) }
+
+pub fn Round.finish_samples(s: Round, index: u64, mut out: [f32])
+    requires out.len() == 2 * s.table.size { s.join_tile(s.packets, index, mut out) }
 
 /// The one bin that pairs with itself has no place in the joined tiles.
 @inline(never)
-priv fn middle_bin(p: Packed, columns: u64, bins: [Complex]) -> Complex requires columns <= 1024 {
+priv fn middle_bin<S: PacketCell>(p: Packed, columns: u64, x: [S]) -> Complex requires columns <= 1024 {
     let zero = empty_band()
     let line = [zero; 1024]
-    join_column(p, bins, 0, mut line[..columns])
+    join_column(p, x, 0, mut line[..columns])
     low_bin(Packet.head(line[columns / 2]))
 }
 
 /// Three rounds of four tiles. The destination doubles as the first
 /// workspace, so a parallel plan needs no more memory than a serial one.
+/// Two rounds are enough when tasks can share the destination.
 priv fn stepped_forward(p: Packed, columns: u64, mut work: [Quad], input: [f32], mut bins: [Complex]) needs { Dispatch }
     requires bins.len() == p.size + 1 && p.size == 4 * work.len() {
     let m = p.size
-    let step = Round { table: p, columns, inverse: false, samples: input, bins: [], packets: [] }
+    let direct = Dispatch.shared_output()
+    let step = Round { table: p, columns, inverse: false, direct, samples: input, bins: [], packets: [] }
+    if direct {
+        Dispatch.step_packets(step, mut work, work.len() / TILES)
+        Dispatch.finish_bins(Round { table: p, columns, inverse: false, direct, samples: [], bins: [], packets: work }, mut bins)
+        return store_center(mut bins, m / 2, middle_bin(p, columns, work))
+    }
     Dispatch.step_bins(step, mut bins[..m], m / TILES)
     let middle = middle_bin(p, columns, bins[..m])
-    let join = Round { table: p, columns, inverse: false, samples: [], bins: bins[..m], packets: [] }
+    let join = Round { table: p, columns, inverse: false, direct, samples: [], bins: bins[..m], packets: [] }
     Dispatch.step_packets(join, mut work, work.len() / TILES)
-    let close = Round { table: p, columns, inverse: false, samples: [], bins: [], packets: work }
+    let close = Round { table: p, columns, inverse: false, direct, samples: [], bins: [], packets: work }
     Dispatch.step_bins(close, mut bins, m / TILES + 4)
     store_center(mut bins, m / 2, middle)
 }
@@ -577,10 +635,15 @@ priv fn stepped_forward(p: Packed, columns: u64, mut work: [Quad], input: [f32],
 priv fn stepped_inverse(p: Packed, columns: u64, mut work: [Quad], bins: [Complex], mut output: [f32]) needs { Dispatch }
     requires output.len() == 2 * p.size && p.size == 4 * work.len() {
     let chunk = output.len() / TILES
-    let step = Round { table: p, columns, inverse: true, samples: [], bins, packets: [] }
+    let direct = Dispatch.shared_output()
+    let step = Round { table: p, columns, inverse: true, direct, samples: [], bins, packets: [] }
+    if direct {
+        Dispatch.step_packets(step, mut work, work.len() / TILES)
+        return Dispatch.finish_samples(Round { table: p, columns, inverse: true, direct, samples: [], bins: [], packets: work }, mut output)
+    }
     Dispatch.step_samples(step, mut output, chunk)
-    let join = Round { table: p, columns, inverse: true, samples: output, bins: [], packets: [] }
+    let join = Round { table: p, columns, inverse: true, direct, samples: output, bins: [], packets: [] }
     Dispatch.step_packets(join, mut work, work.len() / TILES)
-    let close = Round { table: p, columns, inverse: true, samples: [], bins: [], packets: work }
+    let close = Round { table: p, columns, inverse: true, direct, samples: [], bins: [], packets: work }
     Dispatch.step_samples(close, mut output, chunk)
 }

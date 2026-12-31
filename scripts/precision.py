@@ -218,6 +218,54 @@ def single_grid(source: str) -> str:
     return source
 
 
+def single_lib(source: str) -> str:
+    """Use eight-lane Oct passes on Quad buffers when fused products are enabled."""
+    return insert_hooks(source, {
+        "priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {\n    let span = twiddles.len()": """priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {
+    if !fft.split_products() { return oct_join(mut x, twiddles) }
+    let span = twiddles.len()""",
+        "priv fn combine(mut x: [Quad], twiddles: [Factors]) {\n    let size = 4 * twiddles.len()": """priv fn combine(mut x: [Quad], twiddles: [Factors]) {
+    if !fft.split_products() { return oct_combine(mut x, twiddles) }
+    let size = 4 * twiddles.len()""",
+        "priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {\n    let high = x.len() - w.len()": """priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {
+    if !fft.split_products() { return oct_divide_four(mut x, w) }
+    let high = x.len() - w.len()""",
+        "priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])\n    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0\n    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {\n    let n = w.len()": """priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
+    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
+    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
+    if !fft.split_products() { return oct_join_spectrum(x, w, turns, mut bins) }
+    let n = w.len()""",
+        "priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])\n    requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {\n    let high = x.len() - w.len()": """priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])
+    requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
+    if !fft.split_products() { return oct_join_output(x, w, mut output) }
+    let high = x.len() - w.len()""",
+        "            .Two(w) => {\n                let width = 2 * w.len()": """            .Two(w) => {
+                if !fft.split_products() { oct_packet_two_all(mut work, w, reverse); continue }
+                let width = 2 * w.len()""",
+        "            .Three(w) => {\n                let width = 3 * w.len()": """            .Three(w) => {
+                if !fft.split_products() { oct_packet_three_all(mut work, w, reverse); continue }
+                let width = 3 * w.len()""",
+        "            .Five(w) => {\n                let width = 5 * w.len()": """            .Five(w) => {
+                if !fft.split_products() { oct_packet_five_all(mut work, w, reverse); continue }
+                let width = 5 * w.len()""",
+        "            .Seven(w) => {\n                let width = 7 * w.len()": """            .Seven(w) => {
+                if !fft.split_products() { oct_packet_seven_all(mut work, w, reverse); continue }
+                let width = 7 * w.len()""",
+        "                if reverse {\n                    let width = 4 * w.len()": """                if reverse {
+                    if !fft.split_products() { oct_divide_four_all(mut work, w); continue }
+                    let width = 4 * w.len()""",
+        "        let start = 0u64\n        while start < work.len() {\n            divide_four(mut work[start..start + width], w)\n            start += width\n        }": """        if !fft.split_products() {
+            oct_divide_four_all(mut work, w)
+        } else {
+            let start = 0u64
+            while start < work.len() {
+                divide_four(mut work[start..start + width], w)
+                start += width
+            }
+        }""",
+    })
+
+
 def insert_hooks(source: str, hooks: dict[str, str]) -> str:
     for anchor, replacement in hooks.items():
         if source.count(anchor) != 1:
@@ -237,6 +285,8 @@ def main():
                 ROOT / "parallel/stream.blood", ROOT / "tune/search.blood", ROOT / "cache/file.blood"]:
         dest = src.parent / "single" / src.name
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
+        if src == real / "lib.blood":
+            rendered = single_lib(rendered)
         if src == real / "plan.blood":
             rendered = single_plan(rendered)
         if src == real / "grid.blood":

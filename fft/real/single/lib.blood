@@ -356,6 +356,7 @@ priv fn eight(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: 
 /// Combine four neighbouring transforms, one factor block to each of theirs.
 @inline(always)
 priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {
+    if !fft.split_products() { return oct_join(mut x, twiddles) }
     let span = twiddles.len()
     let high = x.len() - span
     let middle = high - span
@@ -376,6 +377,7 @@ priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddle
 /// Apply `join` to each group in turn.
 @inline(always)
 priv fn combine(mut x: [Quad], twiddles: [Factors]) {
+    if !fft.split_products() { return oct_combine(mut x, twiddles) }
     let size = 4 * twiddles.len()
     let base = 0u64
     while base < x.len() {
@@ -547,6 +549,7 @@ priv fn joined(x: [Quad], w: [Factors], k: u64) -> (Quad, Quad, Quad, Quad)
 priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
     requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
     requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
+    if !fft.split_products() { return oct_join_spectrum(x, w, turns, mut bins) }
     let n = w.len()
     let (a, b, c, d) = joined(x, w, 0)
     let middle = low_bin(c)
@@ -574,6 +577,7 @@ priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex
 /// avoids writing a full transform back to scratch and reading it again.
 priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
+    if !fft.split_products() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()
     let mid = high - w.len()
     let low = mid - w.len()
@@ -1461,6 +1465,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
             .Bare(r, roots) => bare_pass(r, roots, mut work)
             .Paired(p) => paired_pass(p, mut work, reverse)
             .Two(w) => {
+                if !fft.split_products() { oct_packet_two_all(mut work, w, reverse); continue }
                 let width = 2 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1469,6 +1474,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
                 }
             }
             .Seven(w) => {
+                if !fft.split_products() { oct_packet_seven_all(mut work, w, reverse); continue }
                 let width = 7 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1477,6 +1483,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
                 }
             }
             .Three(w) => {
+                if !fft.split_products() { oct_packet_three_all(mut work, w, reverse); continue }
                 let width = 3 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1486,6 +1493,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
             }
             .Four(w) => {
                 if reverse {
+                    if !fft.split_products() { oct_divide_four_all(mut work, w); continue }
                     let width = 4 * w.len()
                     let start = 0u64
                     while start < work.len() {
@@ -1495,6 +1503,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
                 } else { combine(mut work, w) }
             }
             .Five(w) => {
+                if !fft.split_products() { oct_packet_five_all(mut work, w, reverse); continue }
                 let width = 5 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1572,6 +1581,7 @@ priv fn inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
 
 @inline(always)
 priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {
+    if !fft.split_products() { return oct_divide_four(mut x, w) }
     let high = x.len() - w.len()
     let mid = high - w.len()
     let low = mid - w.len()
@@ -1656,10 +1666,14 @@ priv fn reverse_passes(p: Packed, mut work: [Quad]) {
     while at > 0 {
         let span = width / 4
         let w = p.twiddles[at - span..at]
-        let start = 0u64
-        while start < work.len() {
-            divide_four(mut work[start..start + width], w)
-            start += width
+        if !fft.split_products() {
+            oct_divide_four_all(mut work, w)
+        } else {
+            let start = 0u64
+            while start < work.len() {
+                divide_four(mut work[start..start + width], w)
+                start += width
+            }
         }
         at -= span
         width = span

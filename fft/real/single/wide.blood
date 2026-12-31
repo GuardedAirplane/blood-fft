@@ -1406,3 +1406,494 @@ priv fn smooth_inverse_rows_wide(q: SmoothPlan, n: u64, size: u64, bins: [Comple
     if size <= 128 { return smooth_inverse_wide_128(q, n, size, bins, mut output) }
     smooth_inverse_wide_512(q, n, size, bins, mut output)
 }
+
+/// Pair two consecutive Quad packets (or two adjacent groups sharing twiddles)
+/// into one eight-lane Oct for single-precision packet passes on wide CPUs.
+@inline(always)
+priv fn oct_put_pair(z: Oct, mut x: [Quad], at: u64) requires at + 1 < x.len() {
+    let (a, b) = z.split()
+    x[at] = a
+    x[at + 1] = b
+}
+
+@inline(always)
+priv fn oct_store_two(z: Oct, mut x: [Quad], a0: u64, a1: u64) requires a0 < x.len() && a1 < x.len() {
+    let (a, b) = z.split()
+    x[a0] = a
+    x[a1] = b
+}
+
+@inline(always)
+priv fn oct_join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {
+    let span = twiddles.len()
+    let high = x.len() - span
+    let middle = high - span
+    let low = middle - span
+    let k = 0u64
+    while k + 2 <= span {
+        let w0 = twiddles[k]
+        let w1 = twiddles[k + 1]
+        let a = oct(x[k], x[k + 1])
+        let d = oct(x[k + high], x[k + 1 + high]).mul(oct(w0.d, w1.d))
+        let c = oct(x[k + middle], x[k + 1 + middle]).mul(oct(w0.c, w1.c))
+        let b = oct(x[k + low], x[k + 1 + low]).mul(oct(w0.b, w1.b))
+        let (y0, y1, y2, y3) = oct_radix4(a, b, c, d)
+        oct_put_pair(y0, mut x, k)
+        oct_put_pair(y1, mut x, k + low)
+        oct_put_pair(y2, mut x, k + middle)
+        oct_put_pair(y3, mut x, k + high)
+        k += 2
+    }
+    if k < span {
+        let w = twiddles[k]
+        let d = x[k + high].times(w.d)
+        let c = x[k + middle].times(w.c)
+        let b = x[k + low].times(w.b)
+        let (y0, y1, y2, y3) = four(x[k], b, c, d)
+        x[k] = y0
+        x[k + low] = y1
+        x[k + middle] = y2
+        x[k + high] = y3
+    }
+}
+
+@inline(always)
+priv fn oct_combine(mut x: [Quad], twiddles: [Factors]) {
+    let span = twiddles.len()
+    let size = 4 * span
+    let base = 0u64
+    if size <= 256 {
+        while base + 2 * size <= x.len() {
+            let p0 = base
+            let p1 = base + size
+            for k in 0..span {
+                let w = twiddles[k]
+                let a = oct(x[p0 + k], x[p1 + k])
+                let d = oct(x[p0 + k + 3 * span], x[p1 + k + 3 * span]).mul(oct_dup(w.d))
+                let c = oct(x[p0 + k + 2 * span], x[p1 + k + 2 * span]).mul(oct_dup(w.c))
+                let b = oct(x[p0 + k + span], x[p1 + k + span]).mul(oct_dup(w.b))
+                let (y0, y1, y2, y3) = oct_radix4(a, b, c, d)
+                oct_store_two(y0, mut x, p0 + k, p1 + k)
+                oct_store_two(y1, mut x, p0 + k + span, p1 + k + span)
+                oct_store_two(y2, mut x, p0 + k + 2 * span, p1 + k + 2 * span)
+                oct_store_two(y3, mut x, p0 + k + 3 * span, p1 + k + 3 * span)
+            }
+            base += 2 * size
+        }
+    }
+    while base < x.len() {
+        oct_join(mut x[base..base + size], twiddles)
+        base += size
+    }
+}
+
+@inline(always)
+priv fn oct_divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {
+    let span = w.len()
+    let high = x.len() - span
+    let mid = high - span
+    let low = mid - span
+    let k = 0u64
+    while k + 2 <= span {
+        let w0 = w[k]
+        let w1 = w[k + 1]
+        let (a, b, c, d) = oct_radix4(
+            oct(x[k], x[k + 1]),
+            oct(x[k + low], x[k + 1 + low]),
+            oct(x[k + mid], x[k + 1 + mid]),
+            oct(x[k + high], x[k + 1 + high]))
+        oct_put_pair(a, mut x, k)
+        oct_put_pair(b.mul(oct(w0.b, w1.b)), mut x, k + low)
+        oct_put_pair(c.mul(oct(w0.c, w1.c)), mut x, k + mid)
+        oct_put_pair(d.mul(oct(w0.d, w1.d)), mut x, k + high)
+        k += 2
+    }
+    if k < span {
+        let (a, b, c, d) = four(x[k], x[k + low], x[k + mid], x[k + high])
+        x[k] = a
+        x[k + low] = b.times(w[k].b)
+        x[k + mid] = c.times(w[k].c)
+        x[k + high] = d.times(w[k].d)
+    }
+}
+
+@inline(always)
+priv fn oct_divide_four_all(mut work: [Quad], w: [Factors]) {
+    let span = w.len()
+    let width = 4 * span
+    let start = 0u64
+    if width <= 256 {
+        while start + 2 * width <= work.len() {
+            let p0 = start
+            let p1 = start + width
+            for k in 0..span {
+                let f = w[k]
+                let (a, b, c, d) = oct_radix4(
+                    oct(work[p0 + k], work[p1 + k]),
+                    oct(work[p0 + k + span], work[p1 + k + span]),
+                    oct(work[p0 + k + 2 * span], work[p1 + k + 2 * span]),
+                    oct(work[p0 + k + 3 * span], work[p1 + k + 3 * span]))
+                oct_store_two(a, mut work, p0 + k, p1 + k)
+                oct_store_two(b.mul(oct_dup(f.b)), mut work, p0 + k + span, p1 + k + span)
+                oct_store_two(c.mul(oct_dup(f.c)), mut work, p0 + k + 2 * span, p1 + k + 2 * span)
+                oct_store_two(d.mul(oct_dup(f.d)), mut work, p0 + k + 3 * span, p1 + k + 3 * span)
+            }
+            start += 2 * width
+        }
+    }
+    while start < work.len() {
+        oct_divide_four(mut work[start..start + width], w)
+        start += width
+    }
+}
+
+@inline(always)
+priv fn oct_packet_two(mut x: [Quad], w: [Quad], reverse: bool) requires x.len() == 2 * w.len() {
+    let n = w.len()
+    let right = x.len() - n
+    let k = 0u64
+    while k + 2 <= n {
+        let tw = oct(w[k], w[k + 1])
+        let a = oct(x[k], x[k + 1])
+        let b = turn8(oct(x[k + right], x[k + 1 + right]), tw, !reverse)
+        oct_put_pair(a.add(b), mut x, k)
+        oct_put_pair(turn8(a.sub(b), tw, reverse), mut x, k + right)
+        k += 2
+    }
+    if k < n {
+        let a = x[k]
+        let b = rotated(x[k + right], w[k], !reverse)
+        x[k] = a.plus(b)
+        x[k + right] = rotated(a.minus(b), w[k], reverse)
+    }
+}
+
+@inline(always)
+priv fn oct_packet_two_all(mut work: [Quad], w: [Quad], reverse: bool) {
+    let n = w.len()
+    let width = 2 * n
+    let start = 0u64
+    if width <= 256 {
+        while start + 2 * width <= work.len() {
+            let p0 = start
+            let p1 = start + width
+            for k in 0..n {
+                let tw = oct_dup(w[k])
+                let a = oct(work[p0 + k], work[p1 + k])
+                let b = turn8(oct(work[p0 + k + n], work[p1 + k + n]), tw, !reverse)
+                oct_store_two(a.add(b), mut work, p0 + k, p1 + k)
+                oct_store_two(turn8(a.sub(b), tw, reverse), mut work, p0 + k + n, p1 + k + n)
+            }
+            start += 2 * width
+        }
+    }
+    while start < work.len() {
+        oct_packet_two(mut work[start..start + width], w, reverse)
+        start += width
+    }
+}
+
+@inline(always)
+priv fn oct_packet_three(mut x: [Quad], w: [ThreeFactors], reverse: bool) requires x.len() == 3 * w.len() {
+    let n = w.len()
+    let at2 = x.len() - n
+    let at1 = at2 - n
+    let k = 0u64
+    while k + 2 <= n {
+        let wb = oct(w[k].b, w[k + 1].b)
+        let wc = oct(w[k].c, w[k + 1].c)
+        let a = oct(x[k], x[k + 1])
+        let b = turn8(oct(x[k + at1], x[k + 1 + at1]), wb, !reverse)
+        let c = turn8(oct(x[k + at2], x[k + 1 + at2]), wc, !reverse)
+        let (y0, y1, y2) = oct_radix3(a, b, c)
+        oct_put_pair(y0, mut x, k)
+        oct_put_pair(turn8(y1, wb, reverse), mut x, k + at1)
+        oct_put_pair(turn8(y2, wc, reverse), mut x, k + at2)
+        k += 2
+    }
+    if k < n {
+        let a = x[k]
+        let b = rotated(x[k + at1], w[k].b, !reverse)
+        let c = rotated(x[k + at2], w[k].c, !reverse)
+        let (y0, y1, y2) = three(a, b, c)
+        x[k] = y0
+        x[k + at1] = rotated(y1, w[k].b, reverse)
+        x[k + at2] = rotated(y2, w[k].c, reverse)
+    }
+}
+
+@inline(always)
+priv fn oct_packet_three_all(mut work: [Quad], w: [ThreeFactors], reverse: bool) {
+    let n = w.len()
+    let width = 3 * n
+    let start = 0u64
+    if width <= 256 {
+        while start + 2 * width <= work.len() {
+            let p0 = start
+            let p1 = start + width
+            for k in 0..n {
+                let wb = oct_dup(w[k].b)
+                let wc = oct_dup(w[k].c)
+                let a = oct(work[p0 + k], work[p1 + k])
+                let b = turn8(oct(work[p0 + k + n], work[p1 + k + n]), wb, !reverse)
+                let c = turn8(oct(work[p0 + k + 2 * n], work[p1 + k + 2 * n]), wc, !reverse)
+                let (y0, y1, y2) = oct_radix3(a, b, c)
+                oct_store_two(y0, mut work, p0 + k, p1 + k)
+                oct_store_two(turn8(y1, wb, reverse), mut work, p0 + k + n, p1 + k + n)
+                oct_store_two(turn8(y2, wc, reverse), mut work, p0 + k + 2 * n, p1 + k + 2 * n)
+            }
+            start += 2 * width
+        }
+    }
+    while start < work.len() {
+        oct_packet_three(mut work[start..start + width], w, reverse)
+        start += width
+    }
+}
+
+@inline(always)
+priv fn oct_packet_five(mut x: [Quad], w: [FiveFactors], reverse: bool) requires x.len() == 5 * w.len() {
+    let n = w.len()
+    let at4 = x.len() - n
+    let at3 = at4 - n
+    let at2 = at3 - n
+    let at1 = at2 - n
+    let k = 0u64
+    while k + 2 <= n {
+        let wb = oct(w[k].b, w[k + 1].b)
+        let wc = oct(w[k].c, w[k + 1].c)
+        let wd = oct(w[k].d, w[k + 1].d)
+        let we = oct(w[k].e, w[k + 1].e)
+        let a = oct(x[k], x[k + 1])
+        let b = turn8(oct(x[k + at1], x[k + 1 + at1]), wb, !reverse)
+        let c = turn8(oct(x[k + at2], x[k + 1 + at2]), wc, !reverse)
+        let d = turn8(oct(x[k + at3], x[k + 1 + at3]), wd, !reverse)
+        let e = turn8(oct(x[k + at4], x[k + 1 + at4]), we, !reverse)
+        let (y0, y1, y2, y3, y4) = oct_radix5(a, b, c, d, e)
+        oct_put_pair(y0, mut x, k)
+        oct_put_pair(turn8(y1, wb, reverse), mut x, k + at1)
+        oct_put_pair(turn8(y2, wc, reverse), mut x, k + at2)
+        oct_put_pair(turn8(y3, wd, reverse), mut x, k + at3)
+        oct_put_pair(turn8(y4, we, reverse), mut x, k + at4)
+        k += 2
+    }
+    if k < n {
+        let a = x[k]
+        let b = rotated(x[k + at1], w[k].b, !reverse)
+        let c = rotated(x[k + at2], w[k].c, !reverse)
+        let d = rotated(x[k + at3], w[k].d, !reverse)
+        let e = rotated(x[k + at4], w[k].e, !reverse)
+        let (y0, y1, y2, y3, y4) = five(a, b, c, d, e)
+        x[k] = y0
+        x[k + at1] = rotated(y1, w[k].b, reverse)
+        x[k + at2] = rotated(y2, w[k].c, reverse)
+        x[k + at3] = rotated(y3, w[k].d, reverse)
+        x[k + at4] = rotated(y4, w[k].e, reverse)
+    }
+}
+
+@inline(always)
+priv fn oct_packet_five_all(mut work: [Quad], w: [FiveFactors], reverse: bool) {
+    let n = w.len()
+    let width = 5 * n
+    let start = 0u64
+    if width <= 256 {
+        while start + 2 * width <= work.len() {
+            let p0 = start
+            let p1 = start + width
+            for k in 0..n {
+                let wb = oct_dup(w[k].b)
+                let wc = oct_dup(w[k].c)
+                let wd = oct_dup(w[k].d)
+                let we = oct_dup(w[k].e)
+                let a = oct(work[p0 + k], work[p1 + k])
+                let b = turn8(oct(work[p0 + k + n], work[p1 + k + n]), wb, !reverse)
+                let c = turn8(oct(work[p0 + k + 2 * n], work[p1 + k + 2 * n]), wc, !reverse)
+                let d = turn8(oct(work[p0 + k + 3 * n], work[p1 + k + 3 * n]), wd, !reverse)
+                let e = turn8(oct(work[p0 + k + 4 * n], work[p1 + k + 4 * n]), we, !reverse)
+                let (y0, y1, y2, y3, y4) = oct_radix5(a, b, c, d, e)
+                oct_store_two(y0, mut work, p0 + k, p1 + k)
+                oct_store_two(turn8(y1, wb, reverse), mut work, p0 + k + n, p1 + k + n)
+                oct_store_two(turn8(y2, wc, reverse), mut work, p0 + k + 2 * n, p1 + k + 2 * n)
+                oct_store_two(turn8(y3, wd, reverse), mut work, p0 + k + 3 * n, p1 + k + 3 * n)
+                oct_store_two(turn8(y4, we, reverse), mut work, p0 + k + 4 * n, p1 + k + 4 * n)
+            }
+            start += 2 * width
+        }
+    }
+    while start < work.len() {
+        oct_packet_five(mut work[start..start + width], w, reverse)
+        start += width
+    }
+}
+
+@inline(always)
+priv fn oct_packet_seven(mut x: [Quad], w: [SevenFactors], reverse: bool) requires x.len() == 7 * w.len() {
+    let n = w.len()
+    let at6 = x.len() - n
+    let at5 = at6 - n
+    let at4 = at5 - n
+    let at3 = at4 - n
+    let at2 = at3 - n
+    let at1 = at2 - n
+    let k = 0u64
+    while k + 2 <= n {
+        let wb = oct(w[k].b, w[k + 1].b)
+        let wc = oct(w[k].c, w[k + 1].c)
+        let wd = oct(w[k].d, w[k + 1].d)
+        let we = oct(w[k].e, w[k + 1].e)
+        let wf = oct(w[k].f, w[k + 1].f)
+        let wg = oct(w[k].g, w[k + 1].g)
+        let a = oct(x[k], x[k + 1])
+        let b = turn8(oct(x[k + at1], x[k + 1 + at1]), wb, !reverse)
+        let c = turn8(oct(x[k + at2], x[k + 1 + at2]), wc, !reverse)
+        let d = turn8(oct(x[k + at3], x[k + 1 + at3]), wd, !reverse)
+        let e = turn8(oct(x[k + at4], x[k + 1 + at4]), we, !reverse)
+        let f = turn8(oct(x[k + at5], x[k + 1 + at5]), wf, !reverse)
+        let g = turn8(oct(x[k + at6], x[k + 1 + at6]), wg, !reverse)
+        let (y0, y1, y2, y3, y4, y5, y6) = oct_radix7(a, b, c, d, e, f, g)
+        oct_put_pair(y0, mut x, k)
+        oct_put_pair(turn8(y1, wb, reverse), mut x, k + at1)
+        oct_put_pair(turn8(y2, wc, reverse), mut x, k + at2)
+        oct_put_pair(turn8(y3, wd, reverse), mut x, k + at3)
+        oct_put_pair(turn8(y4, we, reverse), mut x, k + at4)
+        oct_put_pair(turn8(y5, wf, reverse), mut x, k + at5)
+        oct_put_pair(turn8(y6, wg, reverse), mut x, k + at6)
+        k += 2
+    }
+    if k < n {
+        let a = x[k]
+        let b = rotated(x[k + at1], w[k].b, !reverse)
+        let c = rotated(x[k + at2], w[k].c, !reverse)
+        let d = rotated(x[k + at3], w[k].d, !reverse)
+        let e = rotated(x[k + at4], w[k].e, !reverse)
+        let f = rotated(x[k + at5], w[k].f, !reverse)
+        let g = rotated(x[k + at6], w[k].g, !reverse)
+        let (y0, y1, y2, y3, y4, y5, y6) = seven(a, b, c, d, e, f, g)
+        x[k] = y0
+        x[k + at1] = rotated(y1, w[k].b, reverse)
+        x[k + at2] = rotated(y2, w[k].c, reverse)
+        x[k + at3] = rotated(y3, w[k].d, reverse)
+        x[k + at4] = rotated(y4, w[k].e, reverse)
+        x[k + at5] = rotated(y5, w[k].f, reverse)
+        x[k + at6] = rotated(y6, w[k].g, reverse)
+    }
+}
+
+@inline(always)
+priv fn oct_packet_seven_all(mut work: [Quad], w: [SevenFactors], reverse: bool) {
+    let n = w.len()
+    let width = 7 * n
+    let start = 0u64
+    if width <= 256 {
+        while start + 2 * width <= work.len() {
+            let p0 = start
+            let p1 = start + width
+            for k in 0..n {
+                let wb = oct_dup(w[k].b)
+                let wc = oct_dup(w[k].c)
+                let wd = oct_dup(w[k].d)
+                let we = oct_dup(w[k].e)
+                let wf = oct_dup(w[k].f)
+                let wg = oct_dup(w[k].g)
+                let a = oct(work[p0 + k], work[p1 + k])
+                let b = turn8(oct(work[p0 + k + n], work[p1 + k + n]), wb, !reverse)
+                let c = turn8(oct(work[p0 + k + 2 * n], work[p1 + k + 2 * n]), wc, !reverse)
+                let d = turn8(oct(work[p0 + k + 3 * n], work[p1 + k + 3 * n]), wd, !reverse)
+                let e = turn8(oct(work[p0 + k + 4 * n], work[p1 + k + 4 * n]), we, !reverse)
+                let f = turn8(oct(work[p0 + k + 5 * n], work[p1 + k + 5 * n]), wf, !reverse)
+                let g = turn8(oct(work[p0 + k + 6 * n], work[p1 + k + 6 * n]), wg, !reverse)
+                let (y0, y1, y2, y3, y4, y5, y6) = oct_radix7(a, b, c, d, e, f, g)
+                oct_store_two(y0, mut work, p0 + k, p1 + k)
+                oct_store_two(turn8(y1, wb, reverse), mut work, p0 + k + n, p1 + k + n)
+                oct_store_two(turn8(y2, wc, reverse), mut work, p0 + k + 2 * n, p1 + k + 2 * n)
+                oct_store_two(turn8(y3, wd, reverse), mut work, p0 + k + 3 * n, p1 + k + 3 * n)
+                oct_store_two(turn8(y4, we, reverse), mut work, p0 + k + 4 * n, p1 + k + 4 * n)
+                oct_store_two(turn8(y5, wf, reverse), mut work, p0 + k + 5 * n, p1 + k + 5 * n)
+                oct_store_two(turn8(y6, wg, reverse), mut work, p0 + k + 6 * n, p1 + k + 6 * n)
+            }
+            start += 2 * width
+        }
+    }
+    while start < work.len() {
+        oct_packet_seven(mut work[start..start + width], w, reverse)
+        start += width
+    }
+}
+
+priv fn oct_join_output(x: [Quad], w: [Factors], mut output: [f32])
+    requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
+    let span = w.len()
+    let high = x.len() - span
+    let mid = high - span
+    let low = mid - span
+    let k = 0u64
+    while k + 2 <= span {
+        let w0 = w[k]
+        let w1 = w[k + 1]
+        let a = oct(x[k], x[k + 1])
+        let b = oct(x[k + low], x[k + 1 + low]).mul(oct(w0.b, w1.b))
+        let c = oct(x[k + mid], x[k + 1 + mid]).mul(oct(w0.c, w1.c))
+        let d = oct(x[k + high], x[k + 1 + high]).mul(oct(w0.d, w1.d))
+        let (p, q, r, s) = oct_radix4(a, b, c, d)
+        let (p0, p1) = p.split()
+        let (q0, q1) = q.split()
+        let (r0, r1) = r.split()
+        let (s0, s1) = s.split()
+        p0.store_exchanged(mut output, 8 * k)
+        p1.store_exchanged(mut output, 8 * (k + 1))
+        q0.store_exchanged(mut output, 8 * (k + low))
+        q1.store_exchanged(mut output, 8 * (k + 1 + low))
+        r0.store_exchanged(mut output, 8 * (k + mid))
+        r1.store_exchanged(mut output, 8 * (k + 1 + mid))
+        s0.store_exchanged(mut output, 8 * (k + high))
+        s1.store_exchanged(mut output, 8 * (k + 1 + high))
+        k += 2
+    }
+    if k < span {
+        let (p, q, r, s) = joined(x, w, k)
+        p.store_exchanged(mut output, 8 * k)
+        q.store_exchanged(mut output, 8 * (k + low))
+        r.store_exchanged(mut output, 8 * (k + mid))
+        s.store_exchanged(mut output, 8 * (k + high))
+    }
+}
+
+priv fn oct_join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
+    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
+    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
+    let n = w.len()
+    let high = x.len() - n
+    let mid = high - n
+    let low = mid - n
+    let (a, b, c, d) = joined(x, w, 0)
+    let middle = low_bin(c)
+    let wrap = a
+    let third_end = d
+    for k in 0..n / 2 {
+        let j = n - 1 - k
+        let k1 = k + 1
+        let wj = w[j]
+        let wk = w[k1]
+        let (po, qo, ro, so) = oct_radix4(
+            oct(x[j], x[k1]),
+            oct(x[j + low], x[k1 + low]).mul(oct(wj.b, wk.b)),
+            oct(x[j + mid], x[k1 + mid]).mul(oct(wj.c, wk.c)),
+            oct(x[j + high], x[k1 + high]).mul(oct(wj.d, wk.d)))
+        let (p, na) = po.split()
+        let (q, nb) = qo.split()
+        let (r, nc) = ro.split()
+        let (s, nd) = so.split()
+        forward_group(a, s.mirrored(wrap), turns[k], mut bins, 4 * k)
+        forward_group(b, r.mirrored(third_end), turns[n + k], mut bins, 4 * (n + k))
+        forward_group(p, d.mirrored(nd), turns[j], mut bins, 4 * j)
+        forward_group(q, c.mirrored(nc), turns[n + j], mut bins, 4 * (n + j))
+        wrap = s
+        third_end = r
+        a = na
+        b = nb
+        c = nc
+        d = nd
+    }
+    store_center(mut bins, 8 * n, middle)
+}

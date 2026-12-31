@@ -29,6 +29,7 @@ priv enum PacketRow {
 
 priv struct Workspace {
     paired: bool
+    oct_bin: OctBinary
     real: Vec<f32>
     quads: Vec<Quad>
     line: Vec<Complex>
@@ -38,6 +39,7 @@ priv struct Workspace {
 fn Workspace.new(quads: u64, width: u64) -> Workspace {
     Workspace {
         paired: false
+        oct_bin: empty_oct_binary()
         real: Vec.new()
         quads: Vec.filled(quads, quad_zero())
         line: Vec.filled(width, zero())
@@ -66,6 +68,11 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
         row.work.paired = row.engine is .Stockham(_)
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
+        }
+        if fft.eight_lanes() && row.engine is .Packet(.Binary(p)) &&
+           p.size >= 32768 && first_radix(p.size) == 8 && p.order.len() % 64 == 0 {
+            row.work.scratch.octs = Vec.filled(p.size / 8, oct_zero())
+            row.work.oct_bin = make_oct_binary(p)
         }
     }
     move row
@@ -143,7 +150,7 @@ priv fn general_row(n: u64, pick: Row) -> Plan {
     }
     let general = make_real_axis(n, pick.kernel, pick.cpu)
     let width = axis_width(general.axis)
-    let work = Workspace { paired: false, real: Vec.new(), quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
+    let work = Workspace { paired: false, oct_bin: empty_oct_binary(), real: Vec.new(), quads: Vec.new(), line: Vec.filled(width, zero()), scratch: scratch_for(general.axis) }
     Plan { n, engine: .General(move general), work: move work }
 }
 
@@ -202,6 +209,10 @@ priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Com
     match e {
         .Stockham(p) => stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
         .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Packet(.Binary(p)) => {
+            if !w.oct_bin.twiddles.is_empty() { oct_packed_forward(p, w.oct_bin, mut w.scratch.octs, input, mut bins) }
+            else { packed_forward(p, mut w.quads, input, mut bins) }
+        }
         .Packet(p) => p.forward(mut w.quads, input, mut bins)
         .Prime(p) => prime_forward(p, mut w.real, mut w.quads, input, mut bins)
         .General(p) => general_forward(p, mut w.line, mut w.scratch, input, mut bins)
@@ -212,6 +223,11 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
     match e {
         .Stockham(p) => stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
         .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Packet(.Binary(p)) => {
+            if !w.oct_bin.twiddles.is_empty() { oct_packed_inverse(p, w.oct_bin, mut w.scratch.octs, bins, mut output) }
+            else if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
+            else { packed_inverse(p, mut w.quads, bins, mut output) }
+        }
         .Packet(p) => p.inverse(mut w.quads, bins, mut output)
         .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)

@@ -56,15 +56,20 @@ def single_plan(source: str) -> str:
         if row.engine is .Packet(.Smooth(q)) { return smooth_inverse_rows_wide(q, row.n, size, bins, mut output) }
     }""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
-        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool",
-        "    Workspace {\n": "    Workspace {\n        paired: false\n",
-        "let work = Workspace { real:": "let work = Workspace { paired: false, real:",
+        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool\n    oct_bin: OctBinary",
+        "    Workspace {\n": "    Workspace {\n        paired: false\n        oct_bin: empty_oct_binary()\n",
+        "let work = Workspace { real:": "let work = Workspace { paired: false, oct_bin: empty_oct_binary(), real:",
         "priv fn make_plan(n: u64, pick: Row) -> Plan {": """priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
         row.work.paired = row.engine is .Stockham(_)
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
+        }
+        if fft.eight_lanes() && row.engine is .Packet(.Binary(p)) &&
+           p.size >= 32768 && first_radix(p.size) == 8 && p.order.len() % 64 == 0 {
+            row.work.scratch.octs = Vec.filled(p.size / 8, oct_zero())
+            row.work.oct_bin = make_oct_binary(p)
         }
     }
     move row
@@ -77,8 +82,17 @@ priv fn build_row(n: u64, pick: Row) -> Plan {""",
     }
     if pick.kernel is .Binary {""",
         "        .Packet(p) => p.forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Packet(.Binary(p)) => {
+            if !w.oct_bin.twiddles.is_empty() { oct_packed_forward(p, w.oct_bin, mut w.scratch.octs, input, mut bins) }
+            else { packed_forward(p, mut w.quads, input, mut bins) }
+        }
         .Packet(p) => p.forward""",
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Packet(.Binary(p)) => {
+            if !w.oct_bin.twiddles.is_empty() { oct_packed_inverse(p, w.oct_bin, mut w.scratch.octs, bins, mut output) }
+            else if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
+            else { packed_inverse(p, mut w.quads, bins, mut output) }
+        }
         .Packet(p) => p.inverse""",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
@@ -304,15 +318,31 @@ def single_lib(source: str) -> str:
 
 
 def single_stockham(source: str) -> str:
-    """Use eight-lane Oct Stockham passes on single f32 rows of 512+ points on targets that use them."""
+    """Use eight-lane Oct Stockham passes on single f32 rows of 256+ points on targets that use them."""
     return insert_hooks(source, {
         "priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])\n    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_open": """priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+    if fft.eight_lanes() {
+        if a.len() == 32 && p.factors.len() == 10 && p.final_pass.len() == 8 {
+            return stockham_256_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
+            return stockham_512_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+    }
     lane_open""",
         "priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])\n    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_start": """priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
+    if fft.eight_lanes() {
+        if a.len() == 32 && p.factors.len() == 10 && p.final_pass.len() == 8 {
+            return stockham_256_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
+            return stockham_512_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
+    }
     lane_start""",
     })
 

@@ -1897,3 +1897,334 @@ priv fn oct_join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Com
     }
     store_center(mut bins, 8 * n, middle)
 }
+
+@inline(always)
+priv fn oct_read_pair(samples: [f32], bins: [Complex], i0: u64, i1: u64, inverse: bool) -> Oct {
+    oct(read_group(samples, bins, i0, inverse), read_group(samples, bins, i1, inverse))
+}
+
+@inline(always)
+priv fn oct_store_rows_two(a: Oct, b: Oct, c: Oct, d: Oct, mut to: [Quad], at0: u64, at1: u64, stride: u64)
+    requires to.len() == 4 * stride && at0 < stride && at1 < stride {
+    let high = to.len() - stride
+    let middle = high - stride
+    let low = middle - stride
+    let (p, q, r, s) = oct_rows(a, b, c, d)
+    oct_store_two(p, mut to, at0, at1)
+    oct_store_two(q, mut to, at0 + low, at1 + low)
+    oct_store_two(r, mut to, at0 + middle, at1 + middle)
+    oct_store_two(s, mut to, at0 + high, at1 + high)
+}
+
+@inline(always)
+priv fn oct_visit_groups(order: [u64], mut to: [Quad], samples: [f32], bins: [Complex],
+                         tiled: bool, inverse: bool = false, padded: bool = false)
+    requires !tiled || order.len() % 64 == 0 {
+    let quarter = to.len() / 4
+    if quarter == order.len() {
+        let q = to.len()
+        let step = 0u64
+        while step + 2 <= order.len() {
+            let i0 = if tiled { opening_index(step, order.len()) } else { step }
+            let i1 = if tiled { opening_index(step + 1, order.len()) } else { step + 1 }
+            let s0 = order[i0]
+            let s1 = order[i1]
+            assert s0 < order.len() && s1 < order.len()
+            let j0 = 4 * s0
+            let j1 = 4 * s1
+            let (y, z) = if padded { (oct_zero(), oct_zero()) } else {
+                (oct_read_pair(samples, bins, j0 + 2 * q, j1 + 2 * q, inverse),
+                 oct_read_pair(samples, bins, j0 + 3 * q, j1 + 3 * q, inverse))
+            }
+            let (a, b, c, d) = oct_radix4(
+                oct_read_pair(samples, bins, j0, j1, inverse),
+                oct_read_pair(samples, bins, j0 + q, j1 + q, inverse), y, z)
+            oct_store_rows_two(a, b, c, d, mut to, i0, i1, quarter)
+            step += 2
+        }
+        if step < order.len() {
+            let i = if tiled { opening_index(step, order.len()) } else { step }
+            let start = order[i]
+            assert start < order.len()
+            let j = 4 * start
+            let (y, z) = if padded { (quad_zero(), quad_zero()) } else {
+                (read_group(samples, bins, j + 2 * q, inverse), read_group(samples, bins, j + 3 * q, inverse))
+            }
+            let (a, b, c, d) = four(read_group(samples, bins, j, inverse), read_group(samples, bins, j + q, inverse), y, z)
+            store_rows(a, b, c, d, mut to, i, quarter)
+        }
+        return
+    }
+    let e = order.len() * 4
+    assert order.len() <= 268435456 && e == to.len() / 2
+    let step = 0u64
+    while step + 2 <= order.len() {
+        let i0 = if tiled { opening_index(step, order.len()) } else { step }
+        let i1 = if tiled { opening_index(step + 1, order.len()) } else { step + 1 }
+        let s0 = order[i0]
+        let s1 = order[i1]
+        assert s0 < order.len() && s1 < order.len()
+        let j0 = 4 * s0
+        let j1 = 4 * s1
+        let (w, x, y, z) = if padded {
+            (oct_zero(), oct_zero(), oct_zero(), oct_zero())
+        } else {
+            (oct_read_pair(samples, bins, j0 + 4 * e, j1 + 4 * e, inverse),
+             oct_read_pair(samples, bins, j0 + 5 * e, j1 + 5 * e, inverse),
+             oct_read_pair(samples, bins, j0 + 6 * e, j1 + 6 * e, inverse),
+             oct_read_pair(samples, bins, j0 + 7 * e, j1 + 7 * e, inverse))
+        }
+        let (a0, a1, a2, a3, b0, b1, b2, b3) = oct_radix8(
+            oct_read_pair(samples, bins, j0, j1, inverse),
+            oct_read_pair(samples, bins, j0 + e, j1 + e, inverse),
+            oct_read_pair(samples, bins, j0 + 2 * e, j1 + 2 * e, inverse),
+            oct_read_pair(samples, bins, j0 + 3 * e, j1 + 3 * e, inverse), w, x, y, z)
+        oct_store_rows_two(a0, a1, a2, a3, mut to, 2 * i0, 2 * i1, quarter)
+        oct_store_rows_two(b0, b1, b2, b3, mut to, 2 * i0 + 1, 2 * i1 + 1, quarter)
+        step += 2
+    }
+    if step < order.len() {
+        let i = if tiled { opening_index(step, order.len()) } else { step }
+        let start = order[i]
+        assert start < order.len()
+        let j = 4 * start
+        let (a0, a1, a2, a3, b0, b1, b2, b3) = load_eight(samples, bins, j, e, inverse, padded)
+        store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter)
+        store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter)
+    }
+}
+
+@inline(always)
+priv fn oct_spread_four(order: [u64], input: [f32], bins: [Complex], mut work: [Quad], inverse: bool = false)
+    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
+    let n = order.len()
+    let blocks = (n + 3) / 4
+    let block = 0u64
+    while block + 2 <= blocks {
+        let k0 = std.num.min(4 * block, n - 4)
+        let k1 = std.num.min(4 * (block + 1), n - 4)
+        let (a, b, c, d) = oct_radix4(
+            oct_read_pair(input, bins, k0, k1, inverse),
+            oct_read_pair(input, bins, k0 + n, k1 + n, inverse),
+            oct_read_pair(input, bins, k0 + 2 * n, k1 + 2 * n, inverse),
+            oct_read_pair(input, bins, k0 + 3 * n, k1 + 3 * n, inverse))
+        let (p, q, r, s) = oct_rows(a, b, c, d)
+        oct_store_two(p, mut work, order[k0], order[k1])
+        oct_store_two(q, mut work, order[k0 + 1], order[k1 + 1])
+        oct_store_two(r, mut work, order[k0 + 2], order[k1 + 2])
+        oct_store_two(s, mut work, order[k0 + 3], order[k1 + 3])
+        block += 2
+    }
+    if block < blocks {
+        let k = std.num.min(4 * block, n - 4)
+        let (a, b, c, d) = four(read_group(input, bins, k, inverse), read_group(input, bins, k + n, inverse),
+                                read_group(input, bins, k + 2 * n, inverse), read_group(input, bins, k + 3 * n, inverse))
+        let (p, q, r, s) = rows(a, b, c, d)
+        work[order[k]] = p
+        work[order[k + 1]] = q
+        work[order[k + 2]] = r
+        work[order[k + 3]] = s
+    }
+}
+
+@inline(always)
+priv fn oct_store_out_two<T: PacketOutput>(z: Oct, mut out: [T], at0: u64, at1: u64) {
+    let (a, b) = z.split()
+    PacketOutput.store(a, mut out, at0)
+    PacketOutput.store(b, mut out, at1)
+}
+
+priv fn oct_close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [T], width: u64, lower_only: bool = false)
+    requires output.len() == work.len() * width && work.len() % 4 == 0 {
+    let q = work.len() / 4
+    if work.len() == 4 * order.len() {
+        let step = output.len() / 4
+        let i = 0u64
+        while i + 2 <= order.len() {
+            let at0 = width * order[i]
+            let at1 = width * order[i + 1]
+            assert at0 + width <= step && at1 + width <= step
+            let (p, r0, r1, s) = oct_rows(
+                oct(work[i], work[i + 1]),
+                oct(work[i + q], work[i + 1 + q]),
+                oct(work[i + 2 * q], work[i + 1 + 2 * q]),
+                oct(work[i + 3 * q], work[i + 1 + 3 * q]))
+            let (a, b, c, d) = oct_radix4(p, r0, r1, s)
+            oct_store_out_two(a, mut output, at0, at1)
+            oct_store_out_two(b, mut output, at0 + step, at1 + step)
+            if !lower_only {
+                oct_store_out_two(c, mut output, at0 + 2 * step, at1 + 2 * step)
+                oct_store_out_two(d, mut output, at0 + 3 * step, at1 + 3 * step)
+            }
+            i += 2
+        }
+        if i < order.len() {
+            let at = width * order[i]
+            assert at + width <= step
+            let (p, r0, r1, s) = inverse_rows(work, i)
+            let (a, b, c, d) = four(p, r0, r1, s)
+            PacketOutput.store(a, mut output, at)
+            PacketOutput.store(b, mut output, at + step)
+            if !lower_only {
+                PacketOutput.store(c, mut output, at + 2 * step)
+                PacketOutput.store(d, mut output, at + 3 * step)
+            }
+        }
+        return
+    }
+    assert work.len() == 8 * order.len()
+    let step = output.len() / 8
+    let i = 0u64
+    while i + 2 <= order.len() {
+        let at0 = width * order[i]
+        let at1 = width * order[i + 1]
+        assert at0 + width <= step && at1 + width <= step
+        let i0 = 2 * i
+        let i1 = 2 * (i + 1)
+        let (p, r0, r1, s) = oct_rows(
+            oct(work[i0], work[i1]),
+            oct(work[i0 + q], work[i1 + q]),
+            oct(work[i0 + 2 * q], work[i1 + 2 * q]),
+            oct(work[i0 + 3 * q], work[i1 + 3 * q]))
+        let (t, u, v, w) = oct_rows(
+            oct(work[i0 + 1], work[i1 + 1]),
+            oct(work[i0 + 1 + q], work[i1 + 1 + q]),
+            oct(work[i0 + 1 + 2 * q], work[i1 + 1 + 2 * q]),
+            oct(work[i0 + 1 + 3 * q], work[i1 + 1 + 3 * q]))
+        let (a, b, c, d, e, f, g, h) = oct_radix8(p, r0, r1, s, t, u, v, w)
+        oct_store_out_two(a, mut output, at0, at1)
+        oct_store_out_two(b, mut output, at0 + step, at1 + step)
+        oct_store_out_two(c, mut output, at0 + 2 * step, at1 + 2 * step)
+        oct_store_out_two(d, mut output, at0 + 3 * step, at1 + 3 * step)
+        if !lower_only {
+            oct_store_out_two(e, mut output, at0 + 4 * step, at1 + 4 * step)
+            oct_store_out_two(f, mut output, at0 + 5 * step, at1 + 5 * step)
+            oct_store_out_two(g, mut output, at0 + 6 * step, at1 + 6 * step)
+            oct_store_out_two(h, mut output, at0 + 7 * step, at1 + 7 * step)
+        }
+        i += 2
+    }
+    if i < order.len() {
+        let at = width * order[i]
+        assert at + width <= step
+        let (p, r0, r1, s) = inverse_rows(work, 2 * i)
+        let (t, u, v, w) = inverse_rows(work, 2 * i + 1)
+        let (a, b, c, d, e, f, g, h) = eight(p, r0, r1, s, t, u, v, w)
+        PacketOutput.store(a, mut output, at)
+        PacketOutput.store(b, mut output, at + step)
+        PacketOutput.store(c, mut output, at + 2 * step)
+        PacketOutput.store(d, mut output, at + 3 * step)
+        if !lower_only {
+            PacketOutput.store(e, mut output, at + 4 * step)
+            PacketOutput.store(f, mut output, at + 5 * step)
+            PacketOutput.store(g, mut output, at + 6 * step)
+            PacketOutput.store(h, mut output, at + 7 * step)
+        }
+    }
+}
+
+priv fn oct_separate(x: [Quad], turns: [Quad], mut bins: [Complex])
+    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
+    let m = 4 * x.len()
+    let half = std.simd.f32x8.splat(0.5)
+    let next = x[0]
+    let j = 0u64
+    while j + 2 <= turns.len() {
+        let above0 = x[x.len() - 1 - j]
+        let above1 = x[x.len() - 2 - j]
+        let a = oct(x[j], x[j + 1])
+        let b = oct(above0.mirrored(next), above1.mirrored(above0))
+        let w = oct(turns[j], turns[j + 1])
+        let (l, r) = oct_mix(Oct { re: a.re * half, im: a.im * half },
+                             Oct { re: b.re * half, im: b.im * half },
+                             Oct { re: w.im, im: -w.re })
+        let (l0, l1) = l.split()
+        let (r0, r1) = oct_reversed_halves(r).split()
+        let at = 4 * j
+        l0.scatter(mut bins, at)
+        l1.scatter(mut bins, at + 4)
+        r0.scatter(mut bins, bins.len() - (at + 4))
+        r1.scatter(mut bins, bins.len() - (at + 8))
+        next = above1
+        j += 2
+    }
+    if j < turns.len() {
+        let above = x[x.len() - 1 - j]
+        forward_group(x[j], above.mirrored(next), turns[j], mut bins, 4 * j)
+        next = above
+    }
+    store_center(mut bins, m / 2, packed_center(next, x.len()))
+}
+
+priv fn oct_merge(bins: [Complex], turns: [Quad], mut to: [f32])
+    requires to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
+    requires bins.len() == to.len() / 2 + 1 {
+    let m = to.len() / 2
+    let scale = 0.5 / m.to_f32()
+    let by = std.simd.f32x8.splat(scale)
+    let (l0, r0) = inverse_group(bins, 0, turns[0], scale)
+    l0.store_exchanged(mut to, 0)
+    store_tail(r0, mut to)
+    let j = 1u64
+    while j + 2 <= turns.len() {
+        let k = 4 * j
+        let a = oct_gather(bins, k)
+        let b = oct_backward(oct_gather(bins, bins.len() - (k + 8)))
+        let w = oct(turns[j], turns[j + 1])
+        let (l, r) = oct_mix(Oct { re: a.re * by, im: a.im * by },
+                             Oct { re: b.re * by, im: b.im * by },
+                             Oct { re: w.im, im: w.re })
+        let (la, lb) = l.split()
+        let (ra, rb) = oct_reversed_halves(r).split()
+        la.store_exchanged(mut to, 2 * k)
+        lb.store_exchanged(mut to, 2 * (k + 4))
+        ra.store_exchanged(mut to, 2 * (m - k - 3))
+        rb.store_exchanged(mut to, 2 * (m - (k + 4) - 3))
+        j += 2
+    }
+    if j < turns.len() {
+        let k = 4 * j
+        let (l, r) = inverse_group(bins, k, turns[j], scale)
+        l.store_exchanged(mut to, 2 * k)
+        r.reversed().store_exchanged(mut to, 2 * (m - k - 3))
+    }
+    let mid_by = 1.0 / m.to_f32()
+    let middle = center(bins)
+    store_middle(mut to, m, Complex { re: -middle.im * mid_by, im: middle.re * mid_by })
+}
+
+priv fn oct_inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
+    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
+    let scale = 1.0 / (8 * work.len()).to_f32()
+    let by = std.simd.f32x8.splat(scale)
+    let last = quad_zero()
+    let j = 0u64
+    while j + 2 <= turns.len() {
+        let k = 4 * j
+        let a = oct_gather(bins, k)
+        let b = oct_backward(oct_gather(bins, bins.len() - (k + 8)))
+        let w = oct(turns[j], turns[j + 1])
+        let (l, r) = oct_mix(Oct { re: a.re * by, im: a.im * by },
+                             Oct { re: b.re * by, im: b.im * by },
+                             Oct { re: w.im, im: w.re })
+        let (l0, l1) = l.split()
+        let (r0, r1) = r.split()
+        work[j] = Quad { re: l0.im, im: l0.re }
+        work[j + 1] = Quad { re: l1.im, im: l1.re }
+        let h0 = Quad { re: r0.im, im: r0.re }
+        let h1 = Quad { re: r1.im, im: r1.re }
+        if j > 0 { work[work.len() - j] = last.mirrored(h0) }
+        work[work.len() - (j + 1)] = h0.mirrored(h1)
+        last = h1
+        j += 2
+    }
+    if j < turns.len() {
+        let (l, r) = inverse_group(bins, 4 * j, turns[j], scale)
+        work[j] = Quad { re: l.im, im: l.re }
+        let h = Quad { re: r.im, im: r.re }
+        if j > 0 { work[work.len() - j] = last.mirrored(h) }
+        last = h
+    }
+    let mid = center(bins)
+    work[turns.len()] = last.mirrored(quad_splat(Complex { re: -mid.im * (2.0 * scale), im: mid.re * (2.0 * scale) }))
+}

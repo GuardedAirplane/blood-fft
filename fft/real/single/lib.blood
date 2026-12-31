@@ -179,15 +179,15 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
 priv fn transpose(
     a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>,
 ) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
-    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
-    let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
-    let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
-    let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
+    let ab = -pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1))
+    let ab1 = -pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3))
+    let cd = -pick(c.lane(0), d.lane(0), c.lane(1), d.lane(1))
+    let cd1 = -pick(c.lane(2), d.lane(2), c.lane(3), d.lane(3))
     (
-        pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
-        pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
-        pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
-        pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
+        -pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
+        -pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
+        -pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
+        -pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
     )
 }
 
@@ -291,6 +291,7 @@ priv fn tiled_open(x: [f32], order: [u64], mut to: [Quad])
 priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f32], bins: [Complex],
                      tiled: bool, inverse: bool = false, padded: bool = false)
     requires !tiled || order.len() % 64 == 0 {
+    if !fft.split_products() && to.len() <= 2048 { return oct_visit_groups(order, mut to, samples, bins, tiled, inverse, padded) }
     let quarter = to.len() / 4
     if quarter == order.len() {
         // Four inputs, each a quarter of the way further on.
@@ -600,6 +601,7 @@ priv fn unpack(x: [Quad], mut output: [f32]) requires output.len() == 8 * x.len(
 @inline(always)
 priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
+    if !fft.split_products() { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()
     let next = x[0]
     for j in 0..turns.len() {
@@ -649,6 +651,7 @@ priv fn store_tail(r: Quad, mut to: [f32]) requires to.len() >= 6 {
 priv fn merge(bins: [Complex], turns: [Quad], mut to: [f32])
     requires to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
     requires bins.len() == to.len() / 2 + 1 {
+    if !fft.split_products() { return oct_merge(bins, turns, mut to) }
     let m = to.len() / 2
     let scale = 0.5 / m.to_f32()
     for j in 0..turns.len() {
@@ -1421,6 +1424,7 @@ priv fn packet_seven(mut x: [Quad], w: [SevenFactors], reverse: bool)
 @inline(always)
 priv fn spread_four(order: [u64], input: [f32], bins: [Complex], mut work: [Quad], inverse: bool = false)
     requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
+    if !fft.split_products() { return oct_spread_four(order, input, bins, mut work, inverse) }
     let n = order.len()
     for block in 0..(n + 3) / 4 {
         let k = std.num.min(4 * block, n - 4)
@@ -1567,6 +1571,7 @@ priv fn seven_result(work: [Quad], mut x: [Complex])
 /// The upper packet starts at lane zero of the following mirrored pair.
 priv fn inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
     requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
+    if !fft.split_products() { return oct_inverse_packets(bins, turns, mut work) }
     let scale = 1.0 / (8 * work.len()).to_f32()
     let last = quad_zero()
     for j in 0..turns.len() {
@@ -1617,6 +1622,7 @@ impl PacketOutput for Complex {
 
 priv fn close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [T], width: u64, lower_only: bool = false)
     requires output.len() == work.len() * width && work.len() % 4 == 0 {
+    if !fft.split_products() { return oct_close_packets(work, order, mut output, width, lower_only) }
     if work.len() == 4 * order.len() {
         let step = output.len() / 4
         for i in 0..order.len() {

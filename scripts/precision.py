@@ -221,6 +221,43 @@ def single_grid(source: str) -> str:
 def single_lib(source: str) -> str:
     """Use eight-lane Oct passes on Quad buffers when fused products are enabled."""
     return insert_hooks(source, {
+        """    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+    let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
+    let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
+    let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
+    (
+        pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
+        pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
+        pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
+        pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
+    )""": """    let ab = -pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1))
+    let ab1 = -pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3))
+    let cd = -pick(c.lane(0), d.lane(0), c.lane(1), d.lane(1))
+    let cd1 = -pick(c.lane(2), d.lane(2), c.lane(3), d.lane(3))
+    (
+        -pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
+        -pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
+        -pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
+        -pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
+    )""",
+        "    requires !tiled || order.len() % 64 == 0 {\n    let quarter = to.len() / 4": """    requires !tiled || order.len() % 64 == 0 {
+    if !fft.split_products() && to.len() <= 2048 { return oct_visit_groups(order, mut to, samples, bins, tiled, inverse, padded) }
+    let quarter = to.len() / 4""",
+        "    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {\n    let n = order.len()": """    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
+    if !fft.split_products() { return oct_spread_four(order, input, bins, mut work, inverse) }
+    let n = order.len()""",
+        "    requires output.len() == work.len() * width && work.len() % 4 == 0 {\n    if work.len() == 4 * order.len()": """    requires output.len() == work.len() * width && work.len() % 4 == 0 {
+    if !fft.split_products() { return oct_close_packets(work, order, mut output, width, lower_only) }
+    if work.len() == 4 * order.len()""",
+        "    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {\n    let m = 4 * x.len()": """    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
+    if !fft.split_products() { return oct_separate(x, turns, mut bins) }
+    let m = 4 * x.len()""",
+        "    requires bins.len() == to.len() / 2 + 1 {\n    let m = to.len() / 2": """    requires bins.len() == to.len() / 2 + 1 {
+    if !fft.split_products() { return oct_merge(bins, turns, mut to) }
+    let m = to.len() / 2""",
+        "    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {\n    let scale = 1.0 / (8 * work.len()).to_f32()": """    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
+    if !fft.split_products() { return oct_inverse_packets(bins, turns, mut work) }
+    let scale = 1.0 / (8 * work.len()).to_f32()""",
         "priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {\n    let span = twiddles.len()": """priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {
     if !fft.split_products() { return oct_join(mut x, twiddles) }
     let span = twiddles.len()""",

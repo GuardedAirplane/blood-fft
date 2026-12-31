@@ -748,7 +748,7 @@ pub fn NdPlan.inverse(mut p: NdPlan, bins: [Complex], mut output: [f64]) fails {
     let n = p.row.len()
     let m = p.row.bins()
     if p.batch {
-        validate_batch(bins, n, p.rows)?
+        if !p.row.real_endpoints(bins) { fail .NonRealEndpoint }
         inverse_row_range(mut p.row, bins, mut output, p.rows)
         return
     }
@@ -1036,14 +1036,14 @@ pub fn ParallelPlan.forward(mut p: ParallelPlan, input: [f64], mut bins: [Comple
     for j in start..p.grid.axes.len() { parallel_lines(p.grid.axes[j], mut bins, mut p.workers, false, []) }
 }
 
-/// Check the entire batch before the first row is allowed to write.
-priv fn validate_batch(bins: [Complex], n: u64, rows: u64) fails { Error } {
-    let m = n / 2 + 1
-    for j in 0..rows {
-        if bins[j * m].im != 0.0 || (n % 2 == 0 && bins[j * m + n / 2].im != 0.0) {
-            fail .NonRealEndpoint
-        }
+/// Whether every row of a batch has the real endpoints an inverse needs.
+pub fn Plan.real_endpoints(p: Plan, bins: [Complex]) -> bool {
+    let m = p.bins()
+    let last = if p.len() % 2 == 0 { m - 1 } else { 0u64 }
+    for j in 0..bins.len() / m {
+        if bins[j * m].im != 0.0 || bins[j * m + last].im != 0.0 { return false }
     }
+    true
 }
 
 /// Maximum complex elements in one plane or row batch for fused stack staging.
@@ -1061,7 +1061,8 @@ pub fn ParallelPlan.inverse(mut p: ParallelPlan, bins: [Complex], mut output: [f
         return p.grid.inverse(bins, mut output)?
     }
     if p.grid.batch {
-        validate_batch(bins, n, p.grid.rows)?
+        // The whole batch is checked before the first row may write.
+        if !Dispatch.real_endpoints(p.grid.row, bins, p.workers.len()) { fail .NonRealEndpoint }
         return Dispatch.inverse(p.grid.row, mut p.workers, bins, mut output)
     }
     // Non-batch grids with no outer transform have only one row.

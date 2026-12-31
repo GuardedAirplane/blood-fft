@@ -99,6 +99,16 @@ pub layer On(team: Team): fft.real.Dispatch needs { Gang } {
         })
     }
 
+    fn real_endpoints(row: fft.real.Plan, bins: [fft.real.Complex], limit: u64) -> bool {
+        let rows = bins.len() / row.bins()
+        if rows < 64 { return row.real_endpoints(bins) }
+        let wrong = std.sync.Atomic.new(0u64)
+        split(team, limit, rows, row_grain(rows, limit), |from: u64, to: u64| -> () {
+            if !row.real_endpoints(bins[from * row.bins()..to * row.bins()]) { let _ = wrong.fetch_add(1u64, .Relaxed) }
+        })
+        wrong.load(.Relaxed) == 0
+    }
+
     fn fused_grid() -> bool { true }
 
     fn forward_planes(row: fft.real.Plan, d: fft.real.Dimension, limit: u64, input: [f64], mut out: [fft.real.Complex]) {

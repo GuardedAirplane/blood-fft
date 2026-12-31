@@ -186,6 +186,7 @@ priv fn Columns.transform(t: Columns, data: [Complex], stride: u64, inverse: boo
         let n = work.len()
         // The first mixed pass uses only unity factors. Load its strided
         // inputs directly, then leave subsequent rotations to the packet loop.
+        let skip = 1u64
         if t.stages[0] is .Four(_) {
             let h = n / 4
             for i in 0..h {
@@ -210,10 +211,13 @@ priv fn Columns.transform(t: Columns, data: [Complex], stride: u64, inverse: boo
             }
         } else {
             for i in 0..n { work[i] = strip(data, t.order[i] * stride, inverse) }
-            packet_passes(t.stages, mut work)
-            return
+            skip = 0
         }
-        packet_passes(t.stages[1..], mut work)
+        // scatter_columns runs a final radix three or five as it stores.
+        // Mixed axes have at least 12 points, so the opening is never final.
+        let end = t.stages.len()
+        if t.stages[end - 1] is .Three(_) || t.stages[end - 1] is .Five(_) { end -= 1 }
+        if end > skip { packet_passes(t.stages[skip..end], mut work) }
         return
     }
     start_columns(t, data, stride, inverse, mut work)
@@ -331,6 +335,32 @@ priv fn scatter_columns(t: Columns, work: [Quad], mut out: [Complex], stride: u6
     requires !work.is_empty() && stride > 0 {
     if t.factors.is_empty() {
         let gain = 1.0 / work.len().to_f64()
+        let last = t.stages.len() - 1
+        if t.stages[last] is .Three(w) {
+            let span = w.len()
+            assert work.len() == 3 * span
+            for k in 0..span {
+                let (a, b, c) = three(work[k], work[k + span].times(w[k].b), work[k + 2 * span].times(w[k].c))
+                ColumnBlock.scatter(a, mut out, k * stride, gain, inverse)
+                ColumnBlock.scatter(b, mut out, (k + span) * stride, gain, inverse)
+                ColumnBlock.scatter(c, mut out, (k + 2 * span) * stride, gain, inverse)
+            }
+            return
+        }
+        if t.stages[last] is .Five(w) {
+            let span = w.len()
+            assert work.len() == 5 * span
+            for k in 0..span {
+                let (a, b, c, d, e) = five(work[k], work[k + span].times(w[k].b), work[k + 2 * span].times(w[k].c),
+                                           work[k + 3 * span].times(w[k].d), work[k + 4 * span].times(w[k].e))
+                ColumnBlock.scatter(a, mut out, k * stride, gain, inverse)
+                ColumnBlock.scatter(b, mut out, (k + span) * stride, gain, inverse)
+                ColumnBlock.scatter(c, mut out, (k + 2 * span) * stride, gain, inverse)
+                ColumnBlock.scatter(d, mut out, (k + 3 * span) * stride, gain, inverse)
+                ColumnBlock.scatter(e, mut out, (k + 4 * span) * stride, gain, inverse)
+            }
+            return
+        }
         for k in 0..work.len() { ColumnBlock.scatter(work[k], mut out, k * stride, gain, inverse) }
         return
     }

@@ -20,8 +20,9 @@ priv struct Stockham {
 
 /// Two alternating buffers and the rotations take at most three rows.
 /// NEON keeps four independent sequences in flight for a larger range.
-/// On wide x86 profiles the packed path can also process eight floats at
-/// once. Switch back to it earlier as the cost of the transpose falls.
+/// On wide x86 profiles the packed path also fills a register. It takes over
+/// as the cost of its transposes falls against the longer row. In f32, eight
+/// lanes keep Stockham ahead for longer.
 priv fn prefer_stockham(n: u64, cpu: fft.Cpu) -> bool {
     if n < 128 || fft.split_products() { return false }
     if cpu is .Neon { return n * std.mem.size_of<f64>() <= 32768 }

@@ -56,9 +56,9 @@ def single_plan(source: str) -> str:
         if row.engine is .Packet(.Smooth(q)) { return smooth_inverse_rows_wide(q, row.n, size, bins, mut output) }
     }""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
-        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool\n    oct_bin: OctBinary",
-        "    Workspace {\n": "    Workspace {\n        paired: false\n        oct_bin: empty_oct_binary()\n",
-        "let work = Workspace { real:": "let work = Workspace { paired: false, oct_bin: empty_oct_binary(), real:",
+        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool",
+        "    Workspace {\n": "    Workspace {\n        paired: false\n",
+        "let work = Workspace { real:": "let work = Workspace { paired: false, real:",
         "priv fn make_plan(n: u64, pick: Row) -> Plan {": """priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
@@ -66,33 +66,21 @@ def single_plan(source: str) -> str:
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
         }
-        if fft.eight_lanes() && row.engine is .Packet(.Binary(p)) &&
-           p.size >= 32768 && first_radix(p.size) == 8 && p.order.len() % 64 == 0 {
-            row.work.scratch.octs = Vec.filled(p.size / 8, oct_zero())
-            row.work.oct_bin = make_oct_binary(p)
-        }
     }
     move row
 }
 
 priv fn build_row(n: u64, pick: Row) -> Plan {""",
+        "make_packed(n / 2, true, pick.tiled)": "make_packed(n / 2, true, pick.tiled, wide_rows(n, pick.cpu))",
+        "return stockham_plan(n)": "return stockham_plan(n, pick.cpu.vector_bytes() >= 32)",
         "make_real_rader(n, pick.generator)": "make_real_rader(n, pick.generator, pick.cpu)",
         "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
     }
     if pick.kernel is .Binary {""",
         "        .Packet(p) => p.forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
-        .Packet(.Binary(p)) => {
-            if !w.oct_bin.twiddles.is_empty() { oct_packed_forward(p, w.oct_bin, mut w.scratch.octs, input, mut bins) }
-            else { packed_forward(p, mut w.quads, input, mut bins) }
-        }
         .Packet(p) => p.forward""",
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
-        .Packet(.Binary(p)) => {
-            if !w.oct_bin.twiddles.is_empty() { oct_packed_inverse(p, w.oct_bin, mut w.scratch.octs, bins, mut output) }
-            else if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
-            else { packed_inverse(p, mut w.quads, bins, mut output) }
-        }
         .Packet(p) => p.inverse""",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
@@ -212,20 +200,31 @@ def single_grid(source: str) -> str:
                 }
                 d.strips.transform(data[base..]""",
     })
-    for size in (64, 256):
-        source = source.replace(
-            f"    let line = [zero(); {size}]\n",
-            f"    let line = [zero(); {size}]\n    let octs = [oct(quad_zero(), quad_zero()); {size}]\n",
-        )
-    source = source.replace(", mut work, mut line)", ", mut work, mut line, mut octs)")
-    source = source.replace(", mut work, mut line, mut out)", ", mut work, mut line, mut octs, mut out)")
-    source = source.replace(", mut p.scratch.packets, mut p.line)", ", mut p.scratch.packets, mut p.line, mut p.scratch.octs)")
+    repeated = {f"    let line = [zero(); {size}]\n": f"    let line = [zero(); {size}]\n    let octs = [oct(quad_zero(), quad_zero()); {size}]\n"
+                for size in (64, 256)}
+    repeated[", mut work, mut line)"] = ", mut work, mut line, mut octs)"
+    repeated[", mut work, mut line, mut out)"] = ", mut work, mut line, mut octs, mut out)"
+    repeated[", mut p.scratch.packets, mut p.line)"] = ", mut p.scratch.packets, mut p.line, mut p.scratch.octs)"
+    for anchor, replacement in repeated.items():
+        if anchor not in source:
+            raise ValueError(f"Update the single-precision hook for {anchor!r}")
+        source = source.replace(anchor, replacement)
     return source
 
 
 def single_lib(source: str) -> str:
     """Use eight-lane Oct passes on Quad buffers on targets that use them."""
     return insert_hooks(source, {
+        "    priv tiled: bool\n": """    priv tiled: bool
+    /// Inner rotations of a row that runs in eight-lane blocks.
+    priv blocks: Vec<WideFactors>
+""",
+        "real: bool, tiled: bool = false) -> Packed {": "real: bool, tiled: bool = false, wide: bool = false) -> Packed {",
+        "        size: m, tiled\n": "        size: m, tiled\n        blocks: if wide { wide_row_factors(m, twiddles) } else { Vec.new() }\n",
+        "    if p.size < 8 { return forward_small(input, mut bins) }": """    if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }
+    if p.size < 8 { return forward_small(input, mut bins) }""",
+        "    if p.size < 8 { return inverse_small(bins, mut output) }": """    if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }
+    if p.size < 8 { return inverse_small(bins, mut output) }""",
         """    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
     let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
     let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
@@ -318,47 +317,22 @@ def single_lib(source: str) -> str:
 
 
 def single_stockham(source: str) -> str:
-    """Use eight-lane Oct Stockham passes on single f32 rows of 256-2048 points on targets that use them."""
-    return insert_hooks(source, {
+    """On wide x86 profiles, run single f32 rows of 256 to 2,048 points in eight lanes."""
+    hooks = {
         "        return n <= (if std.mem.size_of<f32>() == 4 { 512u64 } else { 1024u64 })":
         "        return n <= (if fft.eight_lanes() { 2048u64 } else { 512u64 })",
-        "priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])\n    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_open": """priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
-    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() {
-        if a.len() == 32 && p.factors.len() == 10 && p.final_pass.len() == 8 {
-            return stockham_256_forward(p, mut a, mut b, input, mut bins)
-        }
-        if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
-            return stockham_512_forward(p, mut a, mut b, input, mut bins)
-        }
-        if a.len() == 128 && p.factors.len() == 42 && p.final_pass.len() == 32 {
-            return stockham_1024_forward(p, mut a, mut b, input, mut bins)
-        }
-        if a.len() == 256 && p.factors.len() == 84 && p.final_pass.len() == 64 {
-            return stockham_2048_forward(p, mut a, mut b, input, mut bins)
-        }
-        if a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+        "priv struct Stockham {\n": "priv struct Stockham {\n    wide: bool\n",
+        "priv fn stockham_plan(n: u64) -> Plan": "priv fn stockham_plan(n: u64, wide: bool) -> Plan",
+        ".Stockham(Stockham { first,": ".Stockham(Stockham { wide, first,",
     }
-    lane_open""",
-        "priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])\n    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_start": """priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
-    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() {
-        if a.len() == 32 && p.factors.len() == 10 && p.final_pass.len() == 8 {
-            return stockham_256_inverse(p, mut a, mut b, bins, mut output)
-        }
-        if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
-            return stockham_512_inverse(p, mut a, mut b, bins, mut output)
-        }
-        if a.len() == 128 && p.factors.len() == 42 && p.final_pass.len() == 32 {
-            return stockham_1024_inverse(p, mut a, mut b, bins, mut output)
-        }
-        if a.len() == 256 && p.factors.len() == 84 && p.final_pass.len() == 64 {
-            return stockham_2048_inverse(p, mut a, mut b, bins, mut output)
-        }
-        if a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
-    }
-    lane_start""",
-    })
+    for direction, opening, args in (("forward", "lane_open", "input, mut bins"), ("inverse", "lane_start", "bins, mut output")):
+        signature = re.search(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)
+        if not signature:
+            raise ValueError(f"Update the single-precision hook for stockham_{direction}")
+        kernels = "\n".join(f"        if a.len() == {n // 8} {{ return stockham_{n}_{direction}(p, mut a, mut b, {args}) }}"
+                            for n in (256, 512, 1024, 2048))
+        hooks[signature[0]] = f"{signature[0]}if fft.eight_lanes() && p.wide {{\n{kernels}\n    }}\n    "
+    return insert_hooks(source, hooks)
 
 
 def insert_hooks(source: str, hooks: dict[str, str]) -> str:
@@ -389,6 +363,8 @@ def main():
             rendered = single_lib(rendered)
         if src == real / "stockham.blood":
             rendered = single_stockham(rendered)
+        if src == real / "power.blood":
+            rendered = insert_hooks(rendered, {"prefer_tiles(n, cpu))": "prefer_tiles(n, cpu), wide_rows(n, cpu))"})
         if src == real / "plan.blood":
             rendered = single_plan(rendered)
         if src == real / "grid.blood":

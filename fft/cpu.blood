@@ -12,9 +12,16 @@ const NATIVE_FMA: bool = true
 fn split_products() -> bool { std.os.target() is .Wasm || !NATIVE_FMA }
 
 /// Single-precision kernels that pair four-lane packets into eight lanes.
-/// They were timed with AVX2. macOS keeps the four-lane kernels tuned there.
+/// They were tuned with AVX2. macOS keeps the four-lane kernels tuned there.
+/// Packages cannot query the architecture, so other Arm builds get them too.
 @inline(always)
 fn eight_lanes() -> bool { !split_products() && !(std.os.target() is .MacOs) }
+
+/// On x86, a pair of negations keeps LLVM from splitting a contiguous load of
+/// complex values into scalar reads. Apple silicon and WebAssembly are faster
+/// without it.
+@inline(always)
+fn plain_loads() -> bool { std.os.target() is .MacOs || std.os.target() is .Wasm }
 
 /// Pass std.os.host_arch_raw() and set x86_v3 only for a guaranteed v3
 /// baseline. The architecture alone says nothing about AVX2 or OS state.

@@ -16,6 +16,8 @@ pub enum Error { UnsupportedLength, WrongBufferLength, NonRealEndpoint }
 pub struct Packed {
     priv size: u64
     priv tiled: bool
+    /// Inner rotations of a row that runs in eight-lane blocks.
+    priv blocks: Vec<WideFactors>
     /// The first quarter of the unit circle in four-lane blocks.
     priv turns: Vec<Quad>
     /// In the order the passes read them.
@@ -120,12 +122,11 @@ fn Quad.store_exchanged(z: Quad, mut x: [f32], at: u64) requires at + 7 < x.len(
     std.simd.f32x4.store_slice(v, mut x, at + 4)
 }
 
-/// Read four bins. On single precision, negating two contiguous loads keeps
-/// the compiler from dissolving them back into scalar reads before vectorizing.
-/// Apple cores read the components directly.
+/// Read four bins. In single precision, targets without `plain_loads` negate
+/// two contiguous loads and negate the result back.
 @inline(always)
 fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {
-    if std.mem.size_of<Complex>() == 16 || std.os.target() is .MacOs {
+    if std.mem.size_of<Complex>() == 16 || fft.plain_loads() {
         return Quad {
             re: pick(z[k].re, z[k + 1].re, z[k + 2].re, z[k + 3].re)
             im: pick(z[k].im, z[k + 1].im, z[k + 2].im, z[k + 3].im)
@@ -151,11 +152,11 @@ fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
 @inline(always)
 priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
 
-/// A four-bin transfer exposes contiguous memory to the vectorizer on macOS.
-/// Elsewhere, and in double precision, `gather` already does.
+/// With plain single-precision loads, a four-bin transfer exposes contiguous
+/// memory to the vectorizer. Elsewhere `gather` already does.
 @inline(always)
 priv fn lane_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
-    if std.mem.size_of<Complex>() == 16 || !(std.os.target() is .MacOs) { return Quad.gather(z, k) }
+    if std.mem.size_of<Complex>() == 16 || !fft.plain_loads() { return Quad.gather(z, k) }
     let tmp = [zero(); 4]
     let _ = std.slice.copy_from(mut tmp, z[k..k + 4])
     Quad.gather(tmp, 0)
@@ -230,7 +231,7 @@ priv fn rows(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
      Quad { re: r2, im: i2 }, Quad { re: r3, im: i3 })
 }
 
-priv fn make_packed(m: u64, real: bool, tiled: bool = false) -> Packed {
+priv fn make_packed(m: u64, real: bool, tiled: bool = false, wide: bool = false) -> Packed {
     let turns: Vec<Quad> = Vec.new()
     let twiddles: Vec<Factors> = Vec.new()
     if m >= 16 {
@@ -257,6 +258,7 @@ priv fn make_packed(m: u64, real: bool, tiled: bool = false) -> Packed {
     }
     Packed {
         size: m, tiled
+        blocks: if wide { wide_row_factors(m, twiddles) } else { Vec.new() }
         turns: move turns
         twiddles: move twiddles
         order: move order
@@ -515,6 +517,7 @@ priv fn inverse_sixty_four(z: [Complex], mut x: [f32], turns: [Quad], w: [Factor
 
 /// Transform N real values into N/2 + 1 bins from DC through Nyquist.
 priv fn packed_forward(p: Packed, mut work: [Quad], input: [f32], mut bins: [Complex]) {
+    if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }
     if p.size < 8 { return forward_small(input, mut bins) }
     if p.size == 8 { return forward_sixteen(input, mut bins) }
     if p.size == 16 { return forward_registers(input, mut bins, p.turns, p.twiddles) }
@@ -531,6 +534,7 @@ priv fn packed_forward(p: Packed, mut work: [Quad], input: [f32], mut bins: [Com
 
 /// The caller has already validated the endpoints.
 priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }
     if p.size < 8 { return inverse_small(bins, mut output) }
     if p.size == 8 { return inverse_sixteen(bins, mut output) }
     if p.size == 16 { return inverse_registers(bins, mut output, p.turns, p.twiddles) }

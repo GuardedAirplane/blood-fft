@@ -98,6 +98,10 @@ test "f32 paired batch kernels match serial across Stockham, wide, prime, and sm
                 }
             }
         }
+        // Large rows change kernels where the opening radix is eight.
+        for n in [32768u64, 65536, 131072, 262144] {
+            for workers in [1u64, 3] { check_batch_exact(n, 3, workers)? }
+        }
         // Grid rows also run through the paired row kernels.
         for shape in [[16u64, 256], [19, 512], [8, 997]] {
             let serial = fft.real.single.NdPlan.new(shape, .Avx2)?

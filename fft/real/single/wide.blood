@@ -2639,3 +2639,187 @@ priv fn wide_stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [
     }
     if in_a { wide_lane_close(a, mut output, p.first) } else { wide_lane_close(b, mut output, p.first) }
 }
+
+/// Native eight-lane storage for large binary rows (65536, 262144, 1048576, ...).
+/// Keeps every butterfly, twiddle, and rounding bit-identical to Quad Packed and
+/// parallel stepped paths while eliminating per-butterfly Quad<->Oct shuffles.
+@derive(Copy)
+priv struct OctFactors { b: Oct, c: Oct, d: Oct }
+
+priv struct OctBinary {
+    twiddles: Vec<OctFactors>
+    turns: Vec<Oct>
+}
+
+priv fn empty_oct_binary() -> OctBinary {
+    OctBinary { twiddles: Vec.new(), turns: Vec.new() }
+}
+
+priv fn make_oct_binary(p: Packed) -> OctBinary
+    requires p.twiddles.len() % 2 == 0 && p.turns.len() % 2 == 0 {
+    let tw: Vec<OctFactors> = Vec.with_capacity(p.twiddles.len() / 2)
+    for k in 0..p.twiddles.len() / 2 {
+        let w0 = p.twiddles[2 * k]
+        let w1 = p.twiddles[2 * k + 1]
+        tw.push(OctFactors { b: oct(w0.b, w1.b), c: oct(w0.c, w1.c), d: oct(w0.d, w1.d) })
+    }
+    let tr: Vec<Oct> = Vec.with_capacity(p.turns.len() / 2)
+    for j in 0..p.turns.len() / 2 {
+        tr.push(oct(p.turns[2 * j], p.turns[2 * j + 1]))
+    }
+    OctBinary { twiddles: move tw, turns: move tr }
+}
+
+priv fn oct_open_eight(x: [f32], order: [u64], mut to: [Oct])
+    requires x.len() == 16 * to.len() && to.len() == 4 * order.len() && order.len() % 64 == 0 {
+    let oquarter = order.len()
+    let e = order.len() * 4
+    assert order.len() <= 268435456 && e == to.len()
+    for step in 0..order.len() {
+        let i = opening_index(step, order.len())
+        let start = order[i]
+        assert start < order.len()
+        let j = 4 * start
+        let (a0, a1, a2, a3, b0, b1, b2, b3) = load_eight(x, [], j, e, false, false)
+        let (r0, r1, r2, r3) = oct_rows(oct(a0, b0), oct(a1, b1), oct(a2, b2), oct(a3, b3))
+        to[i] = r0
+        to[i + oquarter] = r1
+        to[i + 2 * oquarter] = r2
+        to[i + 3 * oquarter] = r3
+    }
+}
+
+@inline(always)
+priv fn oct_native_join(mut x: [Oct], w: [OctFactors]) requires x.len() == 4 * w.len() {
+    let span = w.len()
+    let high = x.len() - span
+    let mid = high - span
+    let low = mid - span
+    for k in 0..span {
+        let f = w[k]
+        let d = x[k + high].mul(f.d)
+        let c = x[k + mid].mul(f.c)
+        let b = x[k + low].mul(f.b)
+        let (y0, y1, y2, y3) = oct_radix4(x[k], b, c, d)
+        x[k] = y0
+        x[k + low] = y1
+        x[k + mid] = y2
+        x[k + high] = y3
+    }
+}
+
+priv fn oct_native_passes(mut work: [Oct], twiddles: [OctFactors]) {
+    let span = 1u64
+    let at = 0u64
+    if span < work.len() {
+        let f = twiddles[0]
+        let base = 0u64
+        while base < work.len() {
+            let d = work[base + 3].mul(f.d)
+            let c = work[base + 2].mul(f.c)
+            let b = work[base + 1].mul(f.b)
+            let (y0, y1, y2, y3) = oct_radix4(work[base], b, c, d)
+            work[base] = y0
+            work[base + 1] = y1
+            work[base + 2] = y2
+            work[base + 3] = y3
+            base += 4
+        }
+        at = 1
+        span = 4
+    }
+    while span < work.len() {
+        let w = twiddles[at..at + span]
+        let size = 4 * span
+        let base = 0u64
+        while base < work.len() {
+            oct_native_join(mut work[base..base + size], w)
+            base += size
+        }
+        at += span
+        span *= 4
+    }
+}
+
+priv fn oct_native_finish_quarters(mut work: [Oct], twiddles: [OctFactors]) {
+    let oquarter = work.len() / 4
+    let end = twiddles.len() - oquarter
+    for part in 0..4u64 {
+        let start = part * oquarter
+        if oquarter >= 1024 {
+            oct_native_finish_quarters(mut work[start..start + oquarter], twiddles[..end])
+            oct_native_join(mut work[start..start + oquarter], twiddles[end - oquarter / 4..end])
+        } else {
+            oct_native_passes(mut work[start..start + oquarter], twiddles)
+        }
+    }
+}
+
+priv fn oct_native_separate(x: [Oct], turns: [Oct], mut bins: [Complex])
+    requires x.len() > 0 && x.len() == 2 * turns.len() && bins.len() == 8 * x.len() + 1 {
+    let half = std.simd.f32x8.splat(0.5)
+    let (first_lo, _) = x[0].split()
+    let next = first_lo
+    for j in 0..turns.len() {
+        let (above1, above0) = x[x.len() - 1 - j].split()
+        let a = x[j]
+        let b = oct(above0.mirrored(next), above1.mirrored(above0))
+        let w = turns[j]
+        let (l, r) = oct_mix(Oct { re: a.re * half, im: a.im * half },
+                             Oct { re: b.re * half, im: b.im * half },
+                             Oct { re: w.im, im: -w.re })
+        let (l0, l1) = l.split()
+        let (r0, r1) = oct_reversed_halves(r).split()
+        let at = 8 * j
+        l0.scatter(mut bins, at)
+        l1.scatter(mut bins, at + 4)
+        r0.scatter(mut bins, bins.len() - (at + 4))
+        r1.scatter(mut bins, bins.len() - (at + 8))
+        next = above1
+    }
+    store_center(mut bins, 4 * x.len(), low_bin(next))
+}
+
+priv fn oct_native_join_output(x: [Oct], w: [OctFactors], mut output: [f32])
+    requires x.len() == 4 * w.len() && output.len() == 16 * x.len() {
+    let span = w.len()
+    let high = x.len() - span
+    let mid = high - span
+    let low = mid - span
+    for k in 0..span {
+        let f = w[k]
+        let (p, q, r, s) = oct_radix4(x[k], x[k + low].mul(f.b), x[k + mid].mul(f.c), x[k + high].mul(f.d))
+        let (p0, p1) = p.split()
+        let (q0, q1) = q.split()
+        let (r0, r1) = r.split()
+        let (s0, s1) = s.split()
+        p0.store_exchanged(mut output, 16 * k)
+        p1.store_exchanged(mut output, 16 * k + 8)
+        q0.store_exchanged(mut output, 16 * (k + low))
+        q1.store_exchanged(mut output, 16 * (k + low) + 8)
+        r0.store_exchanged(mut output, 16 * (k + mid))
+        r1.store_exchanged(mut output, 16 * (k + mid) + 8)
+        s0.store_exchanged(mut output, 16 * (k + high))
+        s1.store_exchanged(mut output, 16 * (k + high) + 8)
+    }
+}
+
+priv fn oct_packed_forward(p: Packed, ob: OctBinary, mut octs: [Oct], input: [f32], mut bins: [Complex])
+    requires octs.len() == p.size / 8 && bins.len() == p.size + 1 && input.len() == 2 * p.size
+    requires octs.len() == 4 * p.order.len() && p.order.len() % 64 == 0 {
+    oct_open_eight(input, p.order, mut octs)
+    oct_native_finish_quarters(mut octs, ob.twiddles)
+    let oquarter = octs.len() / 4
+    oct_native_join(mut octs, ob.twiddles[ob.twiddles.len() - oquarter..])
+    oct_native_separate(octs, ob.turns, mut bins)
+}
+
+priv fn oct_packed_inverse(p: Packed, ob: OctBinary, mut octs: [Oct], bins: [Complex], mut output: [f32])
+    requires octs.len() == p.size / 8 && bins.len() == p.size + 1 && output.len() == 2 * p.size
+    requires octs.len() == 4 * p.order.len() && p.order.len() % 64 == 0 {
+    oct_merge(bins, p.turns, mut output)
+    oct_open_eight(output, p.order, mut octs)
+    oct_native_finish_quarters(mut octs, ob.twiddles)
+    let oquarter = octs.len() / 4
+    oct_native_join_output(octs, ob.twiddles[ob.twiddles.len() - oquarter..], mut output)
+}

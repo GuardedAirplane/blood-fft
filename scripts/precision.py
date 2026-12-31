@@ -56,15 +56,20 @@ def single_plan(source: str) -> str:
         if row.engine is .Packet(.Smooth(q)) { return smooth_inverse_rows_wide(q, row.n, size, bins, mut output) }
     }""",
         "make_real_axis(n, pick.kernel)": "make_real_axis(n, pick.kernel, pick.cpu)",
-        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool",
-        "    Workspace {\n": "    Workspace {\n        paired: false\n",
-        "let work = Workspace { real:": "let work = Workspace { paired: false, real:",
+        "priv struct Workspace {": "priv struct Workspace {\n    paired: bool\n    oct_bin: OctBinary",
+        "    Workspace {\n": "    Workspace {\n        paired: false\n        oct_bin: empty_oct_binary()\n",
+        "let work = Workspace { real:": "let work = Workspace { paired: false, oct_bin: empty_oct_binary(), real:",
         "priv fn make_plan(n: u64, pick: Row) -> Plan {": """priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
         row.work.paired = row.engine is .Stockham(_)
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
+        }
+        if fft.eight_lanes() && row.engine is .Packet(.Binary(p)) &&
+           p.size >= 32768 && first_radix(p.size) == 8 && p.order.len() % 64 == 0 {
+            row.work.scratch.octs = Vec.filled(p.size / 8, oct_zero())
+            row.work.oct_bin = make_oct_binary(p)
         }
     }
     move row
@@ -77,8 +82,17 @@ priv fn build_row(n: u64, pick: Row) -> Plan {""",
     }
     if pick.kernel is .Binary {""",
         "        .Packet(p) => p.forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Packet(.Binary(p)) => {
+            if !w.oct_bin.twiddles.is_empty() { oct_packed_forward(p, w.oct_bin, mut w.scratch.octs, input, mut bins) }
+            else { packed_forward(p, mut w.quads, input, mut bins) }
+        }
         .Packet(p) => p.forward""",
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Packet(.Binary(p)) => {
+            if !w.oct_bin.twiddles.is_empty() { oct_packed_inverse(p, w.oct_bin, mut w.scratch.octs, bins, mut output) }
+            else if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
+            else { packed_inverse(p, mut w.quads, bins, mut output) }
+        }
         .Packet(p) => p.inverse""",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet

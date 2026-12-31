@@ -80,7 +80,7 @@ priv fn rotations8(k: u64, step: u64, size: u64) -> Oct {
 /// multiple of 32. Only real rows compete with the parallel row kernels.
 /// A padded convolution can keep its product in eight-lane packet order.
 priv fn use_wide(m: u64, cpu: fft.Cpu) -> bool {
-    cpu.vector_bytes() >= 32 && !fft.split_products() && m >= 128 && m % 32 == 0 && m % 7 != 0
+    cpu.vector_bytes() >= 32 && !fft.split_products() && m >= 128 && m % 32 == 0
 }
 
 /// Reserve radix 8 for the opening and radix 4 for the final join.
@@ -93,7 +93,7 @@ priv fn make_wide(m: u64, real: bool) -> Wide requires m >= 128 && m <= 21474836
     let span = 1u64
     while span < 4 * groups {
         let r = if span == groups { 4u64 } else { radix(groups / span) }
-        assert r >= 2 && r <= 5
+        assert r >= 2 && r <= 7
         if span < groups {
             let stride = groups / (r * span)
             for d in 1..r {
@@ -257,14 +257,44 @@ priv fn split5(mut x: [Oct], w: [Oct], span: u64, reverse: bool)
 }
 
 @inline(always)
-priv fn stage8(mut work: [Oct], w: [Oct], r: u64, span: u64, reverse: bool) requires span > 0 && r >= 2 && r <= 5 {
+priv fn split7(mut x: [Oct], w: [Oct], span: u64, reverse: bool)
+    requires x.len() == 7 * span && w.len() == 6 * span {
+    let at6 = x.len() - span
+    let at5 = at6 - span
+    let at4 = at5 - span
+    let at3 = at4 - span
+    let at2 = at3 - span
+    let at1 = at2 - span
+    for k in 0..span {
+        let i = k * 6
+        let a = x[k]
+        let b = turn8(x[k + at1], w[i], !reverse)
+        let c = turn8(x[k + at2], w[i + 1], !reverse)
+        let d = turn8(x[k + at3], w[i + 2], !reverse)
+        let e = turn8(x[k + at4], w[i + 3], !reverse)
+        let f = turn8(x[k + at5], w[i + 4], !reverse)
+        let g = turn8(x[k + at6], w[i + 5], !reverse)
+        let (y0, y1, y2, y3, y4, y5, y6) = oct_radix7(a, b, c, d, e, f, g)
+        x[k] = y0
+        x[k + at1] = turn8(y1, w[i], reverse)
+        x[k + at2] = turn8(y2, w[i + 1], reverse)
+        x[k + at3] = turn8(y3, w[i + 2], reverse)
+        x[k + at4] = turn8(y4, w[i + 3], reverse)
+        x[k + at5] = turn8(y5, w[i + 4], reverse)
+        x[k + at6] = turn8(y6, w[i + 5], reverse)
+    }
+}
+
+@inline(always)
+priv fn stage8(mut work: [Oct], w: [Oct], r: u64, span: u64, reverse: bool) requires span > 0 && r >= 2 && r <= 7 {
     let width = r * span
     let base = 0u64
     while base < work.len() {
         if r == 4 { split4(mut work[base..base + width], w, span, reverse) }
         else if r == 2 { split2(mut work[base..base + width], w, span, reverse) }
         else if r == 3 { split3(mut work[base..base + width], w, span, reverse) }
-        else { split5(mut work[base..base + width], w, span, reverse) }
+        else if r == 5 { split5(mut work[base..base + width], w, span, reverse) }
+        else { split7(mut work[base..base + width], w, span, reverse) }
         base += width
     }
 }
@@ -359,7 +389,8 @@ priv fn traverse_wide(p: Wide, mut work: [Oct], reverse: bool) {
         else if r == 4 { stage8(mut work, w, 4, span, reverse) }
         else if r == 2 { stage8(mut work, w, 2, span, reverse) }
         else if r == 3 { stage8(mut work, w, 3, span, reverse) }
-        else { stage8(mut work, w, 5, span, reverse) }
+        else if r == 5 { stage8(mut work, w, 5, span, reverse) }
+        else { stage8(mut work, w, 7, span, reverse) }
     }
 }
 

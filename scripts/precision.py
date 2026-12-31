@@ -220,28 +220,20 @@ def single_lib(source: str) -> str:
 """,
         "real: bool, tiled: bool = false) -> Packed {": "real: bool, tiled: bool = false, wide: bool = false) -> Packed {",
         "        size: m, tiled\n": "        size: m, tiled\n        blocks: if wide { wide_row_factors(m, twiddles) } else { Vec.new() }\n",
-        "    if p.size == 8 { return forward_sixteen(input, mut bins) }": """    if p.size == 8 {
-        if fft.eight_lanes() { return packet_sixteen_forward(input, mut bins) }
-        return forward_sixteen(input, mut bins)
-    }""",
-        "    if p.size == 8 { return inverse_sixteen(bins, mut output) }": """    if p.size == 8 {
-        if fft.eight_lanes() { return packet_sixteen_inverse(bins, mut output) }
-        return inverse_sixteen(bins, mut output)
-    }""",
+        "    if x.len() == 16 { inverse_sixteen(z, mut x) }": """    if x.len() == 16 && fft.eight_lanes() { packet_sixteen_inverse(z, mut x) }
+    else if x.len() == 16 { inverse_sixteen(z, mut x) }""",
         "    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }": """    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }""",
         "    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }": """    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }""",
-        "                    packet_five(mut work[start..start + width], w, reverse)": """                    if fft.eight_lanes() { whole_packet_five(mut work[start..start + width], w, reverse) }
-                    else { packet_five(mut work[start..start + width], w, reverse) }""",
         "    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {\n    let m = 4 * x.len()": """    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
-    if fft.eight_lanes() { return oct_separate(x, turns, mut bins) }
+    if fft.eight_lanes() && x.len() >= 24 { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()""",
         "    requires bins.len() == to.len() / 2 + 1 {\n    let m = to.len() / 2": """    requires bins.len() == to.len() / 2 + 1 {
-    if fft.eight_lanes() { return oct_merge(bins, turns, mut to) }
+    if fft.eight_lanes() && to.len() >= 192 { return oct_merge(bins, turns, mut to) }
     let m = to.len() / 2""",
         "    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {\n    let scale = 1.0 / (8 * work.len()).to_f32()": """    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
-    if fft.eight_lanes() { return oct_inverse_packets(bins, turns, mut work) }
+    if fft.eight_lanes() && work.len() >= 24 { return oct_inverse_packets(bins, turns, mut work) }
     let scale = 1.0 / (8 * work.len()).to_f32()""",
         "priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])\n    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0\n    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {\n    let n = w.len()": """priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
     requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
@@ -253,27 +245,13 @@ def single_lib(source: str) -> str:
     if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()""",
         "priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {\n": """priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
-    if fft.eight_lanes() && work.len() >= 8 { return oct_smooth_inverse(p, mut work, bins, mut output) }
+    if fft.eight_lanes() && work.len() >= 24 { return oct_smooth_inverse(p, mut work, bins, mut output) }
 """,
     })
 
 
-def single_folded(source: str) -> str:
-    """Transpose each packet's real and imaginary parts in one register where
-    the values are still in registers, or in rows long enough to have left the
-    store buffer. A whole load soon after two half stores would stall."""
-    source, count = re.subn(r"(return |    )rows\(dc, ", r"\1whole_rows(dc, ", source)
-    if count != 5:
-        raise ValueError("Update the single-precision opening of folded.blood")
-    return insert_hooks(source, {
-        "        let (a, b, c, d) = rows(work[order[k]], work[order[k + 1]], work[order[k + 2]], work[order[k + 3]])": """        let (u, v, s, t) = (work[order[k]], work[order[k + 1]], work[order[k + 2]], work[order[k + 3]])
-        let (a, b, c, d) = if n >= 32 { whole_rows(u, v, s, t) } else { rows(u, v, s, t) }""",
-        "        let (a, b, c, d) = rows(work[slots[k]].times(turns[k])": "        let (a, b, c, d) = whole_rows(work[slots[k]].times(turns[k])",
-    })
-
-
 def single_stockham(source: str) -> str:
-    """On wide x86 profiles, run single f32 rows of 256 to 2,048 points in eight lanes."""
+    """On wide x86 profiles, run single f32 rows of 128 to 2,048 points in eight lanes."""
     hooks = {
         "        return n <= (if std.mem.size_of<f32>() == 4 { 512u64 } else { 1024u64 })":
         "        return n <= (if fft.eight_lanes() { 2048u64 } else { 512u64 })",
@@ -285,12 +263,7 @@ def single_stockham(source: str) -> str:
         signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)
         if len(signatures) != 1:
             raise ValueError(f"Update the single-precision hook for stockham_{direction}")
-        kernels = "\n".join(f"        if a.len() == {n // 8} {{ return stockham_{n}_{direction}(p, mut a, mut b, {args}) }}"
-                            for n in (256, 512, 1024, 2048))
-        hooks[signatures[0]] = f"{signatures[0]}if fft.eight_lanes() && p.wide {{\n{kernels}\n    }}\n    "
-    source, count = re.subn(r"(\(| )lane_load\(bins, ", r"\1copied_load(bins, ", source)
-    if count != 4:
-        raise ValueError("Update the single-precision loads of lane_start")
+        hooks[signatures[0]] = f"{signatures[0]}if fft.eight_lanes() && p.wide {{ return wide_stockham_{direction}(p, mut a, mut b, {args}) }}\n    "
     return insert_hooks(source, hooks)
 
 
@@ -323,8 +296,6 @@ def main():
                 raise ValueError(f"Update the single-precision names for {src.name}")
         if src == real / "lib.blood":
             rendered = single_lib(rendered)
-        if src == real / "folded.blood":
-            rendered = single_folded(rendered)
         if src == real / "stockham.blood":
             rendered = single_stockham(rendered)
         if src == real / "power.blood":

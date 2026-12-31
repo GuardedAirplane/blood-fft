@@ -2012,7 +2012,7 @@ priv fn oct_smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
 
 @inline(always)
 priv fn smooth_packets(p: SmoothPlan, input: [f32], mut work: [Quad]) {
-    if fft.eight_lanes() && work.len() >= 8 { oct_smooth_transform(p, input, mut work) } else { smooth_transform(p, input, mut work) }
+    if fft.eight_lanes() && work.len() >= 24 { oct_smooth_transform(p, input, mut work) } else { smooth_transform(p, input, mut work) }
 }
 
 priv fn oct_smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
@@ -2305,8 +2305,125 @@ priv fn wide_lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
     }
 }
 
-/// One kernel per length from 256 to 2,048. Constant strides avoid the register
+/// Rows of 128 to 2,048 points.
+@inline(never)
+priv fn wide_stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex]) {
+    if a.len() == 16 { return stockham_128_forward(p, mut a, mut b, input, mut bins) }
+    if a.len() == 32 { return stockham_256_forward(p, mut a, mut b, input, mut bins) }
+    if a.len() == 64 { return stockham_512_forward(p, mut a, mut b, input, mut bins) }
+    if a.len() == 128 { return stockham_1024_forward(p, mut a, mut b, input, mut bins) }
+    stockham_2048_forward(p, mut a, mut b, input, mut bins)
+}
+
+@inline(never)
+priv fn wide_stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32]) {
+    if a.len() == 16 { return stockham_128_inverse(p, mut a, mut b, bins, mut output) }
+    if a.len() == 32 { return stockham_256_inverse(p, mut a, mut b, bins, mut output) }
+    if a.len() == 64 { return stockham_512_inverse(p, mut a, mut b, bins, mut output) }
+    if a.len() == 128 { return stockham_1024_inverse(p, mut a, mut b, bins, mut output) }
+    stockham_2048_inverse(p, mut a, mut b, bins, mut output)
+}
+
+/// One kernel per length from 128 to 2,048. Constant strides avoid the register
 /// spills of a loop that handles every length.
+@inline(never)
+priv fn stockham_128_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 16 && b.len() == 16 && input.len() == 128 && bins.len() == 65
+    requires p.factors.len() == 4 && p.final_pass.len() == 4 {
+    // Open (first == 8, count == 4, h == 16).
+    for i in 0..2u64 {
+        let j = 8 * i
+        let (e0, e1, e2, e3) = wide_lane_edge(
+            wide_lane_pair(input, j, 64), wide_lane_pair(input, j + 16, 64),
+            wide_lane_pair(input, j + 32, 64), wide_lane_pair(input, j + 48, 64))
+        let (a0, a1) = e0.split()
+        let (b0, b1) = e1.split()
+        let (c0, c1) = e2.split()
+        let (d0, d1) = e3.split()
+        a[j] = a0
+        a[j + 1] = b0
+        a[j + 2] = c0
+        a[j + 3] = d0
+        a[j + 4] = a1
+        a[j + 5] = b1
+        a[j + 6] = c1
+        a[j + 7] = d1
+    }
+    // Pass (q == 4, h == 4): a -> b.
+    let (e0, e1, e2, e3) = lane_edge(a[0], a[4], a[8], a[12])
+    b[0] = e0
+    b[4] = e1
+    b[8] = e2
+    b[12] = e3
+    let f1 = p.factors[1]
+    let f2 = p.factors[2]
+    let (x, y, z, u) = oct_radix4(
+        oct(a[1], a[2]),
+        oct(a[5], a[6]).mul(oct(quad_splat(f1.b), quad_splat(f2.b))),
+        oct(a[9], a[10]).mul(oct(quad_splat(f1.c), quad_splat(f2.c))),
+        oct(a[13], a[14]).mul(oct(quad_splat(f1.d), quad_splat(f2.d))))
+    oct_put_pair(x, mut b, 1)
+    oct_put_pair(y, mut b, 9)
+    oct_store_two(oct_flip_phase(z), mut b, 15, 14)
+    oct_store_two(oct_flip_phase(u), mut b, 7, 6)
+    let f3 = p.factors[3]
+    let (x3, y3, z3, u3) = lane_butterfly(
+        a[3], a[7], a[11], a[15],
+        Factors { b: quad_splat(f3.b), c: quad_splat(f3.c), d: quad_splat(f3.d) })
+    b[3] = x3
+    b[11] = y3
+    b[13] = flip_phase(z3)
+    b[5] = flip_phase(u3)
+    wide_lane_finish(b, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn stockham_128_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 16 && b.len() == 16 && output.len() == 128 && bins.len() == 65
+    requires p.factors.len() == 4 && p.final_pass.len() == 4 {
+    wide_lane_start(bins, p.final_pass, mut a)
+    // Split (q == 4, h == 4): a -> b.
+    let (e0, e1, e2, e3) = lane_unedge(a[0], a[4], a[8], a[12])
+    b[0] = e0
+    b[4] = e1
+    b[8] = e2
+    b[12] = e3
+    let f1 = p.factors[1]
+    let f2 = p.factors[2]
+    let (x, y, z, u) = wide_lane_reverse(
+        oct(a[1], a[2]), oct(a[9], a[10]), oct(a[15], a[14]), oct(a[7], a[6]),
+        oct(quad_splat(f1.b), quad_splat(f2.b)),
+        oct(quad_splat(f1.c), quad_splat(f2.c)),
+        oct(quad_splat(f1.d), quad_splat(f2.d)))
+    oct_put_pair(x, mut b, 1)
+    oct_put_pair(y, mut b, 5)
+    oct_put_pair(z, mut b, 9)
+    oct_put_pair(u, mut b, 13)
+    let f3 = p.factors[3]
+    let (x3, y3, z3, u3) = lane_reverse(
+        a[3], a[11], a[13], a[5],
+        Factors { b: quad_splat(f3.b), c: quad_splat(f3.c), d: quad_splat(f3.d) })
+    b[3] = x3
+    b[7] = y3
+    b[11] = z3
+    b[15] = u3
+    // Close (first == 8, count == 4, h == 16).
+    for i in 0..2u64 {
+        let j = 8 * i
+        let (c0, c1, c2, c3) = wide_lane_unedge(
+            oct(b[j], b[j + 4]), oct(b[j + 1], b[j + 5]),
+            oct(b[j + 2], b[j + 6]), oct(b[j + 3], b[j + 7]))
+        std.simd.f32x8.store_slice(c0.re + c0.im, mut output, j)
+        std.simd.f32x8.store_slice(c1.re + c1.im, mut output, 16 + j)
+        std.simd.f32x8.store_slice(c2.re + c2.im, mut output, 32 + j)
+        std.simd.f32x8.store_slice(c3.re + c3.im, mut output, 48 + j)
+        std.simd.f32x8.store_slice(c0.re - c0.im, mut output, 64 + j)
+        std.simd.f32x8.store_slice(c1.re - c1.im, mut output, 80 + j)
+        std.simd.f32x8.store_slice(c2.re - c2.im, mut output, 96 + j)
+        std.simd.f32x8.store_slice(c3.re - c3.im, mut output, 112 + j)
+    }
+}
+
 @inline(never)
 priv fn stockham_256_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == 32 && b.len() == 32 && input.len() == 256 && bins.len() == 129
@@ -3306,26 +3423,6 @@ priv fn whole_packet_five(mut x: [Quad], w: [FiveFactors], reverse: bool) requir
     }
 }
 
-/// `rows` with one packet in each register, in eight shuffles.
-@inline(always)
-priv fn whole_rows(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
-    if !fft.eight_lanes() { return rows(a, b, c, d) }
-    let (p, q, r, s) = transpose_halves(both(a), both(b), both(c), both(d))
-    (halves(p), halves(q), halves(r), halves(s))
-}
-
-/// `lane_load` as it was before `gather` changed. The shortest Stockham row
-/// opens its inverse faster this way.
-@inline(always)
-priv fn copied_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
-    let tmp = [zero(); 4]
-    let _ = std.slice.copy_from(mut tmp, z[k..k + 4])
-    Quad {
-        re: pick(tmp[0].re, tmp[1].re, tmp[2].re, tmp[3].re)
-        im: pick(tmp[0].im, tmp[1].im, tmp[2].im, tmp[3].im)
-    }
-}
-
 /// Eight complex points in two packets, for rows of sixteen samples.
 @inline(always)
 priv fn transform_eight(a: Quad, b: Quad) -> (Quad, Quad) {
@@ -3362,16 +3459,30 @@ priv fn sixteenths() -> Quad {
     Quad { re: pick(1.0, cos, h, sin), im: pick(0.0, -sin, -h, -cos) }
 }
 
+/// Scale one bin by itself, which keeps its load at eight bytes.
 @inline(always)
-priv fn packet_sixteen_forward(x: [f32], mut bins: [Complex]) requires x.len() == 16 && bins.len() == 9 {
-    let (u, v) = transform_eight(Quad.load(x, 0), Quad.load(x, 8))
-    forward_group(u, v.mirrored(u), sixteenths(), mut bins, 0)
-    store_center(mut bins, 4, low_bin(v))
+priv fn scaled_bin(z: Complex, by: f32) -> simd<f32, 2> {
+    std.simd.f32x2.from_array([z.re, z.im]) * std.simd.f32x2.splat(by)
+}
+
+/// Read and scale four bins one at a time. A caller that has just written
+/// single bins would stall wider loads.
+@inline(always)
+priv fn narrow_load(i: Complex, j: Complex, k: Complex, l: Complex, by: f32) -> Quad {
+    let a = scaled_bin(i, by)
+    let b = scaled_bin(j, by)
+    let c = scaled_bin(k, by)
+    let d = scaled_bin(l, by)
+    Quad { re: pick(a.lane(0), b.lane(0), c.lane(0), d.lane(0)), im: pick(a.lane(1), b.lane(1), c.lane(1), d.lane(1)) }
 }
 
 @inline(always)
 priv fn packet_sixteen_inverse(bins: [Complex], mut x: [f32]) requires x.len() == 16 && bins.len() == 9 {
-    let (a, b) = inverse_group(bins, 0, sixteenths(), 0.0625)
+    let w = sixteenths()
+    // The first and last bins are real. Callers often write their zeros apart.
+    let low = narrow_load(Complex { re: bins[0].re, im: 0.0 }, bins[1], bins[2], bins[3], 0.0625)
+    let high = narrow_load(Complex { re: bins[8].re, im: 0.0 }, bins[7], bins[6], bins[5], 0.0625)
+    let (a, b) = mix(low, high, Quad { re: w.im, im: w.re })
     let (u, v) = transform_eight(swap(a), swap(b.mirrored(reflected(bins[4], 0.125))))
     u.store_exchanged(mut x, 0)
     v.store_exchanged(mut x, 8)

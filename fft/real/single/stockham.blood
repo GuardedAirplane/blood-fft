@@ -293,9 +293,9 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
         let (a, b, c, d) = lane_reverse(
-            copied_load(bins, k).scaled(by), copied_load(bins, 2 * q + k).scaled(by),
-            copied_load(bins, 3 * q + other).reversed().scaled(by),
-            copied_load(bins, q + other).reversed().scaled(by), w[i])
+            lane_load(bins, k).scaled(by), lane_load(bins, 2 * q + k).scaled(by),
+            lane_load(bins, 3 * q + other).reversed().scaled(by),
+            lane_load(bins, q + other).reversed().scaled(by), w[i])
         let (x, y, z, t) = rows(a, b, c, d)
         dst[k] = x
         dst[k + 1] = y
@@ -318,12 +318,7 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
 
 priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && p.wide {
-        if a.len() == 32 { return stockham_256_forward(p, mut a, mut b, input, mut bins) }
-        if a.len() == 64 { return stockham_512_forward(p, mut a, mut b, input, mut bins) }
-        if a.len() == 128 { return stockham_1024_forward(p, mut a, mut b, input, mut bins) }
-        if a.len() == 256 { return stockham_2048_forward(p, mut a, mut b, input, mut bins) }
-    }
+    if fft.eight_lanes() && p.wide { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
     lane_open(input, mut a, p.first)
     assert p.first == 4 || p.first == 8
     let q = p.first / 2
@@ -341,12 +336,7 @@ priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32]
 
 priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && p.wide {
-        if a.len() == 32 { return stockham_256_inverse(p, mut a, mut b, bins, mut output) }
-        if a.len() == 64 { return stockham_512_inverse(p, mut a, mut b, bins, mut output) }
-        if a.len() == 128 { return stockham_1024_inverse(p, mut a, mut b, bins, mut output) }
-        if a.len() == 256 { return stockham_2048_inverse(p, mut a, mut b, bins, mut output) }
-    }
+    if fft.eight_lanes() && p.wide { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
     lane_start(bins, p.final_pass, mut a)
     let q = a.len() / 4
     let offset = p.factors.len()

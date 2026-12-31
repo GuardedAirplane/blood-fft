@@ -418,6 +418,17 @@ priv fn endpoints(a: f64, b: f64) -> Quad {
     Quad { re: pick(sum, diff, sum, diff), im: std.simd.f64x4.splat(0.0) }
 }
 
+/// Write one to four bins. Named lanes stay in registers, where a loop over
+/// them would go through the stack.
+@inline(always)
+priv fn short_bins(q: Quad, mut z: [Complex], at: u64) requires at < z.len() {
+    let left = z.len() - at
+    if left >= 4 { return q.scatter(mut z, at) }
+    z[at] = Complex { re: q.re.lane(0), im: q.im.lane(0) }
+    if left > 1 { z[at + 1] = Complex { re: q.re.lane(1), im: q.im.lane(1) } }
+    if left > 2 { z[at + 2] = Complex { re: q.re.lane(2), im: q.im.lane(2) } }
+}
+
 priv fn short_forward(table: [Quad], x: [f64], mut z: [Complex])
     requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1
     requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
@@ -440,9 +451,7 @@ priv fn short_forward(table: [Quad], x: [f64], mut z: [Complex])
         if pair { q.scatter(mut z, base) }
         let tail = if pair { t } else { q }
         let at = if pair { base + 4 } else { base }
-        for lane in 0..std.num.min(4u64, z.len() - at) {
-            z[at + lane] = Complex { re: tail.re.lane(lane), im: tail.im.lane(lane) }
-        }
+        short_bins(tail, mut z, at)
     }
     z[0].im = 0.0
     if even { z[z.len() - 1].im = 0.0 }
@@ -479,6 +488,14 @@ priv fn short_inverse(table: [Quad], z: [Complex], mut x: [f64])
     }
 }
 
+/// Write sample k and its mirror, if the row has them.
+@inline(always)
+priv fn short_ends(low: f64, high: f64, k: u64, mut x: [f64]) requires x.len() > 0 && x.len() <= 63 && k <= 66 {
+    if k > x.len() / 2 { return }
+    x[k] = low
+    if k > 0 && k < x.len() - k { x[x.len() - k] = high }
+}
+
 @inline(always)
 priv fn short_store(q: Quad, base: u64, mut x: [f64])
     requires x.len() > 0 && x.len() <= 63 && base <= x.len() / 2 {
@@ -492,11 +509,10 @@ priv fn short_store(q: Quad, base: u64, mut x: [f64])
         x[x.len() - base - 3] = high.lane(3)
         return
     }
-    for lane in 0..std.num.min(4u64, x.len() / 2 + 1 - base) {
-        let k = base + lane
-        x[k] = low.lane(lane)
-        if k > 0 && k < x.len() - k { x[x.len() - k] = high.lane(lane) }
-    }
+    short_ends(low.lane(0), high.lane(0), base, mut x)
+    short_ends(low.lane(1), high.lane(1), base + 1, mut x)
+    short_ends(low.lane(2), high.lane(2), base + 2, mut x)
+    short_ends(low.lane(3), high.lane(3), base + 3, mut x)
 }
 
 priv fn short_complex(table: [Quad], x: [Complex], mut out: [Complex])

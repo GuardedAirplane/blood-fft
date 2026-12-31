@@ -19,17 +19,17 @@ priv fn real_open(x: [f32], k: u64, n: u64, r: u64) -> (Quad, Quad, Quad, Quad)
     let c = real_group(x, k + 2 * n)
     if r == 3 {
         let (dc, u, _) = three(a, b, c)
-        return whole_rows(dc, u, quad_zero(), quad_zero())
+        return rows(dc, u, quad_zero(), quad_zero())
     }
     let d = real_group(x, k + 3 * n)
     if r == 4 {
         let (dc, u, v, _) = four(a, b, c, d)
-        return whole_rows(dc, u, v, quad_zero())
+        return rows(dc, u, v, quad_zero())
     }
     let e = real_group(x, k + 4 * n)
     if r == 5 {
         let (dc, u, v, _, _) = five(a, b, c, d, e)
-        return whole_rows(dc, u, v, quad_zero())
+        return rows(dc, u, v, quad_zero())
     }
     // For radix six, sums across the diameter give the even bins.
     // Alternating the signs of the differences shifts the odd bins
@@ -38,10 +38,10 @@ priv fn real_open(x: [f32], k: u64, n: u64, r: u64) -> (Quad, Quad, Quad, Quad)
         let f = real_group(x, k + 5 * n)
         let (dc, v, _) = three(a.plus(d), b.plus(e), c.plus(f))
         let (mid, _, u) = three(a.minus(d), e.minus(b), c.minus(f))
-        return whole_rows(dc, u, v, mid)
+        return rows(dc, u, v, mid)
     }
     let (dc, u, v, w, _, _, _) = seven(a, b, c, d, e, real_group(x, k + 5 * n), real_group(x, k + 6 * n))
-    whole_rows(dc, u, v, w)
+    rows(dc, u, v, w)
 }
 
 @inline(always)
@@ -169,8 +169,7 @@ priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     let order = p.order[..n]
     for j in 0..(n + 3) / 4 {
         let k = std.num.min(4 * j, n - 4)
-        let (u, v, s, t) = (work[order[k]], work[order[k + 1]], work[order[k + 2]], work[order[k + 3]])
-        let (a, b, c, d) = if n >= 32 { whole_rows(u, v, s, t) } else { rows(u, v, s, t) }
+        let (a, b, c, d) = rows(work[order[k]], work[order[k + 1]], work[order[k + 2]], work[order[k + 3]])
         real_close(mut x, k, n, r, a, b, c, d)
     }
 }
@@ -245,7 +244,7 @@ priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32
     let turns = p.turns[..n]
     for j in 0..(n + 3) / 4 {
         let k = std.num.min(4 * j, n - 4)
-        let (a, b, c, d) = whole_rows(work[slots[k]].times(turns[k]), work[slots[k + 1]].times(turns[k + 1]),
+        let (a, b, c, d) = rows(work[slots[k]].times(turns[k]), work[slots[k + 1]].times(turns[k + 1]),
                                 work[slots[k + 2]].times(turns[k + 2]), work[slots[k + 3]].times(turns[k + 3]))
         real_close(mut x, k, n, p.first, a, b, c, d)
     }

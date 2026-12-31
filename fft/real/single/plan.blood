@@ -198,7 +198,18 @@ priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut o
     }
 }
 
+/// The shortest rows skip the frames of the longer ones.
+@inline(always)
 priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    if e is .Packet(row) {
+        if row is .Short(table) { return short_forward(table, input, mut bins) }
+        if input.len() <= 16 && row is .Binary(_) { return tiny_forward(input, mut bins) }
+    }
+    long_forward(e, mut w, input, mut bins)
+}
+
+@inline(never)
+priv fn long_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
     match e {
         .Stockham(p) => stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
         .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
@@ -208,7 +219,17 @@ priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Com
     }
 }
 
+@inline(always)
 priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+    if e is .Packet(row) {
+        if row is .Short(table) { return short_inverse(table, bins, mut output) }
+        if output.len() <= 16 && row is .Binary(_) { return tiny_inverse(bins, mut output) }
+    }
+    long_inverse(e, mut w, bins, mut output)
+}
+
+@inline(never)
+priv fn long_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
     match e {
         .Stockham(p) => stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
         .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)

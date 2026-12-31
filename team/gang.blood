@@ -1,0 +1,108 @@
+/// A small team of threads that stays awake between the rounds of a transform.
+/// Threads come from the application's Tasks service and never outlive `run`.
+namespace fft.team
+
+/// The spin loops in gang.c. A callback request is a part number or a wake-up.
+/// No other service or raw pointer is involved.
+pub shareable extern service Gang {
+    priv fn open(lanes: u64) -> u64 = "blood_fft_team_open";
+    priv fn close(handle: u64) = "blood_fft_team_close";
+    priv fn stop(handle: u64) = "blood_fft_team_stop";
+    priv fn serve(handle: u64, lane: u64, spin_ns: u64) -> u32 = "blood_fft_team_serve";
+    priv fn lead(handle: u64, lanes: u64, part: |u64, std.ffi.Ctx| -> (), context: std.ffi.Ctx) -> u32 = "blood_fft_team_lead";
+}
+
+/// Lent to the body of `run`. Copies all name the same team.
+@derive(Copy)
+pub struct Team {
+    priv handle: u64
+    priv lanes: u64
+    priv spin_ns: u64
+    priv bells: [std.sync.Channel<u8>]
+}
+
+@derive(Copy)
+pub struct Options {
+    /// How long an idle worker keeps its core before it parks. The next round
+    /// after that pays for a wake-up. Zero parks almost at once.
+    pub spin_ns: u64 = 1000000
+}
+
+/// Threads that can work at once, including the caller. One runs inline.
+pub fn Team.width(t: Team) -> u64 { t.lanes }
+
+const WAKE: u64 = 4294967296
+
+priv fn ceiling(n: u64, d: u64) -> u64 requires n > 0 && d > 0 { 1 + (n - 1) / d }
+
+// Keep pairs of single-precision rows together once every worker has one.
+priv fn row_grain(rows: u64, workers: u64) -> u64 { if rows >= 2 * workers { 2 } else { 1 } }
+
+priv fn worker(t: Team, lane: u64) needs { Gang } {
+    while true {
+        if Gang.serve(t.handle, lane, t.spin_ns) == 0 { return }
+        // Closing the bells or cancelling the enclosing scope also ends this.
+        let _ = t.bells[lane].recv() ?? { return }
+    }
+}
+
+/// Cover items 0..items once with calls of `tile(from, to)` and return when all
+/// have finished. At most `limit` threads take part. Every worker owns the same
+/// contiguous range each time, so an inverse finds its spectrum where the
+/// forward transform left it. Ranges start at multiples of `grain`.
+/// A tile must not write anything another tile of the round uses.
+priv fn split(t: Team, limit: u64, items: u64, grain: u64, tile: |u64, u64| -> () from {}) needs { Gang }
+    requires grain > 0 {
+    if items == 0 { return }
+    let blocks = ceiling(items, grain)
+    let lanes = std.num.min(limit, std.num.min(blocks, t.lanes))
+    let status = if lanes < 2 { 0u32 } else {
+        Gang.lead(t.handle, lanes, |request: u64, _context: std.ffi.Ctx| -> () {
+            if request < lanes {
+                tile(request * blocks / lanes * grain,
+                     std.num.min(items, (request + 1) * blocks / lanes * grain))
+            } else {
+                let _ = t.bells[request - WAKE].try_send(0u8)
+            }
+        }, std.ffi.Ctx.null())
+    }
+    // A second caller or a nested round does its own work.
+    if status == 0 { tile(0, items) }
+}
+
+priv fn dismiss(t: Team, move crew: std.tasks.Task<(), std.tasks.NoError>) needs { std.tasks.Tasks, Gang } {
+    if t.handle != 0 { Gang.stop(t.handle) }
+    for bell in t.bells { bell.close() }
+    std.tasks.Task.join_ok(move crew)
+}
+
+priv fn silence(move bells: Vec<std.sync.Channel<u8>>) {
+    Vec.drain_with(move bells) { move c => { std.sync.Channel.release(move c) } }
+}
+
+/// Lend `body` a team of up to `workers` threads, counting the caller. All of
+/// them have finished when this returns, fails or traps. Keep one team open
+/// around many transforms: starting it costs far more than a round.
+///
+/// A trap inside a transform's tile always ends the process, in a native
+/// library too, because tiles are called from C. `fft.parallel` recovers there.
+@inline
+pub fn run<R>(workers: u64, options: Options = Options {}, body: |Team| -> R fails E) -> R
+    needs { std.tasks.Tasks, Gang } fails E {
+    let lanes = std.num.min(workers, std.num.min(std.tasks.Tasks.width(), 64))
+    let bells = Vec.new_linear<std.sync.Channel<u8>>()
+    defer silence(move bells)
+    for _ in 0..lanes {
+        // One wake-up at most is ever on its way to each worker.
+        bells.push_linear(std.sync.Channel.new<u8>(1))
+    }
+    let handle = if lanes < 2 { 0u64 } else { Gang.open(lanes) }
+    defer { if handle != 0 { Gang.close(handle) } }
+    let t = Team { handle, lanes: if handle == 0 { 1 } else { lanes }, spin_ns: options.spin_ns, bells }
+    scope {
+        // Without a gang there is nobody to start and the body runs alone.
+        let crew = fork { std.tasks.parallel_for(t.lanes - 1, |i: u64| -> () { worker(t, i + 1) }) }
+        defer dismiss(t, move crew)
+        body(t)?
+    }
+}

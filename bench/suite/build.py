@@ -13,13 +13,28 @@ from bench import ROOT, rust
 from consumer import workspace, build
 
 
-def adaptive(template, kind, module, bits):
+def teamed(template, bits):
+    """Run a trial's timed body on a team that stays open for all its samples."""
+    layer = "OnSingle" if bits == 32 else "On"
+    head = "    provide { POOL } {\n"
+    tail = "            times[k] = std.perf.now_ns() - start\n        }\n    }\n"
+    if template.count(head) != 1 or template.count(tail) != 1:
+        raise ValueError("update the team wrapper for measure.blood.in")
+    return (template.replace(head, head + "        let done = fft.team.run(workers) { lent =>\n"
+                                          f"        provide {{ fft.team.{layer}(lent) }} {{\n")
+            .replace(tail, tail.removesuffix("    }\n") + "        1u32\n        } }\n"
+                           "        if done == 0 { return 0 }\n    }\n"))
+
+
+def adaptive(template, kind, module, bits, hot=False):
     if kind == "batch":
         workload = "batch(n, shape[0], workers"
     elif kind in ("grid", "parallel"):
         workload = "grid(shape, workers"
     else:
         workload = "row(n, workers"
+    if hot and not workload.startswith("row"):
+        workload += ", fft.default_profile(), true"
     planner = f"{module}.Planner.{workload}) ?? {{ return 0 }}"
     parallel = kind in ("quarters", "parallel", "batch")
     tune = "fft.tune.single" if bits == 32 else "fft.tune"
@@ -43,17 +58,20 @@ def adaptive(template, kind, module, bits):
         }}"""
     return (template.replace("let begin = std.perf.now_ns()", setup)
             .replace("CONSTRUCT", f"p.{method}() ?? {{ return 0 }}")
-            .replace("POOL", "fft.parallel.Pool, std.sys.Clock.Live"))
+            .replace("POOL", "POOL, std.sys.Clock.Live"))
 
 
 def blood(out, source, name, planner=False):
     folder = out / (name + "-workspace")
-    adaptive_build = planner and name == "blood"
-    workspace(folder, source, parallel=True, tune=adaptive_build)
-    template = (HERE / "measure.blood.in").read_text()
+    adaptive_build = planner and name in ("blood", "team")
+    team = name == "team"
+    workspace(folder, source, parallel=not team, tune=adaptive_build, team=team)
+    pool = "std.tasks.PoolTasks, fft.team.Gang" if team else "fft.parallel.Pool"
+    measure = (HERE / "measure.blood.in").read_text()
     code = "namespace probe\n\npub fn root() -> u64 { 1 }\n"
     for bits in (32, 64):
         module = "fft.real.single" if bits == 32 else "fft.real"
+        template = teamed(measure, bits) if team else measure
         plans = [
             ("row", "Plan.new(n)"), ("quarters", "Plan.new(n)"),
             ("grid", "NdPlan.new(shape)"), ("parallel", "ParallelPlan.new(shape, workers)"),
@@ -64,17 +82,17 @@ def blood(out, source, name, planner=False):
         for kind, init in plans:
             trial = template
             if adaptive_build and kind != "power":
-                trial = adaptive(template, kind, module, bits)
+                trial = adaptive(template, kind, module, bits, team)
                 if kind == "row":
                     code += (template.replace("KIND", "direct").replace("BITS", str(bits))
                              .replace("REAL", f"f{bits}").replace("MODULE", module)
-                             .replace("POOL", "fft.parallel.Pool")
+                             .replace("POOL", pool)
                              .replace("CONSTRUCT", f"{module}.Plan.new(n) ?? {{ return 0 }}")
                              .replace("FORWARD", "forward").replace("INVERSE", "inverse"))
             suffix = "_parallel" if kind == "quarters" and not adaptive_build else ""
             code += (trial.replace("KIND", kind).replace("BITS", str(bits))
                      .replace("REAL", f"f{bits}").replace("MODULE", module)
-                     .replace("POOL", "fft.parallel.Pool")
+                     .replace("POOL", pool)
                      .replace("CONSTRUCT", f"{module}.{init} ?? {{ return 0 }}")
                      .replace("FORWARD", "forward" + suffix).replace("INVERSE", "inverse" + suffix))
     (folder / "probe/main.blood").write_text(code)
@@ -97,6 +115,7 @@ def main():
     cli.add_argument("out", type=Path, help="new output directory")
     cli.add_argument("--planner", action="store_true", help="use Instant and include offline search probes")
     cli.add_argument("--baseline", type=Path, help="compatible previous fft source tree")
+    cli.add_argument("--team", action="store_true", help="also time this checkout on fft.team as its own backend")
     # Vendor compatibility APIs can have identical library and symbol names.
     fft = cli.add_mutually_exclusive_group()
     fft.add_argument("--fftw", type=Path, help="prefix, or /usr for system FFTW with threads")
@@ -114,6 +133,8 @@ def main():
     blood(out, ROOT, "blood", args.planner)
     if args.baseline:
         blood(out, args.baseline, "baseline", args.planner)
+    if args.team:
+        blood(out, ROOT, "team", args.planner)
     shutil.copyfile(rust(out), out / "rust.so")
     for name in ("fftw", "aocl", "fftz", "armpl"):
         prefix = getattr(args, name)

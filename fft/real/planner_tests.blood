@@ -87,6 +87,27 @@ test "Instant amortizes direct batch dispatch on small pools and longer rows" {
     assert !Plan.new(16384, .Avx2)?.local_rows()
 }
 
+test "Instant gives smaller batches and grids to workers that stay awake" {
+    let four = if std.os.target() is .Wasm { 1u64 } else { 4u64 }
+    for hot in [false, true] {
+        let width = if hot { four } else { 1u64 }
+        assert Planner.batch(480, 8, 4, .Avx2, hot)?.choice().workers == width
+        assert fft.real.single.Planner.batch(256, 16, 8, .Avx512, hot)?.choice().workers == width
+        assert Planner.grid([16, 15, 32], 4, .Avx2, hot)?.choice().workers == width
+        // Too small, too long, too few workers or too narrow vectors.
+        assert Planner.batch(256, 8, 4, .Avx2, hot)?.choice().workers == 1
+        assert Planner.batch(16384, 8, 4, .Avx2, hot)?.choice().workers == 1
+        assert Planner.batch(480, 8, 3, .Avx2, hot)?.choice().workers == 1
+        assert Planner.batch(480, 8, 4, .Portable, hot)?.choice().workers == 1
+        assert Planner.grid([32, 128], 4, .Avx2, hot)?.choice().workers == 1
+    }
+    let key = fft.CacheKey { machine: 1, build: 1 }
+    let usual = Planner.batch(480, 8, 4, .Avx2)?
+    let awake = Planner.batch(480, 8, 4, .Avx2, true)?
+    assert awake.restore(key, awake.save(key))
+    assert !usual.restore(key, awake.save(key)) && !awake.restore(key, usual.save(key))
+}
+
 test "Instant respects shape and worker limits on wide CPUs in both precisions" {
     let expected = if std.os.target() is .Wasm { 1u64 } else { 4u64 }
     let p = Planner.grid([256, 256], 4, .Avx2)?

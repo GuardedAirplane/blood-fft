@@ -141,9 +141,10 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu, hot: b
                        (max_workers >= 2 && n >= 64 && n <= 8192 && total >= 65536))
     // Awake workers start within a microsecond, so far smaller inputs gain.
     // A grid needs more rounds, and therefore more input, than a batch.
-    let hot_batch = hot && four_wide && layout is .Batch && total >= 3072 && n >= 64 && n <= 8192 &&
-                    (row.kernel is .Binary || row.kernel is .Packets)
-    let hot_grid = hot && four_wide && grid && total >= 6144
+    let awake = hot && max_workers >= 2 && cpu.vector_bytes() >= 32
+    let hot_batch = awake && layout is .Batch && total >= (if four_wide { 3072u64 } else { 8192 }) &&
+                    n >= 64 && n <= 8192 && (row.kernel is .Binary || row.kernel is .Packets)
+    let hot_grid = awake && grid && total >= (if four_wide { 6144u64 } else { 32768 })
     if local_batch || wide_grid || hot_batch || hot_grid || (quarters && four_wide) ||
        (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)

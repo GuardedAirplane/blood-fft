@@ -144,6 +144,8 @@ def main():
     cli.add_argument("--validate", type=Path, help="print only paired aggregates for this draw")
     args = cli.parse_args()
     meta, groups = read(args.folder, args.validate)
+    if args.against == "team" and "team.so" not in meta["probes"]:
+        cli.error("this run has no team results")
     failures = defaultdict(int)
     for (_, name), runs in groups.items():
         if any(result.get("rejected") for _, result in runs.values()):

@@ -327,15 +327,31 @@ def single_lib(source: str) -> str:
 
 
 def single_stockham(source: str) -> str:
-    """Use eight-lane Oct Stockham passes on single f32 rows of 512+ points on targets that use them."""
+    """Use eight-lane Oct Stockham passes on single f32 rows of 256+ points on targets that use them."""
     return insert_hooks(source, {
         "priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])\n    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_open": """priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+    if fft.eight_lanes() {
+        if a.len() == 32 && p.factors.len() == 10 && p.final_pass.len() == 8 {
+            return stockham_256_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
+            return stockham_512_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+    }
     lane_open""",
         "priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])\n    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_start": """priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
+    if fft.eight_lanes() {
+        if a.len() == 32 && p.factors.len() == 10 && p.final_pass.len() == 8 {
+            return stockham_256_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
+            return stockham_512_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
+    }
     lane_start""",
     })
 

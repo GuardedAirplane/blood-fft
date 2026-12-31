@@ -17,15 +17,39 @@ Real and complex Fourier transforms for [Blood](https://blood-lang.org/) 0.0.28.
 
 ### Development build on Blood 0.0.28
 
-These are median relative times for a forward transform and normalized inverse on an Intel Core Ultra 9 275HX with up to four workers. Focus covers 11 workloads, including grids and single rows. Batch covers 30 batches of power-of-two rows. Both Blood builds use the same compiler. [See times by shape](docs/parallel-028.md), [two to four workers](docs/parallel-028.md#worker-limits), the [one-worker comparison](docs/parallel-028.md#one-worker-comparison) and [how to reproduce the results](docs/parallel-028.md#reproduction).
+These are median relative times for a forward transform and normalized inverse on an Intel Core Ultra 9 275HX. `33f77f0` is the previous merged code, built with the same compiler. See the [times by shape](docs/parallel-028.md), [two to four workers](docs/parallel-028.md#worker-limits) and [how to reproduce the results](docs/parallel-028.md#reproduction).
+
+#### Four workers
+
+The optional [`fft.team`](docs/real-plans.md#keeping-workers-awake) package keeps its workers awake between transforms, as oneMKL does. The default pool parks them, which leaves the cores free but costs time on every transform. Focus covers 11 workloads, including grids and single rows. Batch covers 30 batches of power-of-two rows.
 
 | Library | Focus f32 | Focus f64 | Batch f32 | Batch f64 |
 |---|---:|---:|---:|---:|
-| **Blood FFT** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
-| Blood FFT at `7dd3454` | 1.37× | 1.09× | 1.09× | 1.02× |
-| oneMKL | 0.83× | 0.75× | 0.69× | 0.87× |
+| **Blood FFT with `fft.team`** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
+| Blood FFT with the default pool | 1.58× | 1.63× | 1.76× | 1.60× |
+| Blood FFT at `33f77f0`, default pool | 1.53× | 1.62× | 1.81× | 1.59× |
+| oneMKL | 1.10× | 1.12× | 1.15× | 1.20× |
 
-For [filters with 16 ready frames per stream](docs/parallel-028.md#filtering-ready-windows), calling Blood FFT separately for each frame took 3.42× the time of one `StreamPlan` call in f32 and 2.23× in f64. A single flat batch took 1.02× and 1.00×, respectively. These tests include a spectral edit and exclude time spent waiting for frames to arrive.
+With the team, Blood FFT took over 3% longer than oneMKL on one of these 82 cases, the f64 32 × 64 × 128 grid. With the default pool it is still slower than oneMKL, which took 0.80× and 0.71× of its time on Focus and 0.67× and 0.77× on Batch.
+
+#### One worker
+
+Broad covers 2,323 row lengths and Focus covers 32 workloads. PFFFT supports 37 of the Broad lengths and 19 of the Focus workloads, and RealFFT supports 27 of the Focus workloads. A dash means no measurement.
+
+| Library | Broad f32 | Broad f64 | Focus f32 | Focus f64 |
+|---|---:|---:|---:|---:|
+| **Blood FFT** | **1.00×** | **1.00×** | **1.00×** | **1.00×** |
+| Blood FFT at `33f77f0` | 1.01× | 1.00× | 1.07× | 1.00× |
+| oneMKL | 1.64× | 1.92× | 1.17× | 1.19× |
+| RealFFT / RustFFT | 1.64× | 1.82× | 1.78× | 1.61× |
+| FFTW ESTIMATE | 2.75× | 2.53× | 2.45× | 1.56× |
+| PocketFFT | 3.59× | 3.00× | 3.73× | 3.26× |
+| PFFFT | 1.25× | 1.08× | 1.36× | 1.16× |
+| AOCL-FFTZ | — | — | 1.44× | 1.49× |
+
+Medians hide individual losses. Blood FFT took over 3% longer than oneMKL on 187 of the 2,323 Broad lengths in f32 and 135 in f64. In Focus it lost to oneMKL on two workloads in f32 and one in f64, and to PFFFT on one and three.
+
+An earlier test of [filters with 16 ready frames per stream](docs/parallel-028.md#filtering-ready-windows) used the default pool. Calling Blood FFT separately for each frame took 3.42× the time of one `StreamPlan` call in f32 and 2.23× in f64. A single flat batch took 1.02× and 1.00×, respectively. These tests include a spectral edit and exclude time spent waiting for frames to arrive.
 
 ### Published benchmarks
 

@@ -111,7 +111,7 @@ Custom Dispatch providers should pass the dimension unchanged to `Worker.lines`.
 
 ### Keeping workers awake
 
-`fft.parallel.Pool` parks its workers between rounds. That suits occasional transforms, but on small and medium workloads waking them can cost more than the transform saves. The optional `fft.team` package keeps a small team awake while you run many transforms in a row. It is new in this checkout and not in a tagged release yet.
+`fft.parallel.Pool` parks its workers between rounds. That suits occasional transforms, but on small and medium workloads waking them can cost more than the transform saves. The optional `fft.team` package keeps a small team awake while you run many transforms in a row. v0.4.3 does not include it, so use the first later tag in this command.
 
 ```sh
 blood pkg add https://github.com/GuardedAirplane/blood-fft.git --tag v0.4.3 --path team --name fft.team --caps Scheduler --allow-ffi
@@ -140,7 +140,7 @@ test "many transforms on one team" {
 }
 ```
 
-The last argument of `Planner.batch` and `Planner.grid` tells Instant that the workers stay awake. With `.Avx2` or `.Avx512` and at least four rows and workers, it then uses four workers from 3,072 samples in a batch and 6,144 in a grid. With two or three workers or rows, the limits are 8,192 and 32,768. Without the argument, four workers start at 32,768 and 65,536 samples, two or three start at 65,536 in a batch, and grids need four. The lower batch limits cover rows of 64 to 8,192 samples that use a power-of-two or packet kernel. Other profiles ignore the argument.
+The last argument of `Planner.batch` and `Planner.grid` tells Instant that the workers stay awake. With `.Avx2` or `.Avx512` and a budget of at least four workers, it then uses four from 3,072 samples in a batch and 6,144 in a grid. With a budget of two or three workers, or a batch of two or three rows, the limits are 8,192 and 32,768. These batch limits cover rows of 64 to 8,192 samples that use a power-of-two or packet kernel. A grid needs at least 8 rows and 8 columns. Without the argument, the [usual limits](portability.md#automatic-scheduling) are 32,768 samples or more. Other profiles ignore the argument.
 
 A waiting worker keeps its core busy for up to 1 ms and then parks. Set `fft.team.Options { spin_ns: ... }` to change that. The first few milliseconds of a new team are slower while its threads spread out over the cores, longer on a busy machine. Keep one team open rather than opening one per transform. The team is a poor fit when transforms are far apart or other threads need the same cores. `run` joins every worker before it returns, also when the body fails.
 

@@ -69,6 +69,7 @@ pub struct Planner {
     priv shape: Vec<u64>
     priv cpu: fft.Cpu
     priv limit: u64
+    priv hot: bool
     priv total: u64
     priv generator: u64
     priv choices: Vec<Choice>
@@ -79,15 +80,18 @@ pub struct Planner {
 pub fn Planner.profile(p: Planner) -> fft.Cpu { p.cpu }
 
 pub fn Planner.row(n: u64, workers: u64 = 1, cpu: fft.Cpu = fft.default_profile()) -> Planner fails { Error } {
-    planner([n], .Row, workers, cpu)?
+    planner([n], .Row, workers, cpu, false)?
 }
 
-pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = fft.default_profile()) -> Planner fails { Error } {
-    planner([count, n], .Batch, workers, cpu)?
+/// Set `hot` when the workers stay awake between transforms, as those of
+/// `fft.team` do. Instant then also uses them for much smaller workloads.
+pub fn Planner.batch(n: u64, count: u64, workers: u64 = 1, cpu: fft.Cpu = fft.default_profile(), hot: bool = false) -> Planner fails { Error } {
+    planner([count, n], .Batch, workers, cpu, hot)?
 }
 
-pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = fft.default_profile()) -> Planner fails { Error } {
-    planner(shape, .Grid, workers, cpu)?
+/// See `Planner.batch` for `hot`.
+pub fn Planner.grid(shape: [u64], workers: u64 = 1, cpu: fft.Cpu = fft.default_profile(), hot: bool = false) -> Planner fails { Error } {
+    planner(shape, .Grid, workers, cpu, hot)?
 }
 
 priv fn add_choice(mut p: Planner, c: Choice) {
@@ -95,7 +99,7 @@ priv fn add_choice(mut p: Planner, c: Choice) {
     p.choices.push(c)
 }
 
-priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Planner fails { Error } {
+priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu, hot: bool) -> Planner fails { Error } {
     if workers == 0 { fail .UnsupportedLength }
     let total = element_count(shape)?
     let n = shape[shape.len() - 1]
@@ -104,7 +108,7 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
     let dims: Vec<u64> = Vec.with_capacity(shape.len())
     for dim in shape { dims.push(dim) }
     let p = Planner {
-        layout, total, shape: move dims, cpu, limit: workers, generator: row.generator
+        layout, total, shape: move dims, cpu, limit: workers, hot, generator: row.generator
         choices: Vec.new(), selected: 0
     }
     let rows = total / n
@@ -136,7 +140,12 @@ priv fn planner(shape: [u64], layout: Layout, workers: u64, cpu: fft.Cpu) -> Pla
                       (row.kernel is .Binary || row.kernel is .Packets) &&
                       ((four_wide && n >= 256 && n <= 4096 && total >= 32768) ||
                        (max_workers >= 2 && n >= 64 && n <= 8192 && total >= 65536))
-    if local_batch || wide_grid || (quarters && four_wide) ||
+    // Awake workers start within a microsecond, so far smaller inputs gain.
+    // A grid needs more rounds, and therefore more input, than a batch.
+    let hot_batch = hot && four_wide && layout is .Batch && total >= 3072 && n >= 64 && n <= 8192 &&
+                    (row.kernel is .Binary || row.kernel is .Packets)
+    let hot_grid = hot && four_wide && grid && total >= 6144
+    if local_batch || wide_grid || hot_batch || hot_grid || (quarters && four_wide) ||
        (cpu is .Neon && bytes >= 262144) || (!(cpu is .Portable) && convolution) {
         width = std.num.min(max_workers, 4)
     }
@@ -229,6 +238,8 @@ priv fn record(p: Planner, key: fft.CacheKey, index: u64) -> Vec<u8> requires in
     b.push_u64_le(std.mem.size_of<f32>())
     b.push_byte(match p.layout { .Row => 1, .Batch => 2, .Grid => 3 })
     b.push_u64_le(p.limit)
+    // The flag can reorder the candidates. Leave earlier records valid.
+    if p.hot { b.push_byte(1) }
     let n = p.shape[p.shape.len() - 1]
     b.push_u64_le(n)
     b.push_u64_le(n / 2 + 1)

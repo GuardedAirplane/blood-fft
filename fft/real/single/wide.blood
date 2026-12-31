@@ -653,13 +653,63 @@ priv fn wide_inverse_rows(p: Wide, n: u64, bins: [Complex], mut output: [f32])
 
 /// Each twiddle for a grid column is constant across lanes. Reuse the
 /// same table for complete eight-column blocks and narrower tails.
+@inline(always)
+priv fn oct_radix3(a: Oct, b: Oct, c: Oct) -> (Oct, Oct, Oct) {
+    let sum = b.add(c)
+    let (y1, y2) = turn_pair(a.add_scaled(sum, -0.5), b.sub(c), 0.75f32.sqrt())
+    (a.add(sum), y1, y2)
+}
+
+@inline(always)
+priv fn oct_radix5(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct) -> (Oct, Oct, Oct, Oct, Oct) {
+    let root = 5.0f32.sqrt()
+    let ratio = (root - 1.0) * 0.5
+    let sine = ((5.0 + root) * 0.125).sqrt()
+    let s1 = b.add(e)
+    let s2 = c.add(d)
+    let d1 = b.sub(e)
+    let d2 = c.sub(d)
+    let sum = s1.add(s2)
+    let mean = a.add_scaled(sum, -0.25)
+    let spread = s1.sub(s2)
+    let (y1, y4) = turn_pair(mean.add_scaled(spread, 0.25 * root), d1.add_scaled(d2, ratio), sine)
+    let (y2, y3) = turn_pair(mean.add_scaled(spread, -0.25 * root), Oct { re: -d2.re, im: -d2.im }.add_scaled(d1, ratio), sine)
+    (a.add(sum), y1, y2, y3, y4)
+}
+
+@inline(always)
+priv fn oct_radix7(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct, f: Oct, g: Oct)
+    -> (Oct, Oct, Oct, Oct, Oct, Oct, Oct) {
+    let (c1, c2, c3) = (0.6234898018587335f32, -0.2225209339563144f32, -0.9009688679024191f32)
+    let (s1, s2, s3) = (0.7818314824680298f32, 0.9749279121818236f32, 0.4338837391175581f32)
+    let p1 = b.add(g)
+    let m1 = b.sub(g)
+    let p2 = c.add(f)
+    let m2 = c.sub(f)
+    let p3 = d.add(e)
+    let m3 = d.sub(e)
+    let (y1, y6) = turn_pair(a.add_scaled(p1, c1).add_scaled(p2, c2).add_scaled(p3, c3),
+                             m1.add_scaled(m2, s2 / s1).add_scaled(m3, s3 / s1), s1)
+    let (y2, y5) = turn_pair(a.add_scaled(p1, c2).add_scaled(p2, c3).add_scaled(p3, c1),
+                             m1.add_scaled(m2, -s3 / s2).add_scaled(m3, -s1 / s2), s2)
+    let (y3, y4) = turn_pair(a.add_scaled(p1, c3).add_scaled(p2, c1).add_scaled(p3, c2),
+                             m1.add_scaled(m2, -s1 / s3).add_scaled(m3, s2 / s3), s3)
+    (a.add(p1).add(p2).add(p3), y1, y2, y3, y4, y5, y6)
+}
+
 impl ColumnBlock for Oct {
     fn load(data: [Complex], at: u64, inverse: bool) -> Oct {
         let q = oct_gather(data, at)
         if inverse { oct_flip_phase(q) } else { q }
     }
     fn rotate(v: Oct, w: Quad) -> Oct { v.mul(oct(w, w)) }
+    fn radix2(a: Oct, b: Oct) -> (Oct, Oct) { (a.add(b), a.sub(b)) }
+    fn radix3(a: Oct, b: Oct, c: Oct) -> (Oct, Oct, Oct) { oct_radix3(a, b, c) }
     fn radix4(a: Oct, b: Oct, c: Oct, d: Oct) -> (Oct, Oct, Oct, Oct) { oct_radix4(a, b, c, d) }
+    fn radix5(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct)
+        -> (Oct, Oct, Oct, Oct, Oct) { oct_radix5(a, b, c, d, e) }
+    fn radix7(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct, f: Oct, g: Oct)
+        -> (Oct, Oct, Oct, Oct, Oct, Oct, Oct) { oct_radix7(a, b, c, d, e, f, g) }
     fn radix8(a: Oct, b: Oct, c: Oct, d: Oct, e: Oct, f: Oct, g: Oct, h: Oct)
         -> (Oct, Oct, Oct, Oct, Oct, Oct, Oct, Oct) { oct_radix8(a, b, c, d, e, f, g, h) }
     fn scatter(z: Oct, mut out: [Complex], at: u64, gain: f32, inverse: bool) {

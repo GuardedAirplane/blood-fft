@@ -147,7 +147,7 @@ def single_prime(source: str) -> str:
 
 
 def single_grid(source: str) -> str:
-    """Use eight columns only for binary axes on a wide f32 profile."""
+    """Use eight columns for binary and mixed axes on a wide f32 profile."""
     source = insert_hooks(source, {
         "    for j in 0..p.rows {\n        p.row.forward": """    if p.batch && p.rows >= 2 && p.row.work.paired {
         return p.row.forward_rows(input, mut bins)
@@ -163,13 +163,13 @@ def single_grid(source: str) -> str:
         "    let lane = 0u64": """    let lane = 0u64
     if d.strips.wide {
         while lane + 8 <= d.stride {
-            start_columns(d.strips, plane[lane..], d.stride, inverse, mut octs[..n])
-            finish_columns(d.strips, octs[..n], mut plane[lane..], d.stride, inverse)
+            transform_columns(d.strips, plane[lane..], d.stride, inverse, mut octs[..n])
+            scatter_columns(d.strips, octs[..n], mut plane[lane..], d.stride, inverse)
             lane += 8
         }
     }""",
         "                                    mut work: [Quad], mut line: [Complex], mut out: [f32])": "                                    mut work: [Quad], mut line: [Complex], mut octs: [Oct], mut out: [f32])",
-        "            axes.push(GridAxis": """            if pick.cpu.vector_bytes() >= 32 && !fft.split_products() && !strips.factors.is_empty() && stride >= 8 {
+        "            axes.push(GridAxis": """            if pick.cpu.vector_bytes() >= 32 && !fft.split_products() && !strips.order.is_empty() && stride >= 8 {
                 strips.wide = true
                 needs.octs = std.num.max(needs.octs, size)
             }
@@ -186,15 +186,15 @@ def single_grid(source: str) -> str:
                 }
                 if !dim.strips.order.is_empty()""",
         "            d.strips.transform(input[base..]": """            if d.strips.wide && d.stride - i % d.stride >= 8 {
-                start_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
-                finish_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
+                transform_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
+                scatter_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
                 i += 8
                 continue
             }
             d.strips.transform(input[base..]""",
         "                d.strips.transform(data[base..]": """                if d.strips.wide && n <= w.scratch.octs.len() && take >= 8 {
-                    start_columns(d.strips, data[base..], d.stride, inverse, mut w.scratch.octs[..n])
-                    finish_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
+                    transform_columns(d.strips, data[base..], d.stride, inverse, mut w.scratch.octs[..n])
+                    scatter_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
                     i += 8
                     continue
                 }

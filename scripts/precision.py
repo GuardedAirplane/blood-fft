@@ -149,13 +149,20 @@ def single_prime(source: str) -> str:
 def single_grid(source: str) -> str:
     """Use eight columns for binary and mixed axes on a wide f32 profile."""
     source = insert_hooks(source, {
-        "    for j in 0..p.rows {\n        p.row.forward": """    if p.batch && p.rows >= 2 && p.row.work.paired {
-        return p.row.forward_rows(input, mut bins)
+        "    match row.engine {\n        .Stockham(p) => {\n            for j in 0..rows {\n                stockham_forward": """    if rows >= 2 && row.work.paired && input.len() <= 1073741824 {
+        return row.forward_rows(input, mut bins)
     }
-    for j in 0..p.rows {
-        p.row.forward""",
-        "        validate_batch(bins, n, p.rows)?": """        validate_batch(bins, n, p.rows)?
-        if p.rows >= 2 && p.row.work.paired { return p.row.inverse_rows(bins, mut output) }""",
+    match row.engine {
+        .Stockham(p) => {
+            for j in 0..rows {
+                stockham_forward""",
+        "    match row.engine {\n        .Stockham(p) => {\n            for j in 0..rows {\n                stockham_inverse": """    if rows >= 2 && row.work.paired && output.len() <= 1073741824 {
+        return row.inverse_rows(bins, mut output)
+    }
+    match row.engine {
+        .Stockham(p) => {
+            for j in 0..rows {
+                stockham_inverse""",
         "priv struct Columns { order:": "priv struct Columns { wide: bool, order:",
         "return Columns { order:": "return Columns { wide: false, order:",
         "    Columns { order:": "    Columns { wide: false, order:",
@@ -207,6 +214,7 @@ def single_grid(source: str) -> str:
         )
     source = source.replace(", mut work, mut line)", ", mut work, mut line, mut octs)")
     source = source.replace(", mut work, mut line, mut out)", ", mut work, mut line, mut octs, mut out)")
+    source = source.replace(", mut p.scratch.packets, mut p.line)", ", mut p.scratch.packets, mut p.line, mut p.scratch.octs)")
     return source
 
 

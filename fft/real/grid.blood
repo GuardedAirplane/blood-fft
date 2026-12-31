@@ -650,14 +650,85 @@ priv fn apply_lines(d: GridAxis, mut data: [Complex], mut line: [Complex], mut s
     }
 }
 
+priv fn forward_row_range(mut row: Plan, input: [f64], mut bins: [Complex], rows: u64)
+    requires input.len() == rows * row.len() && bins.len() == rows * row.bins() {
+    let n = row.len()
+    let m = row.bins()
+    match row.engine {
+        .Stockham(p) => {
+            for j in 0..rows {
+                stockham_forward(p, mut row.work.quads, mut row.work.scratch.packets,
+                                 input[j * n..(j + 1) * n], mut bins[j * m..(j + 1) * m])
+            }
+        }
+        .Packet(.Binary(b)) => {
+            for j in 0..rows {
+                packed_forward(b, mut row.work.quads, input[j * n..(j + 1) * n], mut bins[j * m..(j + 1) * m])
+            }
+        }
+        _ => {
+            for j in 0..rows {
+                engine_forward(row.engine, mut row.work, input[j * n..(j + 1) * n], mut bins[j * m..(j + 1) * m])
+            }
+        }
+    }
+}
+
+priv fn inverse_row_range(mut row: Plan, bins: [Complex], mut output: [f64], rows: u64)
+    requires output.len() == rows * row.len() && bins.len() == rows * row.bins() {
+    let n = row.len()
+    let m = row.bins()
+    match row.engine {
+        .Stockham(p) => {
+            for j in 0..rows {
+                stockham_inverse(p, mut row.work.quads, mut row.work.scratch.packets,
+                                 bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+            }
+        }
+        .Packet(.Binary(b)) => {
+            if b.size >= 64 && reverse_in_cache(row.work.quads.len()) {
+                for j in 0..rows {
+                    reverse_fft(b, mut row.work.quads, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+                }
+            } else {
+                for j in 0..rows {
+                    packed_inverse(b, mut row.work.quads, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+                }
+            }
+        }
+        _ => {
+            for j in 0..rows {
+                engine_inverse(row.engine, mut row.work, bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])
+            }
+        }
+    }
+}
+
 pub fn NdPlan.forward(mut p: NdPlan, input: [f64], mut bins: [Complex]) fails { Error } {
     if input.len() != p.len() || bins.len() != p.bins() { fail .WrongBufferLength }
     let n = p.row.len()
     let m = p.row.bins()
-    for j in 0..p.rows {
-        p.row.forward(input[j * n..(j + 1) * n], mut bins[j * m..(j + 1) * m])?
+    let start = 0u64
+    if p.axes.len() > 1 && !p.axes[0].strips.order.is_empty() &&
+       p.axes[0].stride == m && p.rows > p.axes[0].axis.n &&
+       p.axes[0].axis.n * m * std.mem.size_of<Complex>() <= 49152 {
+        let d = p.axes[0]
+        let plane_rows = d.axis.n
+        let plane_samples = plane_rows * n
+        let plane_bins = plane_rows * m
+        for k in 0..p.rows / plane_rows {
+            let src = k * plane_samples
+            let dst = k * plane_bins
+            forward_row_range(mut p.row, input[src..src + plane_samples], mut bins[dst..dst + plane_bins], plane_rows)
+            transform_plane(d, mut bins[dst..dst + plane_bins], false, 0, mut p.scratch.packets, mut p.line)
+        }
+        start = 1
+    } else {
+        forward_row_range(mut p.row, input, mut bins, p.rows)
     }
-    for d in p.axes { apply_lines(d, mut bins, mut p.line, mut p.scratch, false, []) }
+    for j in start..p.axes.len() {
+        apply_lines(p.axes[j], mut bins, mut p.line, mut p.scratch, false, [])
+    }
 }
 
 /// After the outer inverses only the real part of each row's DC and (for
@@ -677,20 +748,33 @@ pub fn NdPlan.inverse(mut p: NdPlan, bins: [Complex], mut output: [f64]) fails {
     let m = p.row.bins()
     if p.batch {
         validate_batch(bins, n, p.rows)?
-        for j in 0..p.rows {
-            p.row.inverse(bins[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])?
-        }
+        inverse_row_range(mut p.row, bins, mut output, p.rows)
         return
     }
     if p.axes.is_empty() { let _ = std.slice.copy_from(mut p.staging, bins) }
-    for j in 0..p.axes.len() {
+    let fuse = p.axes.len() > 1 && !p.axes[0].strips.order.is_empty() &&
+               p.axes[0].stride == m && p.rows > p.axes[0].axis.n &&
+               p.axes[0].axis.n * m * std.mem.size_of<Complex>() <= 49152
+    let stop = if fuse { p.axes.len() - 1 } else { p.axes.len() }
+    for j in 0..stop {
         let index = p.axes.len() - 1 - j
         apply_lines(p.axes[index], mut p.staging, mut p.line, mut p.scratch, true, if j == 0 { bins } else { bins[..0] })
     }
-    project_rows(mut p.staging, n, p.rows)
-    for j in 0..p.rows {
-        p.row.inverse(p.staging[j * m..(j + 1) * m], mut output[j * n..(j + 1) * n])?
+    if fuse {
+        let d = p.axes[0]
+        let plane_rows = d.axis.n
+        let plane_samples = plane_rows * n
+        let plane_bins = plane_rows * m
+        for k in 0..p.rows / plane_rows {
+            let src = k * plane_bins
+            let dst = k * plane_samples
+            transform_plane(d, mut p.staging[src..src + plane_bins], true, n, mut p.scratch.packets, mut p.line)
+            inverse_row_range(mut p.row, p.staging[src..src + plane_bins], mut output[dst..dst + plane_samples], plane_rows)
+        }
+        return
     }
+    project_rows(mut p.staging, n, p.rows)
+    inverse_row_range(mut p.row, p.staging, mut output, p.rows)
 }
 
 /// Workers share immutable tables. Each owns its private workspace for

@@ -617,13 +617,20 @@ priv fn GridAxis.transform_block(d: GridAxis, from: u64, left: u64, data: [Compl
 
 priv fn apply_lines(d: GridAxis, mut data: [Complex], mut line: [Complex], mut scratch: Scratch, inverse: bool, source: [Complex])
     requires source.is_empty() || (inverse && source.len() == data.len()) {
+    apply_line_range(d, mut data, mut line, mut scratch, inverse, source, 0, data.len() / d.axis.n)
+}
+
+/// Transform lines from..to. No other line is read or written.
+priv fn apply_line_range(d: GridAxis, mut data: [Complex], mut line: [Complex], mut scratch: Scratch, inverse: bool,
+                         source: [Complex], from: u64, to: u64)
+    requires source.is_empty() || (inverse && source.len() == data.len())
+    requires from <= to && to <= data.len() / d.axis.n {
     let width = axis_width(d.axis)
-    let lines = data.len() / d.axis.n
     if d.block > 1 {
-        let i = 0u64
-        while i < lines {
+        let i = from
+        while i < to {
             let input = if source.is_empty() { data } else { source }
-            let count = d.transform_block(i, lines - i, input, mut line, mut scratch, inverse)
+            let count = d.transform_block(i, to - i, input, mut line, mut scratch, inverse)
             let base = d.base(i)
             for k in 0..d.axis.n {
                 let at = base + k * d.stride
@@ -633,13 +640,13 @@ priv fn apply_lines(d: GridAxis, mut data: [Complex], mut line: [Complex], mut s
         }
         return
     }
-    let i = 0u64
-    while i < lines {
+    let i = from
+    while i < to {
         let input = if source.is_empty() { data } else { source }
-        if !d.strips.order.is_empty() && d.stride - i % d.stride >= 4 {
+        if !d.strips.order.is_empty() && to - i >= 4 && d.stride - i % d.stride >= 4 {
             let base = d.base(i)
             let n = d.axis.n
-            if d.strips.wide && d.stride - i % d.stride >= 8 {
+            if d.strips.wide && to - i >= 8 && d.stride - i % d.stride >= 8 {
                 transform_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
                 scatter_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
                 i += 8
@@ -815,6 +822,10 @@ pub struct ParallelPlan {
 
 priv fn ceiling(n: u64, d: u64) -> u64 { 1 + (n - 1) / d }
 
+/// Adjacent columns that stay with one worker in an in-place pass. They
+/// fill a cache line in single precision and two in double.
+const BAND: u64 = 8
+
 priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
     let count = std.num.min(grid.rows, requested)
     if count == 1 || std.os.target() is .Wasm {
@@ -828,18 +839,9 @@ priv fn allocate_workers(move grid: NdPlan, requested: u64) -> ParallelPlan {
         for dim in grid.axes {
             let lines = grid.bins() / dim.axis.n
             let chunk = ceiling(lines, count)
-            if index * chunk < lines {
+            if index * chunk < lines || index < ceiling(lines, BAND) {
                 include_axis(mut needs, dim.axis)
-                if dim.strips.wide {
-                    // A short tile may cross a plane boundary without
-                    // containing eight consecutive columns on either side.
-                    let start = index * chunk
-                    let take = std.num.min(chunk, lines - start)
-                    let first = dim.stride - start % dim.stride
-                    if take >= 8 && (first >= 8 || take >= first + 8) {
-                        needs.octs = std.num.max(needs.octs, dim.axis.n)
-                    }
-                }
+                if dim.strips.wide { needs.octs = std.num.max(needs.octs, dim.axis.n) }
                 if !dim.strips.order.is_empty() { needs.packets = std.num.max(needs.packets, dim.axis.n) }
                 needs.width = std.num.max(needs.width, dim.block * axis_width(dim.axis))
                 storage = std.num.max(storage, dim.axis.n * chunk)
@@ -930,6 +932,17 @@ pub fn Worker.lines(mut w: Worker, pass: Dimension, target: [Complex], from: u64
         run_axis(d.axis, mut w.line[..width], mut w.scratch, inverse)
         for k in 0..n { w.bins[j * n + k] = w.line[k] }
     }
+}
+
+/// Transform one of `bands` groups of adjacent lines in place. Groups never
+/// share an element, so a scheduler may lend `data` to all of them at once.
+pub fn Worker.columns(mut w: Worker, pass: Dimension, mut data: [Complex], band: u64, bands: u64, inverse: bool)
+    requires pass.source.is_empty() && pass.project == 0 && band < bands && pass.plan.axis.n <= data.len() {
+    let lines = data.len() / pass.plan.axis.n
+    let blocks = ceiling(lines, BAND)
+    apply_line_range(pass.plan, mut data, mut w.line, mut w.scratch, inverse, [],
+                     std.num.min(lines, band * blocks / bands * BAND),
+                     std.num.min(lines, (band + 1) * blocks / bands * BAND))
 }
 
 /// Copy whole rows from one plane without dividing for each strip.
@@ -1042,6 +1055,15 @@ priv fn parallel_lines(d: GridAxis, mut data: [Complex], mut pool: [Worker], inv
     let chunk = ceiling(lines, pool.len())
     let used = ceiling(lines, chunk)
     let single_plane = lines == d.stride
+    if source.is_empty() && project == 0 && Dispatch.shared_columns() {
+        let pass = Dimension { plan: d, source, single_plane, project }
+        let plane = pass.plane_size()
+        // Whole planes are contiguous. Split them first when there are enough.
+        if plane == 0 || data.len() / plane < pool.len() {
+            let bands = std.num.min(pool.len(), ceiling(lines, BAND))
+            return Dispatch.columns(pass, mut data, mut pool[..bands], inverse)
+        }
+    }
     let block = if single_plane && !d.strips.order.is_empty() && d.axis.n >= used { ceiling(d.axis.n, used) * d.stride }
                 else { ceiling(data.len(), used) }
     Dispatch.lines(Dimension { plan: d, source, single_plane, project }, mut data, mut pool[..used], inverse, lines, chunk, block)

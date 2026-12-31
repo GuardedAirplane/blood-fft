@@ -181,18 +181,9 @@ def single_grid(source: str) -> str:
                 needs.octs = std.num.max(needs.octs, size)
             }
             axes.push(GridAxis""",
-        "                if !dim.strips.order.is_empty()": """                if dim.strips.wide {
-                    // A short tile may cross a plane boundary without
-                    // containing eight consecutive columns on either side.
-                    let start = index * chunk
-                    let take = std.num.min(chunk, lines - start)
-                    let first = dim.stride - start % dim.stride
-                    if take >= 8 && (first >= 8 || take >= first + 8) {
-                        needs.octs = std.num.max(needs.octs, dim.axis.n)
-                    }
-                }
+        "                if !dim.strips.order.is_empty()": """                if dim.strips.wide { needs.octs = std.num.max(needs.octs, dim.axis.n) }
                 if !dim.strips.order.is_empty()""",
-        "            d.strips.transform(input[base..]": """            if d.strips.wide && d.stride - i % d.stride >= 8 {
+        "            d.strips.transform(input[base..]": """            if d.strips.wide && to - i >= 8 && d.stride - i % d.stride >= 8 {
                 transform_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
                 scatter_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
                 i += 8

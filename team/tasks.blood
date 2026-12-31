@@ -58,6 +58,15 @@ pub layer On(team: Team): fft.real.Dispatch needs { Gang } {
         })
     }
 
+    // Tasks here write through one borrowed slice already. See `split`.
+    fn shared_columns() -> bool { true }
+
+    fn columns(d: fft.real.Dimension, mut data: [fft.real.Complex], mut pool: [fft.real.Worker], inverse: bool) {
+        split(team, pool.len(), pool.len(), 1, |from: u64, to: u64| -> () {
+            for i in from..to { pool[i].columns(d, mut data, i, pool.len(), inverse) }
+        })
+    }
+
     fn forward(row: fft.real.Plan, mut pool: [fft.real.Worker], input: [f64], mut out: [fft.real.Complex]) {
         let rows = input.len() / row.len()
         let samples = row.len()

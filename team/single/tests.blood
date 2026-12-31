@@ -45,7 +45,8 @@ priv fn single_matches(mut serial: fft.real.single.ParallelPlan, mut plan: fft.r
 
 test "f32 teams of one to eight match every serial bit of batches and grids" {
     let batches: Vec<(u64, u64)> = [(480, 8), (256, 100), (997, 9), (1024, 33), (4096, 8), (30, 3)]
-    let grids: Vec<Vec<u64>> = [[17, 31], [16, 15, 32], [256, 256], [3, 257, 11], [32, 64, 64], [8, 4096]]
+    let grids: Vec<Vec<u64>> = [[17, 31], [16, 15, 32], [256, 256], [3, 257, 11], [32, 64, 64], [8, 4096],
+                                 [2, 37, 5, 14], [3, 40, 6], [5, 3, 2, 9], [2, 300, 26], [2, 3, 48, 30]]
     let checked = 0u64
     provide { std.tasks.PoolTasks, Gang } {
         for workers in 1..9u64 {

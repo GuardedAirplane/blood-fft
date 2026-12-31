@@ -2962,6 +2962,432 @@ priv fn stockham_512_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
     }
 }
 
+@inline(never)
+priv fn stockham_1024_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 128 && b.len() == 128 && input.len() == 1024 && bins.len() == 513
+    requires p.factors.len() == 42 && p.final_pass.len() == 32 {
+    // Open (first == 4, count == 64, h == 256).
+    let i = 0u64
+    while i < 64 {
+        let j = 4 * i
+        let (x, y) = wide_lane_forward4(
+            std.simd.f32x8.load_slice(input, j), std.simd.f32x8.load_slice(input, 256 + j),
+            std.simd.f32x8.load_slice(input, 512 + j), std.simd.f32x8.load_slice(input, 768 + j))
+        let (x0, x1) = x.split()
+        let (y0, y1) = y.split()
+        a[2 * i] = x0
+        a[2 * i + 1] = y0
+        a[2 * i + 2] = x1
+        a[2 * i + 3] = y1
+        i += 2
+    }
+    // Pass 1 (q == 2, h == 32): a -> b, hoist w[1].
+    let t1 = p.factors[1]
+    let wb1 = oct_splat_complex(t1.b)
+    let wc1 = oct_splat_complex(t1.c)
+    let wd1 = oct_splat_complex(t1.d)
+    for g in 0..8u64 {
+        let s0 = 4 * g
+        let s1 = s0 + 2
+        let d0 = 16 * g
+        let d1 = d0 + 8
+        let (e0, e1, e2, e3) = wide_lane_edge(
+            oct(a[s0], a[s1]), oct(a[s0 + 32], a[s1 + 32]),
+            oct(a[s0 + 64], a[s1 + 64]), oct(a[s0 + 96], a[s1 + 96]))
+        oct_store_two(e0, mut b, d0, d1)
+        oct_store_two(e1, mut b, d0 + 2, d1 + 2)
+        oct_store_two(e2, mut b, d0 + 4, d1 + 4)
+        oct_store_two(e3, mut b, d0 + 6, d1 + 6)
+        let (x, y, z, u) = oct_radix4(
+            oct(a[s0 + 1], a[s1 + 1]),
+            oct(a[s0 + 33], a[s1 + 33]).mul(wb1),
+            oct(a[s0 + 65], a[s1 + 65]).mul(wc1),
+            oct(a[s0 + 97], a[s1 + 97]).mul(wd1))
+        oct_store_two(x, mut b, d0 + 1, d1 + 1)
+        oct_store_two(y, mut b, d0 + 5, d1 + 5)
+        oct_store_two(oct_flip_phase(z), mut b, d0 + 7, d1 + 7)
+        oct_store_two(oct_flip_phase(u), mut b, d0 + 3, d1 + 3)
+    }
+    // Pass 2 (q == 8, h == 32): b -> a.
+    let w2 = p.factors[2..10]
+    for g in 0..2u64 {
+        let s0 = 16 * g
+        let s1 = s0 + 8
+        let d0 = 64 * g
+        let d1 = d0 + 32
+        let (e0, e1, e2, e3) = wide_lane_edge(
+            oct(b[s0], b[s1]), oct(b[s0 + 32], b[s1 + 32]),
+            oct(b[s0 + 64], b[s1 + 64]), oct(b[s0 + 96], b[s1 + 96]))
+        oct_store_two(e0, mut a, d0, d1)
+        oct_store_two(e1, mut a, d0 + 8, d1 + 8)
+        oct_store_two(e2, mut a, d0 + 16, d1 + 16)
+        oct_store_two(e3, mut a, d0 + 24, d1 + 24)
+        for k in 1..8u64 {
+            let t = w2[k]
+            let (x, y, z, u) = oct_radix4(
+                oct(b[s0 + k], b[s1 + k]),
+                oct(b[s0 + 32 + k], b[s1 + 32 + k]).mul(oct_splat_complex(t.b)),
+                oct(b[s0 + 64 + k], b[s1 + 64 + k]).mul(oct_splat_complex(t.c)),
+                oct(b[s0 + 96 + k], b[s1 + 96 + k]).mul(oct_splat_complex(t.d)))
+            oct_store_two(x, mut a, d0 + k, d1 + k)
+            oct_store_two(y, mut a, d0 + 16 + k, d1 + 16 + k)
+            oct_store_two(oct_flip_phase(z), mut a, d0 + 32 - k, d1 + 32 - k)
+            oct_store_two(oct_flip_phase(u), mut a, d0 + 16 - k, d1 + 16 - k)
+        }
+    }
+    // Pass 3 (q == 32, h == 32): a -> b.
+    let (e0, e1, e2, e3) = lane_edge(a[0], a[32], a[64], a[96])
+    b[0] = e0
+    b[32] = e1
+    b[64] = e2
+    b[96] = e3
+    let w3 = p.factors[10..42]
+    let k = 1u64
+    while k < 31 {
+        let f0 = w3[k]
+        let f1 = w3[k + 1]
+        let (x, y, z, u) = oct_radix4(
+            oct(a[k], a[k + 1]),
+            oct(a[32 + k], a[33 + k]).mul(oct(quad_splat(f0.b), quad_splat(f1.b))),
+            oct(a[64 + k], a[65 + k]).mul(oct(quad_splat(f0.c), quad_splat(f1.c))),
+            oct(a[96 + k], a[97 + k]).mul(oct(quad_splat(f0.d), quad_splat(f1.d))))
+        oct_put_pair(x, mut b, k)
+        oct_put_pair(y, mut b, 64 + k)
+        oct_store_two(oct_flip_phase(z), mut b, 128 - k, 127 - k)
+        oct_store_two(oct_flip_phase(u), mut b, 64 - k, 63 - k)
+        k += 2
+    }
+    let f31 = w3[31]
+    let (x31, y31, z31, u31) = lane_butterfly(
+        a[31], a[63], a[95], a[127],
+        Factors { b: quad_splat(f31.b), c: quad_splat(f31.c), d: quad_splat(f31.d) })
+    b[31] = x31
+    b[95] = y31
+    b[97] = flip_phase(z31)
+    b[33] = flip_phase(u31)
+    wide_lane_finish(b, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn stockham_1024_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 128 && b.len() == 128 && output.len() == 1024 && bins.len() == 513
+    requires p.factors.len() == 42 && p.final_pass.len() == 32 {
+    wide_lane_start(bins, p.final_pass, mut a)
+    // Split 3 (q == 32, h == 32): a -> b.
+    let (e0, e1, e2, e3) = lane_unedge(a[0], a[32], a[64], a[96])
+    b[0] = e0
+    b[32] = e1
+    b[64] = e2
+    b[96] = e3
+    let w3 = p.factors[10..42]
+    let k = 1u64
+    while k < 31 {
+        let f0 = w3[k]
+        let f1 = w3[k + 1]
+        let (x, y, z, u) = wide_lane_reverse(
+            oct(a[k], a[k + 1]), oct(a[64 + k], a[65 + k]),
+            oct(a[128 - k], a[127 - k]), oct(a[64 - k], a[63 - k]),
+            oct(quad_splat(f0.b), quad_splat(f1.b)),
+            oct(quad_splat(f0.c), quad_splat(f1.c)),
+            oct(quad_splat(f0.d), quad_splat(f1.d)))
+        oct_put_pair(x, mut b, k)
+        oct_put_pair(y, mut b, 32 + k)
+        oct_put_pair(z, mut b, 64 + k)
+        oct_put_pair(u, mut b, 96 + k)
+        k += 2
+    }
+    let f31 = w3[31]
+    let (x31, y31, z31, u31) = lane_reverse(
+        a[31], a[95], a[97], a[33],
+        Factors { b: quad_splat(f31.b), c: quad_splat(f31.c), d: quad_splat(f31.d) })
+    b[31] = x31
+    b[63] = y31
+    b[95] = z31
+    b[127] = u31
+    // Split 2 (q == 8, h == 32): b -> a.
+    let w2 = p.factors[2..10]
+    for g in 0..2u64 {
+        let s0 = 64 * g
+        let s1 = s0 + 32
+        let d0 = 16 * g
+        let d1 = d0 + 8
+        let (u0, u1, u2, u3) = wide_lane_unedge(
+            oct(b[s0], b[s1]), oct(b[s0 + 8], b[s1 + 8]),
+            oct(b[s0 + 16], b[s1 + 16]), oct(b[s0 + 24], b[s1 + 24]))
+        oct_store_two(u0, mut a, d0, d1)
+        oct_store_two(u1, mut a, d0 + 32, d1 + 32)
+        oct_store_two(u2, mut a, d0 + 64, d1 + 64)
+        oct_store_two(u3, mut a, d0 + 96, d1 + 96)
+        for k in 1..8u64 {
+            let t = w2[k]
+            let (x, y, z, u) = wide_lane_reverse(
+                oct(b[s0 + k], b[s1 + k]), oct(b[s0 + 16 + k], b[s1 + 16 + k]),
+                oct(b[s0 + 32 - k], b[s1 + 32 - k]), oct(b[s0 + 16 - k], b[s1 + 16 - k]),
+                oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+            oct_store_two(x, mut a, d0 + k, d1 + k)
+            oct_store_two(y, mut a, d0 + 32 + k, d1 + 32 + k)
+            oct_store_two(z, mut a, d0 + 64 + k, d1 + 64 + k)
+            oct_store_two(u, mut a, d0 + 96 + k, d1 + 96 + k)
+        }
+    }
+    // Split 1 (q == 2, h == 32): a -> b, hoist w[1].
+    let t1 = p.factors[1]
+    let wb1 = oct_splat_complex(t1.b)
+    let wc1 = oct_splat_complex(t1.c)
+    let wd1 = oct_splat_complex(t1.d)
+    for g in 0..8u64 {
+        let s0 = 16 * g
+        let s1 = s0 + 8
+        let d0 = 4 * g
+        let d1 = d0 + 2
+        let (u0, u1, u2, u3) = wide_lane_unedge(
+            oct(a[s0], a[s1]), oct(a[s0 + 2], a[s1 + 2]),
+            oct(a[s0 + 4], a[s1 + 4]), oct(a[s0 + 6], a[s1 + 6]))
+        oct_store_two(u0, mut b, d0, d1)
+        oct_store_two(u1, mut b, d0 + 32, d1 + 32)
+        oct_store_two(u2, mut b, d0 + 64, d1 + 64)
+        oct_store_two(u3, mut b, d0 + 96, d1 + 96)
+        let (x, y, z, u) = wide_lane_reverse(
+            oct(a[s0 + 1], a[s1 + 1]), oct(a[s0 + 5], a[s1 + 5]),
+            oct(a[s0 + 7], a[s1 + 7]), oct(a[s0 + 3], a[s1 + 3]), wb1, wc1, wd1)
+        oct_store_two(x, mut b, d0 + 1, d1 + 1)
+        oct_store_two(y, mut b, d0 + 33, d1 + 33)
+        oct_store_two(z, mut b, d0 + 65, d1 + 65)
+        oct_store_two(u, mut b, d0 + 97, d1 + 97)
+    }
+    // Close (first == 4, count == 64, h == 256): reads b.
+    let i = 0u64
+    while i < 64 {
+        let j = 4 * i
+        let (c0, c1, c2, c3) = wide_lane_inverse4(
+            oct(b[2 * i], b[2 * i + 2]), oct(b[2 * i + 1], b[2 * i + 3]))
+        std.simd.f32x8.store_slice(c0, mut output, j)
+        std.simd.f32x8.store_slice(c1, mut output, 256 + j)
+        std.simd.f32x8.store_slice(c2, mut output, 512 + j)
+        std.simd.f32x8.store_slice(c3, mut output, 768 + j)
+        i += 2
+    }
+}
+
+@inline(never)
+priv fn stockham_2048_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 256 && b.len() == 256 && input.len() == 2048 && bins.len() == 1025
+    requires p.factors.len() == 84 && p.final_pass.len() == 64 {
+    // Open (first == 8, count == 64, h == 256).
+    let i = 0u64
+    while i < 64 {
+        let j = 4 * i
+        let (e0, e1, e2, e3) = wide_lane_edge(
+            wide_lane_pair(input, j, 1024), wide_lane_pair(input, j + 256, 1024),
+            wide_lane_pair(input, j + 512, 1024), wide_lane_pair(input, j + 768, 1024))
+        let (a0, a1) = e0.split()
+        let (b0, b1) = e1.split()
+        let (c0, c1) = e2.split()
+        let (d0, d1) = e3.split()
+        a[j] = a0
+        a[j + 1] = b0
+        a[j + 2] = c0
+        a[j + 3] = d0
+        a[j + 4] = a1
+        a[j + 5] = b1
+        a[j + 6] = c1
+        a[j + 7] = d1
+        i += 2
+    }
+    // Pass 1 (q == 4, h == 64): a -> b.
+    let w1 = p.factors[0..4]
+    for g in 0..8u64 {
+        let s0 = 8 * g
+        let s1 = s0 + 4
+        let d0 = 32 * g
+        let d1 = d0 + 16
+        let (e0, e1, e2, e3) = wide_lane_edge(
+            oct(a[s0], a[s1]), oct(a[s0 + 64], a[s1 + 64]),
+            oct(a[s0 + 128], a[s1 + 128]), oct(a[s0 + 192], a[s1 + 192]))
+        oct_store_two(e0, mut b, d0, d1)
+        oct_store_two(e1, mut b, d0 + 4, d1 + 4)
+        oct_store_two(e2, mut b, d0 + 8, d1 + 8)
+        oct_store_two(e3, mut b, d0 + 12, d1 + 12)
+        for k in 1..4u64 {
+            let t = w1[k]
+            let (x, y, z, u) = oct_radix4(
+                oct(a[s0 + k], a[s1 + k]),
+                oct(a[s0 + 64 + k], a[s1 + 64 + k]).mul(oct_splat_complex(t.b)),
+                oct(a[s0 + 128 + k], a[s1 + 128 + k]).mul(oct_splat_complex(t.c)),
+                oct(a[s0 + 192 + k], a[s1 + 192 + k]).mul(oct_splat_complex(t.d)))
+            oct_store_two(x, mut b, d0 + k, d1 + k)
+            oct_store_two(y, mut b, d0 + 8 + k, d1 + 8 + k)
+            oct_store_two(oct_flip_phase(z), mut b, d0 + 16 - k, d1 + 16 - k)
+            oct_store_two(oct_flip_phase(u), mut b, d0 + 8 - k, d1 + 8 - k)
+        }
+    }
+    // Pass 2 (q == 16, h == 64): b -> a.
+    let w2 = p.factors[4..20]
+    for g in 0..2u64 {
+        let s0 = 32 * g
+        let s1 = s0 + 16
+        let d0 = 128 * g
+        let d1 = d0 + 64
+        let (e0, e1, e2, e3) = wide_lane_edge(
+            oct(b[s0], b[s1]), oct(b[s0 + 64], b[s1 + 64]),
+            oct(b[s0 + 128], b[s1 + 128]), oct(b[s0 + 192], b[s1 + 192]))
+        oct_store_two(e0, mut a, d0, d1)
+        oct_store_two(e1, mut a, d0 + 16, d1 + 16)
+        oct_store_two(e2, mut a, d0 + 32, d1 + 32)
+        oct_store_two(e3, mut a, d0 + 48, d1 + 48)
+        for k in 1..16u64 {
+            let t = w2[k]
+            let (x, y, z, u) = oct_radix4(
+                oct(b[s0 + k], b[s1 + k]),
+                oct(b[s0 + 64 + k], b[s1 + 64 + k]).mul(oct_splat_complex(t.b)),
+                oct(b[s0 + 128 + k], b[s1 + 128 + k]).mul(oct_splat_complex(t.c)),
+                oct(b[s0 + 192 + k], b[s1 + 192 + k]).mul(oct_splat_complex(t.d)))
+            oct_store_two(x, mut a, d0 + k, d1 + k)
+            oct_store_two(y, mut a, d0 + 32 + k, d1 + 32 + k)
+            oct_store_two(oct_flip_phase(z), mut a, d0 + 64 - k, d1 + 64 - k)
+            oct_store_two(oct_flip_phase(u), mut a, d0 + 32 - k, d1 + 32 - k)
+        }
+    }
+    // Pass 3 (q == 64, h == 64): a -> b.
+    let (e0, e1, e2, e3) = lane_edge(a[0], a[64], a[128], a[192])
+    b[0] = e0
+    b[64] = e1
+    b[128] = e2
+    b[192] = e3
+    let w3 = p.factors[20..84]
+    let k = 1u64
+    while k < 63 {
+        let f0 = w3[k]
+        let f1 = w3[k + 1]
+        let (x, y, z, u) = oct_radix4(
+            oct(a[k], a[k + 1]),
+            oct(a[64 + k], a[65 + k]).mul(oct(quad_splat(f0.b), quad_splat(f1.b))),
+            oct(a[128 + k], a[129 + k]).mul(oct(quad_splat(f0.c), quad_splat(f1.c))),
+            oct(a[192 + k], a[193 + k]).mul(oct(quad_splat(f0.d), quad_splat(f1.d))))
+        oct_put_pair(x, mut b, k)
+        oct_put_pair(y, mut b, 128 + k)
+        oct_store_two(oct_flip_phase(z), mut b, 256 - k, 255 - k)
+        oct_store_two(oct_flip_phase(u), mut b, 128 - k, 127 - k)
+        k += 2
+    }
+    let f63 = w3[63]
+    let (x63, y63, z63, u63) = lane_butterfly(
+        a[63], a[127], a[191], a[255],
+        Factors { b: quad_splat(f63.b), c: quad_splat(f63.c), d: quad_splat(f63.d) })
+    b[63] = x63
+    b[191] = y63
+    b[193] = flip_phase(z63)
+    b[65] = flip_phase(u63)
+    wide_lane_finish(b, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn stockham_2048_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 256 && b.len() == 256 && output.len() == 2048 && bins.len() == 1025
+    requires p.factors.len() == 84 && p.final_pass.len() == 64 {
+    wide_lane_start(bins, p.final_pass, mut a)
+    // Split 3 (q == 64, h == 64): a -> b.
+    let (e0, e1, e2, e3) = lane_unedge(a[0], a[64], a[128], a[192])
+    b[0] = e0
+    b[64] = e1
+    b[128] = e2
+    b[192] = e3
+    let w3 = p.factors[20..84]
+    let k = 1u64
+    while k < 63 {
+        let f0 = w3[k]
+        let f1 = w3[k + 1]
+        let (x, y, z, u) = wide_lane_reverse(
+            oct(a[k], a[k + 1]), oct(a[128 + k], a[129 + k]),
+            oct(a[256 - k], a[255 - k]), oct(a[128 - k], a[127 - k]),
+            oct(quad_splat(f0.b), quad_splat(f1.b)),
+            oct(quad_splat(f0.c), quad_splat(f1.c)),
+            oct(quad_splat(f0.d), quad_splat(f1.d)))
+        oct_put_pair(x, mut b, k)
+        oct_put_pair(y, mut b, 64 + k)
+        oct_put_pair(z, mut b, 128 + k)
+        oct_put_pair(u, mut b, 192 + k)
+        k += 2
+    }
+    let f63 = w3[63]
+    let (x63, y63, z63, u63) = lane_reverse(
+        a[63], a[191], a[193], a[65],
+        Factors { b: quad_splat(f63.b), c: quad_splat(f63.c), d: quad_splat(f63.d) })
+    b[63] = x63
+    b[127] = y63
+    b[191] = z63
+    b[255] = u63
+    // Split 2 (q == 16, h == 64): b -> a.
+    let w2 = p.factors[4..20]
+    for g in 0..2u64 {
+        let s0 = 128 * g
+        let s1 = s0 + 64
+        let d0 = 32 * g
+        let d1 = d0 + 16
+        let (u0, u1, u2, u3) = wide_lane_unedge(
+            oct(b[s0], b[s1]), oct(b[s0 + 16], b[s1 + 16]),
+            oct(b[s0 + 32], b[s1 + 32]), oct(b[s0 + 48], b[s1 + 48]))
+        oct_store_two(u0, mut a, d0, d1)
+        oct_store_two(u1, mut a, d0 + 64, d1 + 64)
+        oct_store_two(u2, mut a, d0 + 128, d1 + 128)
+        oct_store_two(u3, mut a, d0 + 192, d1 + 192)
+        for k in 1..16u64 {
+            let t = w2[k]
+            let (x, y, z, u) = wide_lane_reverse(
+                oct(b[s0 + k], b[s1 + k]), oct(b[s0 + 32 + k], b[s1 + 32 + k]),
+                oct(b[s0 + 64 - k], b[s1 + 64 - k]), oct(b[s0 + 32 - k], b[s1 + 32 - k]),
+                oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+            oct_store_two(x, mut a, d0 + k, d1 + k)
+            oct_store_two(y, mut a, d0 + 64 + k, d1 + 64 + k)
+            oct_store_two(z, mut a, d0 + 128 + k, d1 + 128 + k)
+            oct_store_two(u, mut a, d0 + 192 + k, d1 + 192 + k)
+        }
+    }
+    // Split 1 (q == 4, h == 64): a -> b.
+    let w1 = p.factors[0..4]
+    for g in 0..8u64 {
+        let s0 = 32 * g
+        let s1 = s0 + 16
+        let d0 = 8 * g
+        let d1 = d0 + 4
+        let (u0, u1, u2, u3) = wide_lane_unedge(
+            oct(a[s0], a[s1]), oct(a[s0 + 4], a[s1 + 4]),
+            oct(a[s0 + 8], a[s1 + 8]), oct(a[s0 + 12], a[s1 + 12]))
+        oct_store_two(u0, mut b, d0, d1)
+        oct_store_two(u1, mut b, d0 + 64, d1 + 64)
+        oct_store_two(u2, mut b, d0 + 128, d1 + 128)
+        oct_store_two(u3, mut b, d0 + 192, d1 + 192)
+        for k in 1..4u64 {
+            let t = w1[k]
+            let (x, y, z, u) = wide_lane_reverse(
+                oct(a[s0 + k], a[s1 + k]), oct(a[s0 + 8 + k], a[s1 + 8 + k]),
+                oct(a[s0 + 16 - k], a[s1 + 16 - k]), oct(a[s0 + 8 - k], a[s1 + 8 - k]),
+                oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+            oct_store_two(x, mut b, d0 + k, d1 + k)
+            oct_store_two(y, mut b, d0 + 64 + k, d1 + 64 + k)
+            oct_store_two(z, mut b, d0 + 128 + k, d1 + 128 + k)
+            oct_store_two(u, mut b, d0 + 192 + k, d1 + 192 + k)
+        }
+    }
+    // Close (first == 8, count == 64, h == 256): reads b.
+    let i = 0u64
+    while i < 64 {
+        let j = 4 * i
+        let (c0, c1, c2, c3) = wide_lane_unedge(
+            oct(b[j], b[j + 4]), oct(b[j + 1], b[j + 5]),
+            oct(b[j + 2], b[j + 6]), oct(b[j + 3], b[j + 7]))
+        std.simd.f32x8.store_slice(c0.re + c0.im, mut output, j)
+        std.simd.f32x8.store_slice(c1.re + c1.im, mut output, 256 + j)
+        std.simd.f32x8.store_slice(c2.re + c2.im, mut output, 512 + j)
+        std.simd.f32x8.store_slice(c3.re + c3.im, mut output, 768 + j)
+        std.simd.f32x8.store_slice(c0.re - c0.im, mut output, 1024 + j)
+        std.simd.f32x8.store_slice(c1.re - c1.im, mut output, 1280 + j)
+        std.simd.f32x8.store_slice(c2.re - c2.im, mut output, 1536 + j)
+        std.simd.f32x8.store_slice(c3.re - c3.im, mut output, 1792 + j)
+        i += 2
+    }
+}
+
 /// Native eight-lane storage for large binary rows (65536, 262144, 1048576, ...).
 /// Keeps every butterfly, twiddle, and rounding bit-identical to Quad Packed and
 /// parallel stepped paths while eliminating per-butterfly Quad<->Oct shuffles.

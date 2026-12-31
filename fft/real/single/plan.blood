@@ -65,7 +65,7 @@ priv fn folded_row(n: u64, r: u64) -> Plan
 priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
-        row.work.paired = row.engine is .Stockham(_)
+        row.work.paired = row.engine is .Stockham(_) && row.work.quads.len() <= 64
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
         }

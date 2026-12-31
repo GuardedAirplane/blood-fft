@@ -62,7 +62,7 @@ def single_plan(source: str) -> str:
         "priv fn make_plan(n: u64, pick: Row) -> Plan {": """priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
-        row.work.paired = row.engine is .Stockham(_)
+        row.work.paired = row.engine is .Stockham(_) && row.work.quads.len() <= 64
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
         }
@@ -318,8 +318,10 @@ def single_lib(source: str) -> str:
 
 
 def single_stockham(source: str) -> str:
-    """Use eight-lane Oct Stockham passes on single f32 rows of 256+ points on targets that use them."""
+    """Use eight-lane Oct Stockham passes on single f32 rows of 256-2048 points on targets that use them."""
     return insert_hooks(source, {
+        "        return n <= (if std.mem.size_of<f32>() == 4 { 512u64 } else { 1024u64 })":
+        "        return n <= (if fft.eight_lanes() { 2048u64 } else { 512u64 })",
         "priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])\n    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {\n    lane_open": """priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     if fft.eight_lanes() {
@@ -328,6 +330,12 @@ def single_stockham(source: str) -> str:
         }
         if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
             return stockham_512_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() == 128 && p.factors.len() == 42 && p.final_pass.len() == 32 {
+            return stockham_1024_forward(p, mut a, mut b, input, mut bins)
+        }
+        if a.len() == 256 && p.factors.len() == 84 && p.final_pass.len() == 64 {
+            return stockham_2048_forward(p, mut a, mut b, input, mut bins)
         }
         if a.len() >= 64 { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
     }
@@ -340,6 +348,12 @@ def single_stockham(source: str) -> str:
         }
         if a.len() == 64 && p.factors.len() == 20 && p.final_pass.len() == 16 {
             return stockham_512_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() == 128 && p.factors.len() == 42 && p.final_pass.len() == 32 {
+            return stockham_1024_inverse(p, mut a, mut b, bins, mut output)
+        }
+        if a.len() == 256 && p.factors.len() == 84 && p.final_pass.len() == 64 {
+            return stockham_2048_inverse(p, mut a, mut b, bins, mut output)
         }
         if a.len() >= 64 { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
     }

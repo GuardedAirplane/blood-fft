@@ -1,0 +1,10 @@
+Package {
+    name: "fft.team"
+    version: "0.4.3"
+    deps: [Dep { name: "fft" }]
+    caps: [.Scheduler]
+    ffi: Ffi {
+        symbols: ["blood_fft_team_open", "blood_fft_team_close", "blood_fft_team_stop", "blood_fft_team_serve", "blood_fft_team_lead"]
+        common: Link { c_sources: ["gang.c"] }
+    }
+}

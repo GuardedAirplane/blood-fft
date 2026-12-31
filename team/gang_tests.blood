@@ -1,0 +1,134 @@
+namespace fft.team
+
+@derive(Copy)
+priv enum Stop { Early }
+
+/// Wait until `flag` reaches `value`, or give up after ten seconds.
+priv fn reached(flag: std.sync.Atomic<u64>, value: u64) -> bool {
+    let start = std.perf.now_ns()
+    while flag.load(.Acquire) < value {
+        if std.perf.now_ns() - start > 10000000000 { return false }
+    }
+    true
+}
+
+/// A round whose first part cannot finish until every other has started. Only
+/// other threads can do that, since the caller runs the first part itself.
+priv fn meet(t: Team) -> bool needs { Gang } {
+    let here = std.sync.Atomic.new(0u64)
+    let missed = std.sync.Atomic.new(0u64)
+    split(t, 2, 2, 1, |_from: u64, _to: u64| -> () {
+        let _ = here.fetch_add(1, .AcqRel)
+        if !reached(here, 2) { let _ = missed.fetch_add(1, .Relaxed) }
+    })
+    missed.load(.Relaxed) == 0
+}
+
+test "every item is covered once for all counts, limits and grains" {
+    let covered = 0u64
+    provide { std.tasks.PoolTasks, Gang } {
+        run(8) { team =>
+            for items in 0..40u64 {
+                for limit in 1..10u64 {
+                    for grain in 1..4u64 {
+                        let seen = Vec.filled(items, 0u64)
+                        split(team, limit, items, grain, |from: u64, to: u64| -> () {
+                            for i in from..to { seen[i] += 1 }
+                        })
+                        for n in seen { assert n == 1 }
+                        covered += 1
+                    }
+                }
+            }
+        }
+    }
+    assert covered == 40 * 9 * 3
+}
+
+test "workers rejoin after they have parked" {
+    let met = 0u64
+    provide { std.tasks.PoolTasks, Gang } {
+        run(4, Options { spin_ns: 0 }) { team =>
+            for _ in 0..200 {
+                // Nobody can meet the caller on a machine with one thread.
+                if team.width() < 2 || meet(team) { met += 1 }
+                let start = std.perf.now_ns()
+                while std.perf.now_ns() - start < 200000 {}
+            }
+        }
+    }
+    assert met == 200
+}
+
+test "a round inside a round and a second caller run their own work" {
+    let inner = Vec.filled(16, 0u64)
+    let total = std.sync.Atomic.new(0u64)
+    provide { std.tasks.PoolTasks, Gang } {
+        run(4) { team =>
+            split(team, 4, 4, 1, |from: u64, to: u64| -> () {
+                for i in from..to {
+                    split(team, 4, 4, 1, |a: u64, b: u64| -> () { for j in a..b { inner[4 * i + j] += 1 } })
+                }
+            })
+            scope {
+                let other = fork { rounds(team, total) }
+                rounds(team, total)
+                std.tasks.Task.join_ok(move other)
+            }
+        }
+    }
+    for n in inner { assert n == 1 }
+    assert total.load(.Relaxed) == 2 * 2000 * 6
+}
+
+priv fn rounds(t: Team, total: std.sync.Atomic<u64>) needs { Gang } {
+    for _ in 0..2000 {
+        let x = [0u64; 6]
+        split(t, 4, 6, 1, |from: u64, to: u64| -> () { for i in from..to { x[i] = 1 } })
+        for n in x { let _ = total.fetch_add(n, .Relaxed) }
+    }
+}
+
+test "two teams can run at once" {
+    provide { std.tasks.PoolTasks, Gang } {
+        let total = std.sync.Atomic.new(0u64)
+        scope {
+            let other = fork { run(3) { team => rounds(team, total) } }
+            run(4) { team => rounds(team, total) }
+            std.tasks.Task.join_ok(move other)
+        }
+        assert total.load(.Relaxed) == 2 * 2000 * 6
+    }
+}
+
+priv fn leave(n: u64) -> u64 needs { std.tasks.Tasks, Gang } fails { Stop } {
+    run(4) { team =>
+        let x = [0u64; 4]
+        split(team, 4, 4, 1, |from: u64, to: u64| -> () { for i in from..to { x[i] = n } })
+        if x[0] + x[1] + x[2] + x[3] == 4 * n { fail .Early }
+        n
+    }
+}
+
+test "a body that fails joins its workers and passes the error on" {
+    provide { std.tasks.PoolTasks, Gang } {
+        for n in 1..200u64 {
+            let left = leave(n) ?? { continue }
+            assert left == 0
+        }
+    }
+}
+
+priv fn stumble(bad: u64) needs { std.tasks.Tasks, Gang } {
+    run(4) { team =>
+        for _ in 0..100 {
+            split(team, 4, 4, 1, |from: u64, to: u64| -> () { assert bad < from || bad >= to })
+        }
+    }
+}
+
+test "a part that traps ends the program from any thread" {
+    provide { std.test.TrapChild, std.tasks.PoolTasks, Gang } {
+        for bad in 0..4u64 { std.test.expect_trap(|| -> () { stumble(bad) }) }
+    }
+}

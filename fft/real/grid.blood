@@ -139,7 +139,7 @@ priv fn columns(axis: Axis, stride: u64, mut needs: Requirements) -> Columns {
 
 @inline(always)
 priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad requires at + 3 < data.len() {
-    if std.mem.size_of<Complex>() == 16 {
+    if std.mem.size_of<Complex>() == 16 && !(std.os.target() is .MacOs) {
         let u = -pick(data[at].re, data[at].im, data[at + 2].re, data[at + 2].im)
         let v = -pick(data[at + 1].re, data[at + 1].im, data[at + 3].re, data[at + 3].im)
         let im = pick(u.lane(1), v.lane(1), u.lane(3), v.lane(3))
@@ -148,7 +148,8 @@ priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad requires at + 3 <
             im: if inverse { im } else { -im }
         }
     }
-    let q = Quad.gather(data, at)
+    // Contiguous four-bin transfers help the Apple f32 column pass.
+    let q = lane_load(data, at)
     if inverse { q.im = -q.im }
     q
 }

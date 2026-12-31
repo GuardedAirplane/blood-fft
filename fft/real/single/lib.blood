@@ -122,9 +122,10 @@ fn Quad.store_exchanged(z: Quad, mut x: [f32], at: u64) requires at + 7 < x.len(
 
 /// Read four bins. On single precision, negating two contiguous loads keeps
 /// the compiler from dissolving them back into scalar reads before vectorizing.
+/// Apple cores read the components directly.
 @inline(always)
 fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {
-    if std.mem.size_of<Complex>() == 16 {
+    if std.mem.size_of<Complex>() == 16 || std.os.target() is .MacOs {
         return Quad {
             re: pick(z[k].re, z[k + 1].re, z[k + 2].re, z[k + 3].re)
             im: pick(z[k].im, z[k + 1].im, z[k + 2].im, z[k + 3].im)
@@ -150,10 +151,14 @@ fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
 @inline(always)
 priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
 
-/// A four-bin transfer exposes contiguous memory to the vectorizer.
+/// A four-bin transfer exposes contiguous memory to the vectorizer on macOS.
+/// Elsewhere, and in double precision, `gather` already does.
 @inline(always)
 priv fn lane_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
-    Quad.gather(z, k)
+    if std.mem.size_of<Complex>() == 16 || !(std.os.target() is .MacOs) { return Quad.gather(z, k) }
+    let tmp = [zero(); 4]
+    let _ = std.slice.copy_from(mut tmp, z[k..k + 4])
+    Quad.gather(tmp, 0)
 }
 
 @inline(always)
@@ -179,6 +184,18 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
 priv fn transpose(
     a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>,
 ) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    if !fft.eight_lanes() {
+        let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+        let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
+        let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
+        let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
+        return (
+            pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
+            pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
+            pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
+            pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
+        )
+    }
     let ab = -pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1))
     let ab1 = -pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3))
     let cd = -pick(c.lane(0), d.lane(0), c.lane(1), d.lane(1))
@@ -291,7 +308,7 @@ priv fn tiled_open(x: [f32], order: [u64], mut to: [Quad])
 priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f32], bins: [Complex],
                      tiled: bool, inverse: bool = false, padded: bool = false)
     requires !tiled || order.len() % 64 == 0 {
-    if !fft.split_products() && to.len() <= 2048 { return oct_visit_groups(order, mut to, samples, bins, tiled, inverse, padded) }
+    if fft.eight_lanes() && to.len() <= 2048 { return oct_visit_groups(order, mut to, samples, bins, tiled, inverse, padded) }
     let quarter = to.len() / 4
     if quarter == order.len() {
         // Four inputs, each a quarter of the way further on.
@@ -357,7 +374,7 @@ priv fn eight(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: 
 /// Combine four neighbouring transforms, one factor block to each of theirs.
 @inline(always)
 priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {
-    if !fft.split_products() { return oct_join(mut x, twiddles) }
+    if fft.eight_lanes() { return oct_join(mut x, twiddles) }
     let span = twiddles.len()
     let high = x.len() - span
     let middle = high - span
@@ -378,7 +395,7 @@ priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddle
 /// Apply `join` to each group in turn.
 @inline(always)
 priv fn combine(mut x: [Quad], twiddles: [Factors]) {
-    if !fft.split_products() { return oct_combine(mut x, twiddles) }
+    if fft.eight_lanes() { return oct_combine(mut x, twiddles) }
     let size = 4 * twiddles.len()
     let base = 0u64
     while base < x.len() {
@@ -550,7 +567,7 @@ priv fn joined(x: [Quad], w: [Factors], k: u64) -> (Quad, Quad, Quad, Quad)
 priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
     requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
     requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
-    if !fft.split_products() { return oct_join_spectrum(x, w, turns, mut bins) }
+    if fft.eight_lanes() { return oct_join_spectrum(x, w, turns, mut bins) }
     let n = w.len()
     let (a, b, c, d) = joined(x, w, 0)
     let middle = low_bin(c)
@@ -578,7 +595,7 @@ priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex
 /// avoids writing a full transform back to scratch and reading it again.
 priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
-    if !fft.split_products() { return oct_join_output(x, w, mut output) }
+    if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()
     let mid = high - w.len()
     let low = mid - w.len()
@@ -601,7 +618,7 @@ priv fn unpack(x: [Quad], mut output: [f32]) requires output.len() == 8 * x.len(
 @inline(always)
 priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
-    if !fft.split_products() { return oct_separate(x, turns, mut bins) }
+    if fft.eight_lanes() { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()
     let next = x[0]
     for j in 0..turns.len() {
@@ -651,7 +668,7 @@ priv fn store_tail(r: Quad, mut to: [f32]) requires to.len() >= 6 {
 priv fn merge(bins: [Complex], turns: [Quad], mut to: [f32])
     requires to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
     requires bins.len() == to.len() / 2 + 1 {
-    if !fft.split_products() { return oct_merge(bins, turns, mut to) }
+    if fft.eight_lanes() { return oct_merge(bins, turns, mut to) }
     let m = to.len() / 2
     let scale = 0.5 / m.to_f32()
     for j in 0..turns.len() {
@@ -1424,7 +1441,7 @@ priv fn packet_seven(mut x: [Quad], w: [SevenFactors], reverse: bool)
 @inline(always)
 priv fn spread_four(order: [u64], input: [f32], bins: [Complex], mut work: [Quad], inverse: bool = false)
     requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
-    if !fft.split_products() { return oct_spread_four(order, input, bins, mut work, inverse) }
+    if fft.eight_lanes() { return oct_spread_four(order, input, bins, mut work, inverse) }
     let n = order.len()
     for block in 0..(n + 3) / 4 {
         let k = std.num.min(4 * block, n - 4)
@@ -1469,7 +1486,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
             .Bare(r, roots) => bare_pass(r, roots, mut work)
             .Paired(p) => paired_pass(p, mut work, reverse)
             .Two(w) => {
-                if !fft.split_products() { oct_packet_two_all(mut work, w, reverse); continue }
+                if fft.eight_lanes() { oct_packet_two_all(mut work, w, reverse); continue }
                 let width = 2 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1486,7 +1503,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
                 }
             }
             .Three(w) => {
-                if !fft.split_products() { oct_packet_three_all(mut work, w, reverse); continue }
+                if fft.eight_lanes() { oct_packet_three_all(mut work, w, reverse); continue }
                 let width = 3 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1496,7 +1513,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
             }
             .Four(w) => {
                 if reverse {
-                    if !fft.split_products() { oct_divide_four_all(mut work, w); continue }
+                    if fft.eight_lanes() { oct_divide_four_all(mut work, w); continue }
                     let width = 4 * w.len()
                     let start = 0u64
                     while start < work.len() {
@@ -1506,7 +1523,7 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
                 } else { combine(mut work, w) }
             }
             .Five(w) => {
-                if !fft.split_products() { oct_packet_five_all(mut work, w, reverse); continue }
+                if fft.eight_lanes() { oct_packet_five_all(mut work, w, reverse); continue }
                 let width = 5 * w.len()
                 let start = 0u64
                 while start < work.len() {
@@ -1570,7 +1587,7 @@ priv fn seven_result(work: [Quad], mut x: [Complex])
 /// The upper packet starts at lane zero of the following mirrored pair.
 priv fn inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
     requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
-    if !fft.split_products() { return oct_inverse_packets(bins, turns, mut work) }
+    if fft.eight_lanes() { return oct_inverse_packets(bins, turns, mut work) }
     let scale = 1.0 / (8 * work.len()).to_f32()
     let last = quad_zero()
     for j in 0..turns.len() {
@@ -1585,7 +1602,7 @@ priv fn inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
 
 @inline(always)
 priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {
-    if !fft.split_products() { return oct_divide_four(mut x, w) }
+    if fft.eight_lanes() { return oct_divide_four(mut x, w) }
     let high = x.len() - w.len()
     let mid = high - w.len()
     let low = mid - w.len()
@@ -1621,7 +1638,7 @@ impl PacketOutput for Complex {
 
 priv fn close_packets<T: PacketOutput>(work: [Quad], order: [u64], mut output: [T], width: u64, lower_only: bool = false)
     requires output.len() == work.len() * width && work.len() % 4 == 0 {
-    if !fft.split_products() { return oct_close_packets(work, order, mut output, width, lower_only) }
+    if fft.eight_lanes() { return oct_close_packets(work, order, mut output, width, lower_only) }
     if work.len() == 4 * order.len() {
         let step = output.len() / 4
         for i in 0..order.len() {
@@ -1671,7 +1688,7 @@ priv fn reverse_passes(p: Packed, mut work: [Quad]) {
     while at > 0 {
         let span = width / 4
         let w = p.twiddles[at - span..at]
-        if !fft.split_products() {
+        if fft.eight_lanes() {
             oct_divide_four_all(mut work, w)
         } else {
             let start = 0u64

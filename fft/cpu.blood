@@ -11,6 +11,11 @@ const NATIVE_FMA: bool = true
 @inline(always)
 fn split_products() -> bool { std.os.target() is .Wasm || !NATIVE_FMA }
 
+/// Single-precision kernels that pair four-lane packets into eight lanes.
+/// They were timed with AVX2. macOS keeps the four-lane kernels tuned there.
+@inline(always)
+fn eight_lanes() -> bool { !split_products() && !(std.os.target() is .MacOs) }
+
 /// Pass std.os.host_arch_raw() and set x86_v3 only for a guaranteed v3
 /// baseline. The architecture alone says nothing about AVX2 or OS state.
 /// Blood's v4 probe checks the CPU and OS and folds to false on generic builds.

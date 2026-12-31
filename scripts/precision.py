@@ -285,9 +285,6 @@ def single_lib(source: str) -> str:
         "            .Five(w) => {\n                let width = 5 * w.len()": """            .Five(w) => {
                 if !fft.split_products() { oct_packet_five_all(mut work, w, reverse); continue }
                 let width = 5 * w.len()""",
-        "            .Seven(w) => {\n                let width = 7 * w.len()": """            .Seven(w) => {
-                if !fft.split_products() { oct_packet_seven_all(mut work, w, reverse); continue }
-                let width = 7 * w.len()""",
         "                if reverse {\n                    let width = 4 * w.len()": """                if reverse {
                     if !fft.split_products() { oct_divide_four_all(mut work, w); continue }
                     let width = 4 * w.len()""",

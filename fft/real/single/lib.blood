@@ -1478,7 +1478,6 @@ priv fn traverse_packets(stages: [PacketStage], mut work: [Quad], reverse: bool)
                 }
             }
             .Seven(w) => {
-                if !fft.split_products() { oct_packet_seven_all(mut work, w, reverse); continue }
                 let width = 7 * w.len()
                 let start = 0u64
                 while start < work.len() {

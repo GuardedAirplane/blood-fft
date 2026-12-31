@@ -75,11 +75,16 @@ typedef struct {
 
 static team_t *team_of(uint64_t handle) { return (team_t *)(uintptr_t)handle; }
 
+// Only builtins: Blood rejects inline assembly in the C sources of an
+// installed package.
+#ifndef __has_builtin
+#define __has_builtin(name) 0
+#endif
 static inline void relax(void) {
 #if defined(__x86_64__) || defined(__i386__)
     __builtin_ia32_pause();
-#elif defined(__aarch64__)
-    __asm__ volatile("isb" ::: "memory");
+#elif __has_builtin(__builtin_arm_isb)
+    __builtin_arm_isb(15);
 #endif
 }
 

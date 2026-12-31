@@ -71,6 +71,37 @@ test "f32 teams of one to eight match every serial bit of batches and grids" {
     assert checked == 8 * (batches.len() + grids.len())
 }
 
+test "f32 teams reject a malformed row before writing any other" {
+    let checked = 0u64
+    provide { std.tasks.PoolTasks, Gang } {
+        run(4) { team =>
+            provide { OnSingle(team) } {
+                for n in [64u64, 45] {
+                    let plan = fft.real.single.ParallelPlan.batch(n, 200, 4)?
+                    let m = n / 2 + 1
+                    let last = if n % 2 == 0 { n / 2 } else { 0u64 }
+                    let z = Vec.filled(plan.bins(), fft.real.single.Complex { re: 1.0, im: 0.0 })
+                    let back = Vec.filled(plan.len(), 7.0f32)
+                    for k in [0u64, last, 99 * m, 99 * m + last, 199 * m, 199 * m + last] {
+                        z[k].im = 1.0
+                        let rejected = try { plan.inverse(z, mut back)?; false } catch {
+                            fft.real.single.Error.NonRealEndpoint => true
+                            _ => ?
+                        }
+                        assert rejected
+                        for v in back { assert v == 7.0 }
+                        z[k].im = 0.0
+                        checked += 1
+                    }
+                    plan.inverse(z, mut back)?
+                    for j in 0..200u64 { assert back[j * n] != 7.0 }
+                }
+            }
+        }
+    }
+    assert checked == 12
+}
+
 test "f32 teams match every serial bit of large rows" {
     let sizes: Vec<u64> = [65536, 131072, 524288, 1048576]
     provide { std.tasks.PoolTasks, Gang } {

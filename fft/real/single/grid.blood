@@ -653,7 +653,7 @@ priv fn apply_line_range(d: GridAxis, mut data: [Complex], mut line: [Complex], 
         if !d.strips.order.is_empty() && to - i >= 4 && d.stride - i % d.stride >= 4 {
             let base = d.base(i)
             let n = d.axis.n
-            if d.strips.wide && to - i >= 8 && d.stride - i % d.stride >= 8 {
+            if !fft.split_products() && d.strips.wide && to - i >= 8 && d.stride - i % d.stride >= 8 {
                 transform_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
                 scatter_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
                 i += 8
@@ -912,7 +912,7 @@ pub fn Worker.lines(mut w: Worker, pass: Dimension, target: [Complex], from: u64
                        else { std.num.min(count - i, d.stride - index % d.stride) }
             let base = if pass.single_plane { index } else { d.base(index) }
             if take >= 4 {
-                if d.strips.wide && n <= w.scratch.octs.len() && take >= 8 {
+                if !fft.split_products() && d.strips.wide && n <= w.scratch.octs.len() && take >= 8 {
                     transform_columns(d.strips, data[base..], d.stride, inverse, mut w.scratch.octs[..n])
                     scatter_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
                     i += 8
@@ -1185,7 +1185,7 @@ priv fn transform_plane(d: GridAxis, mut plane: [Complex], inverse: bool, projec
     requires plane.len() == d.stride * d.axis.n {
     let n = d.axis.n
     let lane = 0u64
-    if d.strips.wide {
+    if !fft.split_products() && d.strips.wide {
         while lane + 8 <= d.stride {
             transform_columns(d.strips, plane[lane..], d.stride, inverse, mut octs[..n])
             scatter_columns(d.strips, octs[..n], mut plane[lane..], d.stride, inverse)

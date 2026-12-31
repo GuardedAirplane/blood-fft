@@ -170,7 +170,7 @@ def single_grid(source: str) -> str:
         "    Columns { order:": "    Columns { wide: false, order:",
         "                        mut work: [Quad], mut line: [Complex])": "                        mut work: [Quad], mut line: [Complex], mut octs: [Oct])",
         "    let lane = 0u64": """    let lane = 0u64
-    if d.strips.wide {
+    if !fft.split_products() && d.strips.wide {
         while lane + 8 <= d.stride {
             transform_columns(d.strips, plane[lane..], d.stride, inverse, mut octs[..n])
             scatter_columns(d.strips, octs[..n], mut plane[lane..], d.stride, inverse)
@@ -185,14 +185,14 @@ def single_grid(source: str) -> str:
             axes.push(GridAxis""",
         "                if !dim.strips.order.is_empty()": """                if dim.strips.wide { needs.octs = std.num.max(needs.octs, dim.axis.n) }
                 if !dim.strips.order.is_empty()""",
-        "            d.strips.transform(input[base..]": """            if d.strips.wide && to - i >= 8 && d.stride - i % d.stride >= 8 {
+        "            d.strips.transform(input[base..]": """            if !fft.split_products() && d.strips.wide && to - i >= 8 && d.stride - i % d.stride >= 8 {
                 transform_columns(d.strips, input[base..], d.stride, inverse, mut scratch.octs[..n])
                 scatter_columns(d.strips, scratch.octs[..n], mut data[base..], d.stride, inverse)
                 i += 8
                 continue
             }
             d.strips.transform(input[base..]""",
-        "                d.strips.transform(data[base..]": """                if d.strips.wide && n <= w.scratch.octs.len() && take >= 8 {
+        "                d.strips.transform(data[base..]": """                if !fft.split_products() && d.strips.wide && n <= w.scratch.octs.len() && take >= 8 {
                     transform_columns(d.strips, data[base..], d.stride, inverse, mut w.scratch.octs[..n])
                     scatter_columns(d.strips, w.scratch.octs[..n], mut w.bins[i..], count, inverse)
                     i += 8

@@ -198,6 +198,7 @@ def run(args):
                 count = max(4, 2097152 // size)
             elif args.suite == "paired":
                 count = max(3, 65536 // size)
+            count *= args.scale
             latency = min(101, max(5, 4194304 // size)) if detailed else 0
             cold = 2 if args.suite == "focus" and args.evict else 0
             data = None
@@ -242,6 +243,7 @@ def machine(args):
     return dict(cpu=cpu, os=platform.platform(), numpy=np.__version__, python=platform.python_version(),
                 suite=args.suite, workers=args.workers, repeats=args.repeats, probes=hashes,
                 isolated_backends=args.workers > 1 or args.suite == "memory",
+                scale=args.scale,
                 affinity=sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
                 pressure_mib=args.evict if args.suite == "focus" else 0,
                 holdout=hashlib.sha256(args.holdout.read_bytes()).hexdigest() if args.holdout else None)
@@ -257,6 +259,7 @@ def main():
     cli.add_argument("--record-rejections", action="store_true",
                      help="retain failed peer accuracy checks but exclude them from comparisons")
     cli.add_argument("--repeats", type=int, default=3)
+    cli.add_argument("--scale", type=int, default=1, help="multiply the calls in every bulk interval")
     cli.add_argument("--evict", type=int, default=96, help="MiB swept before cold pairs in focus")
     cli.add_argument("--process", type=int, help=argparse.SUPPRESS)
     cli.add_argument("--single", help=argparse.SUPPRESS)
@@ -265,8 +268,8 @@ def main():
         cli.error("use --holdout FILE only with --suite holdout")
     if args.workers > 1 and args.suite not in ("smoke", "focus", "planner", "batch", "scheduling"):
         cli.error("use smoke, focus, batch, scheduling or planner for parallel trials")
-    if args.repeats < 1 or args.evict < 0:
-        cli.error("invalid repeat count or eviction size")
+    if args.repeats < 1 or args.evict < 0 or args.scale < 1:
+        cli.error("invalid repeat count, scale or eviction size")
     if args.process is not None:
         run(args)
         return

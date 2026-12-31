@@ -174,7 +174,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins
     match e {
         .Binary(p) => packed_forward(p, mut work, input, mut bins)
         .Smooth(p) => {
-            smooth_transform(p, input, mut work)
+            smooth_packets(p, input, mut work)
             separate(work, p.turns, mut bins)
         }
         .Short(w) => short_forward(w, input, mut bins)
@@ -289,7 +289,7 @@ priv fn packet_forward_tile(p: PacketRow, n: u64, mut tmp: [Quad], input: [f32],
         }
         .Smooth(s) => {
             for j in 0..rows {
-                smooth_transform(s, input[j * n..(j + 1) * n], mut tmp)
+                smooth_packets(s, input[j * n..(j + 1) * n], mut tmp)
                 separate(tmp, s.turns, mut out[j * m..(j + 1) * m])
             }
         }

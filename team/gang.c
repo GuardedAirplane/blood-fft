@@ -23,8 +23,9 @@
 
 typedef void (*part_fn)(uint64_t request, void *context);
 
-#ifdef __wasm__
-// Blood reports one worker here, so fft.team never opens a gang.
+#if defined(__wasm__) || defined(_WIN32)
+// No threads in WebAssembly, and no port to Windows threads yet. A refused
+// team has one lane, so every transform runs on its caller.
 uint64_t blood_fft_team_open(uint64_t lanes) { (void)lanes; return 0; }
 void blood_fft_team_close(uint64_t handle) { (void)handle; }
 void blood_fft_team_stop(uint64_t handle) { (void)handle; }
@@ -69,7 +70,7 @@ typedef struct {
     uint32_t patience;
     pthread_t owner;
     uint32_t count;
-    _Alignas(LINE) _Atomic uint32_t awake;
+    _Alignas(LINE) _Atomic uint32_t present;
     lane_t lane[];
 } team_t;
 
@@ -94,14 +95,17 @@ static uint64_t clock_ns(void) {
     return (uint64_t)t.tv_sec * UINT64_C(1000000000) + (uint64_t)t.tv_nsec;
 }
 
-// Workers that have not arrived yet, or are parked or changing cores.
+// Workers that should be running but are not: just started, just woken or
+// changing cores. One that parked for want of work is not missing.
 static int missing(team_t *t) {
-    return atomic_load_explicit(&t->awake, memory_order_relaxed) + 1 < t->count;
+    return atomic_load_explicit(&t->present, memory_order_relaxed) + 1 < t->count;
 }
 
 #ifdef __linux__
 static void sighted(lane_t *lane) {
-    uint32_t core = (uint32_t)sched_getcpu() + 1;
+    int cpu = sched_getcpu();
+    if (cpu < 0) return;
+    uint32_t core = (uint32_t)cpu + 1;
     if (atomic_load_explicit(&lane->core, memory_order_relaxed) != core)
         atomic_store_explicit(&lane->core, core, memory_order_relaxed);
 }
@@ -114,6 +118,7 @@ static void spread(team_t *t, uint64_t index) {
     lane_t *mine = &t->lane[index];
     sighted(mine);
     uint32_t here = atomic_load_explicit(&mine->core, memory_order_relaxed);
+    if (!here) return;
     uint64_t k = 0;
     while (k < index && atomic_load_explicit(&t->lane[k].core, memory_order_relaxed) != here) k++;
     if (k == index) return;
@@ -127,9 +132,9 @@ static void spread(team_t *t, uint64_t index) {
     if (!CPU_COUNT(&rest)) return;
     // It may queue behind a lane that moved there first. Count as missing
     // until it runs again, so that lane makes way.
-    atomic_fetch_sub_explicit(&t->awake, 1, memory_order_relaxed);
+    atomic_fetch_sub_explicit(&t->present, 1, memory_order_relaxed);
     if (!sched_setaffinity(0, sizeof rest, &rest)) sched_setaffinity(0, sizeof all, &all);
-    atomic_fetch_add_explicit(&t->awake, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&t->present, 1, memory_order_relaxed);
     sighted(mine);
 }
 #else
@@ -183,7 +188,6 @@ static void work(team_t *t, uint64_t index, uint64_t phase, uint64_t lanes) {
 
 static uint32_t leave(team_t *t, uint64_t index, uint32_t why) {
     atomic_store_explicit(&t->lane[index].core, 0, memory_order_relaxed);
-    atomic_fetch_sub_explicit(&t->awake, 1, memory_order_relaxed);
     return why;
 }
 
@@ -194,7 +198,7 @@ uint32_t blood_fft_team_serve(uint64_t handle, uint64_t index, uint64_t spin) {
     // The pool runs a fork on its producer if it cannot start a thread.
     // Leave those lanes to the leader instead of waiting for ourselves.
     if (pthread_equal(t->owner, pthread_self())) return STOPPED;
-    atomic_fetch_add_explicit(&t->awake, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&t->present, 1, memory_order_relaxed);
     spread(t, index);
     lane_t *mine = &t->lane[index];
     uint64_t seen = 0, since = 0;
@@ -230,13 +234,18 @@ uint32_t blood_fft_team_serve(uint64_t handle, uint64_t index, uint64_t spin) {
 }
 
 // Run parts 0..lanes on this thread and up to lanes - 1 workers. BUSY means
-// another phase is open, from a second caller or an enclosing part, and
-// nothing has run.
+// another phase is open, from a second caller or an enclosing part, or the
+// team has stopped. Nothing has run then.
 uint32_t blood_fft_team_lead(uint64_t handle, uint64_t lanes, part_fn part, void *context) {
     team_t *t = team_of(handle);
     if (atomic_load_explicit(&t->busy, memory_order_relaxed) ||
         atomic_exchange_explicit(&t->busy, 1, memory_order_acquire)) return BUSY;
-    uint64_t phase = atomic_load_explicit(&t->gate, memory_order_relaxed) / GATE + 1;
+    uint64_t gate = atomic_load_explicit(&t->gate, memory_order_relaxed);
+    if (gate == STOP) {
+        atomic_store_explicit(&t->busy, 0, memory_order_release);
+        return BUSY;
+    }
+    uint64_t phase = gate / GATE + 1;
     sighted(&t->lane[0]);
     t->part = part;
     t->context = context;
@@ -245,6 +254,8 @@ uint32_t blood_fft_team_lead(uint64_t handle, uint64_t lanes, part_fn part, void
         if (atomic_load_explicit(&t->lane[k].asleep, memory_order_seq_cst) &&
             atomic_exchange_explicit(&t->lane[k].asleep, 0, memory_order_relaxed)) {
             t->patience = PATIENCE;
+            // Missing until it enters serve again.
+            atomic_fetch_sub_explicit(&t->present, 1, memory_order_relaxed);
             part(WAKE + k, context);
         }
     // A worker that was just woken may be queued on this core. Let it run for

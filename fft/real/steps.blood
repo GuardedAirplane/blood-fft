@@ -595,10 +595,10 @@ pub fn Round.tiles(_s: Round) -> u64 { TILES }
 /// Write one task's share of a complete destination. Tasks with different
 /// indices never write the same element.
 pub fn Round.finish_bins(s: Round, index: u64, mut out: [Complex])
-    requires out.len() == s.table.size + 1 { s.join_tile(s.packets, index, mut out) }
+    requires index < 4 && out.len() == s.table.size + 1 { s.join_tile(s.packets, index, mut out) }
 
 pub fn Round.finish_samples(s: Round, index: u64, mut out: [f64])
-    requires out.len() == 2 * s.table.size { s.join_tile(s.packets, index, mut out) }
+    requires index < 4 && out.len() == 2 * s.table.size { s.join_tile(s.packets, index, mut out) }
 
 /// The one bin that pairs with itself has no place in the joined tiles.
 @inline(never)

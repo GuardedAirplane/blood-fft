@@ -71,6 +71,8 @@ def single_plan(source: str) -> str:
 }
 
 priv fn build_row(n: u64, pick: Row) -> Plan {""",
+        "            smooth_transform(p, input, mut work)": "            smooth_packets(p, input, mut work)",
+        "smooth_transform(s, input[j * n..(j + 1) * n], mut tmp)": "smooth_packets(s, input[j * n..(j + 1) * n], mut tmp)",
         "make_packed(n / 2, true, pick.tiled)": "make_packed(n / 2, true, pick.tiled, wide_rows(n, pick.cpu))",
         "return stockham_plan(n)": "return stockham_plan(n, pick.cpu.vector_bytes() >= 32)",
         "make_real_rader(n, pick.generator)": "make_real_rader(n, pick.generator, pick.cpu)",
@@ -200,20 +202,17 @@ def single_grid(source: str) -> str:
                 }
                 d.strips.transform(data[base..]""",
     })
-    repeated = {f"    let line = [zero(); {size}]\n": f"    let line = [zero(); {size}]\n    let octs = [oct(quad_zero(), quad_zero()); {size}]\n"
-                for size in (64, 256)}
-    repeated[", mut work, mut line)"] = ", mut work, mut line, mut octs)"
-    repeated[", mut work, mut line, mut out)"] = ", mut work, mut line, mut octs, mut out)"
-    repeated[", mut p.scratch.packets, mut p.line)"] = ", mut p.scratch.packets, mut p.line, mut p.scratch.octs)"
-    for anchor, replacement in repeated.items():
-        if anchor not in source:
-            raise ValueError(f"Update the single-precision hook for {anchor!r}")
-        source = source.replace(anchor, replacement)
-    return source
+    for size, count in ((64, 3), (256, 5)):
+        line = f"    let line = [zero(); {size}]\n"
+        source = insert_hooks(source, {line: line + f"    let octs = [oct(quad_zero(), quad_zero()); {size}]\n"}, count)
+    source = insert_hooks(source, {", mut work, mut line)": ", mut work, mut line, mut octs)"}, 5)
+    source = insert_hooks(source, {", mut work, mut line, mut out)": ", mut work, mut line, mut octs, mut out)"}, 4)
+    return insert_hooks(source, {", mut p.scratch.packets, mut p.line)": ", mut p.scratch.packets, mut p.line, mut p.scratch.octs)"}, 2)
 
 
 def single_lib(source: str) -> str:
-    """Use eight-lane Oct passes on Quad buffers on targets that use them."""
+    """Run whole rows in eight lanes on targets that use them. Convolutions
+    share the four-lane passes, which are faster for them."""
     return insert_hooks(source, {
         "    priv tiled: bool\n": """    priv tiled: bool
     /// Inner rotations of a row that runs in eight-lane blocks.
@@ -225,46 +224,6 @@ def single_lib(source: str) -> str:
     if p.size < 8 { return forward_small(input, mut bins) }""",
         "    if p.size < 8 { return inverse_small(bins, mut output) }": """    if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }
     if p.size < 8 { return inverse_small(bins, mut output) }""",
-        """    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
-    let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
-    let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
-    let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
-    (
-        pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
-        pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
-        pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
-        pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
-    )""": """    if !fft.eight_lanes() {
-        let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
-        let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
-        let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
-        let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
-        return (
-            pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
-            pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
-            pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
-            pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
-        )
-    }
-    let ab = -pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1))
-    let ab1 = -pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3))
-    let cd = -pick(c.lane(0), d.lane(0), c.lane(1), d.lane(1))
-    let cd1 = -pick(c.lane(2), d.lane(2), c.lane(3), d.lane(3))
-    (
-        -pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
-        -pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
-        -pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
-        -pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
-    )""",
-        "    requires !tiled || order.len() % 64 == 0 {\n    let quarter = to.len() / 4": """    requires !tiled || order.len() % 64 == 0 {
-    if fft.eight_lanes() && to.len() <= 2048 { return oct_visit_groups(order, mut to, samples, bins, tiled, inverse, padded) }
-    let quarter = to.len() / 4""",
-        "    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {\n    let n = order.len()": """    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
-    if fft.eight_lanes() { return oct_spread_four(order, input, bins, mut work, inverse) }
-    let n = order.len()""",
-        "    requires output.len() == work.len() * width && work.len() % 4 == 0 {\n    if work.len() == 4 * order.len()": """    requires output.len() == work.len() * width && work.len() % 4 == 0 {
-    if fft.eight_lanes() { return oct_close_packets(work, order, mut output, width, lower_only) }
-    if work.len() == 4 * order.len()""",
         "    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {\n    let m = 4 * x.len()": """    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
     if fft.eight_lanes() { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()""",
@@ -274,15 +233,6 @@ def single_lib(source: str) -> str:
         "    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {\n    let scale = 1.0 / (8 * work.len()).to_f32()": """    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
     if fft.eight_lanes() { return oct_inverse_packets(bins, turns, mut work) }
     let scale = 1.0 / (8 * work.len()).to_f32()""",
-        "priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {\n    let span = twiddles.len()": """priv fn join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twiddles.len() {
-    if fft.eight_lanes() { return oct_join(mut x, twiddles) }
-    let span = twiddles.len()""",
-        "priv fn combine(mut x: [Quad], twiddles: [Factors]) {\n    let size = 4 * twiddles.len()": """priv fn combine(mut x: [Quad], twiddles: [Factors]) {
-    if fft.eight_lanes() { return oct_combine(mut x, twiddles) }
-    let size = 4 * twiddles.len()""",
-        "priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {\n    let high = x.len() - w.len()": """priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {
-    if fft.eight_lanes() { return oct_divide_four(mut x, w) }
-    let high = x.len() - w.len()""",
         "priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])\n    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0\n    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {\n    let n = w.len()": """priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
     requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
     requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
@@ -292,27 +242,9 @@ def single_lib(source: str) -> str:
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
     if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()""",
-        "            .Two(w) => {\n                let width = 2 * w.len()": """            .Two(w) => {
-                if fft.eight_lanes() { oct_packet_two_all(mut work, w, reverse); continue }
-                let width = 2 * w.len()""",
-        "            .Three(w) => {\n                let width = 3 * w.len()": """            .Three(w) => {
-                if fft.eight_lanes() { oct_packet_three_all(mut work, w, reverse); continue }
-                let width = 3 * w.len()""",
-        "            .Five(w) => {\n                let width = 5 * w.len()": """            .Five(w) => {
-                if fft.eight_lanes() { oct_packet_five_all(mut work, w, reverse); continue }
-                let width = 5 * w.len()""",
-        "                if reverse {\n                    let width = 4 * w.len()": """                if reverse {
-                    if fft.eight_lanes() { oct_divide_four_all(mut work, w); continue }
-                    let width = 4 * w.len()""",
-        "        let start = 0u64\n        while start < work.len() {\n            divide_four(mut work[start..start + width], w)\n            start += width\n        }": """        if fft.eight_lanes() {
-            oct_divide_four_all(mut work, w)
-        } else {
-            let start = 0u64
-            while start < work.len() {
-                divide_four(mut work[start..start + width], w)
-                start += width
-            }
-        }""",
+        "priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {\n": """priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    if fft.eight_lanes() && work.len() >= 8 { return oct_smooth_inverse(p, mut work, bins, mut output) }
+""",
     })
 
 
@@ -326,18 +258,18 @@ def single_stockham(source: str) -> str:
         ".Stockham(Stockham { first,": ".Stockham(Stockham { wide, first,",
     }
     for direction, opening, args in (("forward", "lane_open", "input, mut bins"), ("inverse", "lane_start", "bins, mut output")):
-        signature = re.search(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)
-        if not signature:
+        signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)
+        if len(signatures) != 1:
             raise ValueError(f"Update the single-precision hook for stockham_{direction}")
         kernels = "\n".join(f"        if a.len() == {n // 8} {{ return stockham_{n}_{direction}(p, mut a, mut b, {args}) }}"
                             for n in (256, 512, 1024, 2048))
-        hooks[signature[0]] = f"{signature[0]}if fft.eight_lanes() && p.wide {{\n{kernels}\n    }}\n    "
+        hooks[signatures[0]] = f"{signatures[0]}if fft.eight_lanes() && p.wide {{\n{kernels}\n    }}\n    "
     return insert_hooks(source, hooks)
 
 
-def insert_hooks(source: str, hooks: dict[str, str]) -> str:
+def insert_hooks(source: str, hooks: dict[str, str], count: int = 1) -> str:
     for anchor, replacement in hooks.items():
-        if source.count(anchor) != 1:
+        if source.count(anchor) != count:
             raise ValueError(f"Update the single-precision hook for {anchor!r}")
         source = source.replace(anchor, replacement)
     return source
@@ -357,8 +289,11 @@ def main():
         rendered = HEADER.format(src.relative_to(ROOT).as_posix()) + specialize(src.read_text())
         if src.parent == ROOT / "team":
             # One namespace holds both precisions, because `split` is private to it.
-            rendered = re.sub(r"\b(noise|same_bins|same_samples|matches)\(", r"single_\1(", rendered)
-            rendered = re.sub(r"\bOn\(", "OnSingle(", rendered)
+            tests = src.name == "tests.blood"
+            rendered, helpers = re.subn(r"\b(noise|same_bins|same_samples|matches)\(", r"single_\1(", rendered)
+            rendered, layers = re.subn(r"\bOn\(", "OnSingle(", rendered)
+            if (helpers > 0) != tests or layers != (3 if tests else 1):
+                raise ValueError(f"Update the single-precision names for {src.name}")
         if src == real / "lib.blood":
             rendered = single_lib(rendered)
         if src == real / "stockham.blood":

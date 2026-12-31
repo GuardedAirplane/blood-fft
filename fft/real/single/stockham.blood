@@ -293,9 +293,9 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
         let (a, b, c, d) = lane_reverse(
-            lane_load(bins, k).scaled(by), lane_load(bins, 2 * q + k).scaled(by),
-            lane_load(bins, 3 * q + other).reversed().scaled(by),
-            lane_load(bins, q + other).reversed().scaled(by), w[i])
+            copied_load(bins, k).scaled(by), copied_load(bins, 2 * q + k).scaled(by),
+            copied_load(bins, 3 * q + other).reversed().scaled(by),
+            copied_load(bins, q + other).reversed().scaled(by), w[i])
         let (x, y, z, t) = rows(a, b, c, d)
         dst[k] = x
         dst[k + 1] = y

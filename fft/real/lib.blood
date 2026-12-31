@@ -747,12 +747,14 @@ priv fn forward_small(x: [f64], mut z: [Complex])
         z[1] = Complex { re: x[0] - x[1], im: 0.0 }
     } else if x.len() == 4 {
         assert z.len() == 3
+        if !fft.plain_loads() { return forward_four(x, mut z) }
         let (a, b, c) = real_four(x[0], x[1], x[2], x[3])
         z[0] = Complex { re: a, im: 0.0 }
         z[1] = b
         z[2] = Complex { re: c, im: 0.0 }
     } else {
         assert x.len() == 8 && z.len() == 5
+        if !fft.plain_loads() { return forward_eight(x, mut z) }
         let (dc, one, two, three, nyquist) = eight_bins(x, 0, 1)
         z[0] = Complex { re: dc, im: 0.0 }
         z[1] = one
@@ -760,6 +762,40 @@ priv fn forward_small(x: [f64], mut z: [Complex])
         z[3] = three
         z[4] = Complex { re: nyquist, im: 0.0 }
     }
+}
+
+/// Write two bins with one store. Bins written in halves can stall an inverse
+/// that follows at once and loads them whole.
+@inline(always)
+priv fn store_two(v: simd<f64, 4>, mut z: [Complex], k: u64) requires k + 1 < z.len() {
+    z[k] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[k + 1] = Complex { re: v.lane(2), im: v.lane(3) }
+}
+
+/// Sums and differences two apart: a + c, b + d, a - c and d - b.
+@inline(always)
+priv fn two_apart(s: simd<f64, 4>) -> simd<f64, 4> {
+    pick(s.lane(0), s.lane(1), s.lane(0), s.lane(3)) + pick(s.lane(2), s.lane(3), -s.lane(2), -s.lane(1))
+}
+
+@inline(always)
+priv fn forward_four(x: [f64], mut z: [Complex]) requires x.len() == 4 && z.len() == 3 {
+    let s = two_apart(std.simd.f64x4.load_slice(x, 0))
+    store_two(pick(s.lane(0), 0.0, s.lane(2), s.lane(3)) + pick(s.lane(1), 0.0, 0.0, 0.0), mut z, 0)
+    z[2] = Complex { re: s.lane(0) - s.lane(1), im: 0.0 }
+}
+
+@inline(always)
+priv fn forward_eight(x: [f64], mut z: [Complex]) requires x.len() == 8 && z.len() == 5 {
+    let u = std.simd.f64x4.load_slice(x, 0)
+    let v = std.simd.f64x4.load_slice(x, 4)
+    let s = two_apart(u + v)
+    let d = u - v
+    let r = (pick(d.lane(1), -d.lane(3), -d.lane(1), -d.lane(3)) + pick(-d.lane(3), -d.lane(1), d.lane(3), -d.lane(1)))
+        * std.simd.f64x4.splat(0.5f64.sqrt())
+    store_two(pick(s.lane(0), 0.0, d.lane(0), -d.lane(2)) + pick(s.lane(1), 0.0, r.lane(0), r.lane(1)), mut z, 0)
+    store_two(pick(s.lane(2), s.lane(3), d.lane(0), d.lane(2)) + pick(0.0, 0.0, r.lane(2), r.lane(3)), mut z, 2)
+    z[4] = Complex { re: s.lane(0) - s.lane(1), im: 0.0 }
 }
 
 @inline(always)

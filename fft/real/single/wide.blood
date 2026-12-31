@@ -400,6 +400,21 @@ priv fn wide_forward(p: Wide, mut work: [Oct], input: [f32], mut bins: [Complex]
     store_center(mut bins, 4 * work.len(), low_bin(next))
 }
 
+@inline(always)
+priv fn oct_gather(z: [Complex], k: u64) -> Oct requires k + 7 < z.len() {
+    let u = -pick8(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im,
+                   z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
+    let v = -pick8(z[k + 4].re, z[k + 4].im, z[k + 5].re, z[k + 5].im,
+                   z[k + 6].re, z[k + 6].im, z[k + 7].re, z[k + 7].im)
+    let p = parted(u, v)
+    Oct { re: -p.re, im: -p.im }
+}
+
+@inline(always)
+priv fn oct_backward(z: Oct) -> Oct {
+    Oct { re: backward8(z.re), im: backward8(z.im) }
+}
+
 /// Use one packet of lookahead for the reversed half. Lane zero of each
 /// pair at the high end comes from the following pair at the low end.
 priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32])
@@ -411,8 +426,8 @@ priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32
     let last = quad_zero()
     let carry = quad_zero()
     for j in 0..work.len() / 2 {
-        let left = oct(lane_load(bins, 8 * j), lane_load(bins, 8 * j + 4))
-        let right = oct_reversed_halves(oct(lane_load(bins, bins.len() - 8 * j - 4), lane_load(bins, bins.len() - 8 * j - 8)))
+        let left = oct_gather(bins, 8 * j)
+        let right = oct_backward(oct_gather(bins, bins.len() - 8 * j - 8))
         let (low, hi) = separate8(left, right, p.turns[j], scale, true)
         let (b, d) = hi.split()
         work[j] = Oct { re: low.im, im: low.re }
@@ -544,7 +559,7 @@ priv fn wide_product(p: Wide, kernel: [Complex], mut work: [Oct], mut line: [Com
     else { p.compute([], line, mut work) }
     for i in 0..work.len() {
         let v = work[i]
-        let w = oct(Quad.gather(kernel, 8 * i), Quad.gather(kernel, 8 * i + 4))
+        let w = oct_gather(kernel, 8 * i)
         if adjoint { work[i] = Oct { re: v.re, im: -v.im }.mul(w) }
         else {
             let u = v.mul(w)
@@ -640,7 +655,8 @@ priv fn wide_inverse_rows(p: Wide, n: u64, bins: [Complex], mut output: [f32])
 /// same table for complete eight-column blocks and narrower tails.
 impl ColumnBlock for Oct {
     fn load(data: [Complex], at: u64, inverse: bool) -> Oct {
-        oct(strip(data, at, inverse), strip(data, at + 4, inverse))
+        let q = oct_gather(data, at)
+        if inverse { oct_flip_phase(q) } else { q }
     }
     fn rotate(v: Oct, w: Quad) -> Oct { v.mul(oct(w, w)) }
     fn radix4(a: Oct, b: Oct, c: Oct, d: Oct) -> (Oct, Oct, Oct, Oct) { oct_radix4(a, b, c, d) }
@@ -804,7 +820,7 @@ impl Packet for Oct {
         parted(std.simd.f32x8.load_slice(x, 2 * p), std.simd.f32x8.load_slice(x, 2 * p + 8))
     }
     @inline(always)
-    fn bins(x: [Complex], p: u64) -> Oct { oct(lane_load(x, p), lane_load(x, p + 4)) }
+    fn bins(x: [Complex], p: u64) -> Oct { oct_gather(x, p) }
     @inline(always)
     fn transpose(x: [Oct], mut out: [Oct], at: u64, stride: u64) {
         assert x.len() == 8 && out.len() == 8 * stride && at < stride

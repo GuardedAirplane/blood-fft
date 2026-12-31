@@ -143,10 +143,17 @@ priv fn columns(axis: Axis, stride: u64, mut needs: Requirements) -> Columns {
 }
 
 @inline(always)
-priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad {
-    // Contiguous four-bin transfers help the Apple f32 column pass.
-    // Keep the direct gather for x86, including its eight-column path.
-    let q = if std.os.target() is .MacOs { lane_load(data, at) } else { Quad.gather(data, at) }
+priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad requires at + 3 < data.len() {
+    if std.mem.size_of<Complex>() == 16 {
+        let u = -pick(data[at].re, data[at].im, data[at + 2].re, data[at + 2].im)
+        let v = -pick(data[at + 1].re, data[at + 1].im, data[at + 3].re, data[at + 3].im)
+        let im = pick(u.lane(1), v.lane(1), u.lane(3), v.lane(3))
+        return Quad {
+            re: -pick(u.lane(0), v.lane(0), u.lane(2), v.lane(2))
+            im: if inverse { im } else { -im }
+        }
+    }
+    let q = Quad.gather(data, at)
     if inverse { q.im = -q.im }
     q
 }

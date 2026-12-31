@@ -3391,7 +3391,6 @@ priv fn stockham_2048_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [
 /// Native eight-lane storage for large binary rows (65536, 262144, 1048576, ...).
 /// Keeps every butterfly, twiddle, and rounding bit-identical to Quad Packed and
 /// parallel stepped paths while eliminating per-butterfly Quad<->Oct shuffles.
-@derive(Copy)
 priv struct OctFactors { b: Oct, c: Oct, d: Oct }
 
 priv struct OctBinary {

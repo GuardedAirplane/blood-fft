@@ -1469,13 +1469,21 @@ priv fn smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
 /// line and takes the direction at runtime to limit code and stack size.
 @inline(never)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_forward_passes(stages, mut work) }
+    if fft.eight_lanes() && prefer_whole(work.len()) { oct_forward_passes(stages, mut work) } else { plain_forward_passes(stages, mut work) }
+}
+
+@inline(never)
+priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
     traverse_packets(stages, mut work, false)
 }
 
 @inline(never)
 priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_reverse_passes(stages, mut work) }
+    if fft.eight_lanes() && prefer_whole(work.len()) { oct_reverse_passes(stages, mut work) } else { plain_reverse_passes(stages, mut work) }
+}
+
+@inline(never)
+priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
     traverse_packets(stages, mut work, true)
 }
 

@@ -128,9 +128,12 @@ def single_mixed(source: str) -> str:
         "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
         .Wide(make_wide(m, false))
     } else if short {""",
-        "    if adjoint { for k in 0..line.len() {":
-            """    if fft.eight_lanes() { return wide_kernel_product(kernel, mut line, adjoint) }
-    if adjoint { for k in 0..line.len() {""",
+        "    for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() }":
+            """    if fft.eight_lanes() { wide_kernel_product(kernel, mut line, false) }
+    else { for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() } }""",
+        "    for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) }":
+            """    if fft.eight_lanes() { wide_kernel_product(a.kernel, mut line, true) }
+    else { for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) } }""",
         "    let samples = chirp_blocks(x.len())\n    assert samples <= x.len() / 4\n    for block in 0..samples {\n        let j = block * 4\n        let t =":
             """    if fft.eight_lanes() { return wide_half_forward(a, x, mut line, mut scratch, mut z) }
     let samples = chirp_blocks(x.len())
@@ -225,8 +228,8 @@ def single_grid(source: str) -> str:
 
 
 def single_lib(source: str) -> str:
-    """Run whole rows in eight lanes on targets that use them. Convolutions
-    share the four-lane passes, which are faster for them."""
+    """Run whole rows in eight lanes on targets that use them. Inner passes of
+    folded rows, prime cycles and convolutions do so when `prefer_whole` says."""
     return insert_hooks(source, {
         "    priv tiled: bool\n": """    priv tiled: bool
     /// Inner rotations of a row that runs in eight-lane blocks.
@@ -258,10 +261,24 @@ def single_lib(source: str) -> str:
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
     if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()""",
-        "    traverse_packets(stages, mut work, false)": """    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_forward_passes(stages, mut work) }
-    traverse_packets(stages, mut work, false)""",
-        "    traverse_packets(stages, mut work, true)": """    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_reverse_passes(stages, mut work) }
-    traverse_packets(stages, mut work, true)""",
+        "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
+            """@inline(never)
+priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
+    if fft.eight_lanes() && prefer_whole(work.len()) { oct_forward_passes(stages, mut work) } else { plain_forward_passes(stages, mut work) }
+}
+
+@inline(never)
+priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
+""",
+        "@inline(never)\npriv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {\n":
+            """@inline(never)
+priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
+    if fft.eight_lanes() && prefer_whole(work.len()) { oct_reverse_passes(stages, mut work) } else { plain_reverse_passes(stages, mut work) }
+}
+
+@inline(never)
+priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
+""",
         "priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {\n": """priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
     if fft.eight_lanes() && work.len() >= 24 { return oct_smooth_inverse(p, mut work, bins, mut output) }
 """,

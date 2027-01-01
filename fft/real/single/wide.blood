@@ -1998,10 +1998,12 @@ priv fn oct_forward_passes(stages: [PacketStage], mut work: [Quad]) { oct_row_pa
 priv fn oct_reverse_passes(stages: [PacketStage], mut work: [Quad]) { oct_row_passes(stages, mut work, true) }
 
 /// Passes inside folded rows, prime cycles and convolutions gain from whole
-/// packets in their radix-5 and radix-7 stages. Without one, or in a short
-/// pass, the four-lane stages are as fast or faster.
+/// packets once two stages have radix 5 or 7. In other passes, and in short
+/// ones, the four-lane stages are as fast or faster.
 @inline(always)
-priv fn prefer_whole(packets: u64) -> bool { packets >= 48 && (packets % 5 == 0 || packets % 7 == 0) }
+priv fn prefer_whole(packets: u64) -> bool {
+    packets >= 48 && (packets % 25 == 0 || packets % 35 == 0 || packets % 49 == 0)
+}
 
 /// `smooth_transform` for a whole row, two packets at a time.
 priv fn oct_smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {

@@ -151,6 +151,7 @@ pub fn Plan.len(p: Plan) -> u64 { p.n }
 pub fn Plan.bins(p: Plan) -> u64 { p.n / 2 + 1 }
 
 /// Negative-exponent transform. DC and the even-length Nyquist bin are real.
+@inline(always)
 pub fn Plan.forward(mut p: Plan, input: [f32], mut bins: [Complex]) fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
     direct_forward(p.engine, mut p.work, input, mut bins)
@@ -198,6 +199,7 @@ priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut o
     }
 }
 
+@inline(never)
 priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
     match e {
         .Stockham(p) => stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
@@ -208,6 +210,7 @@ priv fn engine_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Com
     }
 }
 
+@inline(never)
 priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
     match e {
         .Stockham(p) => stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
@@ -218,74 +221,134 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
     }
 }
 
-/// A plan's own calls take this path. The shortest rows skip the frames of
-/// the longer ones, and the kernels that need more registers have frames of
-/// their own. Grids and the transforms built on rows use the engine above.
+/// A plan's own calls take this path. Every kernel has a frame of its own, so
+/// a short row does not save the registers of a longer one. The shortest rows
+/// notice each test and come first. Grids and the transforms built on rows use
+/// the engine above.
 @inline(always)
 priv fn direct_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
-    if e is .Packet(row) {
-        match row {
-            .Short(table) => return short_forward(table, input, mut bins)
-            .Cyclic(p) => return long_cyclic_forward(p, mut w.quads, input, mut bins)
-            .Paired(p) => return long_pairs_forward(p.opening, p.roots, mut w.quads, input, mut bins)
-            .Binary(_) => if input.len() <= 16 { return tiny_forward(input, mut bins) }
-            _ => {}
-        }
-    }
-    long_forward(e, mut w, input, mut bins)
-}
-
-@inline(never)
-priv fn long_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    if e is .Packet(.Short(table)) { return short_forward(table, input, mut bins) }
     match e {
-        .Stockham(p) => stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
-        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Wide(p) => framed_wide_forward(p, mut w, input, mut bins)
+        .Stockham(p) => framed_stockham_forward(p, mut w, input, mut bins)
         .Packet(row) => match row {
             .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
-            .Smooth(p) => {
-                smooth_packets(p, input, mut w.quads)
-                separate(w.quads, p.turns, mut bins)
-            }
+            .Smooth(p) => framed_smooth_forward(p, mut w.quads, input, mut bins)
             .Short(table) => short_forward(table, input, mut bins)
-            .Folded(p) => folded_forward(p, mut w.quads, input, mut bins)
-            .Cyclic(p) => long_cyclic_forward(p, mut w.quads, input, mut bins)
-            .Paired(p) => long_pairs_forward(p.opening, p.roots, mut w.quads, input, mut bins)
+            .Folded(p) => framed_folded_forward(p, mut w.quads, input, mut bins)
+            .Cyclic(p) => framed_cyclic_forward(p, mut w.quads, input, mut bins)
+            .Paired(p) => framed_pairs_forward(p, mut w.quads, input, mut bins)
         }
-        .Prime(p) => prime_forward(p, mut w.real, mut w.quads, input, mut bins)
-        .General(p) => general_forward(p, mut w.line, mut w.scratch, input, mut bins)
+        .Prime(p) => framed_prime_forward(p, mut w, input, mut bins)
+        .General(p) => framed_general_forward(p, mut w, input, mut bins)
     }
 }
 
 @inline(always)
 priv fn direct_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
-    if e is .Packet(row) {
-        if row is .Short(table) { return short_inverse(table, bins, mut output) }
-        if output.len() <= 16 && row is .Binary(_) { return tiny_inverse(bins, mut output) }
-        if output.len() < 160 && row is .Folded(p) { return folded_inverse(p, mut w.quads, bins, mut output) }
+    if e is .Packet(.Short(table)) { return short_inverse(table, bins, mut output) }
+    match e {
+        .Wide(p) => framed_wide_inverse(p, mut w, bins, mut output)
+        .Stockham(p) => framed_stockham_inverse(p, mut w, bins, mut output)
+        .Packet(row) => match row {
+            .Binary(p) => {
+                if p.size >= 64 && reverse_in_cache(w.quads.len()) { framed_reverse_fft(p, mut w.quads, bins, mut output) }
+                else { packed_inverse(p, mut w.quads, bins, mut output) }
+            }
+            .Smooth(p) => framed_smooth_inverse(p, mut w.quads, bins, mut output)
+            .Short(table) => short_inverse(table, bins, mut output)
+            .Folded(p) => framed_folded_inverse(p, mut w.quads, bins, mut output)
+            .Cyclic(p) => framed_cyclic_inverse(p, mut w.quads, bins, mut output)
+            .Paired(p) => framed_pairs_inverse(p, mut w.quads, bins, mut output)
+        }
+        .Prime(p) => framed_prime_inverse(p, mut w, bins, mut output)
+        .General(p) => framed_general_inverse(p, mut w, bins, mut output)
     }
-    long_inverse(e, mut w, bins, mut output)
 }
 
 @inline(never)
-priv fn long_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f32]) {
-    match e {
-        .Stockham(p) => stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
-        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
-        .Packet(row) => match row {
-            .Binary(p) => {
-                if p.size >= 64 && reverse_in_cache(w.quads.len()) { reverse_fft(p, mut w.quads, bins, mut output) }
-                else { packed_inverse(p, mut w.quads, bins, mut output) }
-            }
-            .Smooth(p) => smooth_inverse(p, mut w.quads, bins, mut output)
-            .Short(table) => short_inverse(table, bins, mut output)
-            .Folded(p) => long_folded_inverse(p, mut w.quads, bins, mut output)
-            .Cyclic(p) => long_cyclic_inverse(p, mut w.quads, bins, mut output)
-            .Paired(p) => pairs_inverse(p.opening, p.roots, mut w.quads, bins, mut output)
-        }
-        .Prime(p) => prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
-        .General(p) => long_general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
-    }
+priv fn framed_wide_forward(p: Wide, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    wide_forward(p, mut w.scratch.octs, input, mut bins)
 }
+
+@inline(never)
+priv fn framed_wide_inverse(p: Wide, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+    wide_inverse(p, mut w.scratch.octs, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_stockham_forward(p: Stockham, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_smooth_forward(p: SmoothPlan, mut work: [Quad], input: [f32], mut bins: [Complex]) {
+    smooth_packets(p, input, mut work)
+    separate(work, p.turns, mut bins)
+}
+
+@inline(never)
+priv fn framed_folded_forward(p: Opening, mut work: [Quad], input: [f32], mut bins: [Complex]) {
+    folded_forward(p, mut work, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_cyclic_forward(p: CyclicRow, mut work: [Quad], input: [f32], mut bins: [Complex]) {
+    cyclic_forward(p, mut work, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_pairs_forward(p: RealPairs, mut work: [Quad], input: [f32], mut bins: [Complex]) {
+    pairs_forward(p.opening, p.roots, mut work, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_prime_forward(p: RealRader, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    prime_forward(p, mut w.real, mut w.quads, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_general_forward(p: RealAxis, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    general_forward(p, mut w.line, mut w.scratch, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_stockham_inverse(p: Stockham, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+    stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    smooth_inverse(p, mut work, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_folded_inverse(p: Opening, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    folded_inverse(p, mut work, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_cyclic_inverse(p: CyclicRow, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    cyclic_inverse(p, mut work, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_pairs_inverse(p: RealPairs, mut work: [Quad], bins: [Complex], mut output: [f32]) {
+    pairs_inverse(p.opening, p.roots, mut work, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_prime_inverse(p: RealRader, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+    prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_general_inverse(p: RealAxis, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+    general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_reverse_fft(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f32]) { reverse_fft(p, mut work, bins, mut output) }
 
 /// The adapter can lend a task its destination directly if the row
 /// scratch fits in a bounded local array. Wider rows use Worker storage.

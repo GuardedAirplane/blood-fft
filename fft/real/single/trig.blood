@@ -127,7 +127,20 @@ priv fn trig_reflection(row: Engine, mut w: Workspace, mut x: [f32], mut samples
         if k != 0 && k != m / 2 { samples[m - k] = if sine { -x[j] } else { x[j] } }
     }
     engine_forward(row, mut w, samples, mut bins)
-    for k in 0..x.len() { x[k] = if sine { -bins[k + 1].im } else { bins[k].re } }
+    take_parts(bins[shift..shift + x.len()], mut x, sine)
+}
+
+/// Copy the real parts, or the negated imaginary parts.
+@inline(always)
+priv fn take_parts(bins: [Complex], mut x: [f32], sine: bool) requires bins.len() == x.len() {
+    let whole = x.len() / 4 * 4
+    let k = 0u64
+    while k < whole {
+        let z = lane_load(bins, k)
+        std.simd.f32x4.store_slice(if sine { -z.im } else { z.re }, mut x, k)
+        k += 4
+    }
+    for j in whole..x.len() { x[j] = if sine { -bins[j].im } else { bins[j].re } }
 }
 
 /// Type II visits even samples in order and odd samples in reverse.

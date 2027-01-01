@@ -63,6 +63,10 @@ priv fn add_tail(mut time: [f64], tail: [f64]) requires tail.len() <= time.len()
     for i in 0..tail.len() { time[i] += tail[i] }
 }
 
+priv fn add_into(a: [f64], b: [f64], mut sum: [f64]) requires a.len() == sum.len() && b.len() == sum.len() {
+    for i in 0..sum.len() { sum[i] = a[i] + b[i] }
+}
+
 priv fn Convolver.run(mut p: Convolver, mut output: [f64]) -> u64 fails { Error } {
     let b = p.block
     let keep = p.overlap.len()
@@ -84,6 +88,13 @@ priv fn Convolver.run(mut p: Convolver, mut output: [f64]) -> u64 fails { Error 
     let count = std.num.min(b, p.pending)
     if p.save {
         let _ = std.slice.copy_from(mut output[..count], p.time[keep..keep + count])
+    } else if keep <= b {
+        // Write the sums to the output alone. A copy of the frame would have to
+        // wait for samples that were just stored in it.
+        let head = std.num.min(keep, count)
+        add_into(p.time[..head], p.overlap[..head], mut output[..head])
+        let _ = std.slice.copy_from(mut output[head..count], p.time[head..count])
+        let _ = std.slice.copy_from(mut p.overlap, p.time[b..b + keep])
     } else {
         // Add the complete tail before shifting, even if it spans several blocks.
         add_tail(mut p.time, p.overlap)

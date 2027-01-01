@@ -101,24 +101,47 @@ priv fn real_close(mut x: [f32], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Qu
     store_real(g.re, mut x, k + 6 * n)
 }
 
-/// For 0 < i < r/2, frequency r*(j+1)-i is the conjugate of
-/// r*(n-1-j)+i. Each packet pair therefore fills one run of r bins.
+/// Open every column. The last four can overlap the group before them.
+@inline(always)
+priv fn open_folded(order: [u64], x: [f32], r: u64, mut work: [Quad])
+    requires r >= 3 && r <= 7 && work.len() >= 4 && work.len() <= 1073741824
+    requires order.len() == work.len() && x.len() == r * work.len() {
+    if fft.eight_lanes() && work.len() >= 8 { return oct_open_folded(order, x, r, mut work) }
+    let n = work.len()
+    for j in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * j, n - 4)
+        let (a, b, c, d) = real_open(x, k, n, r)
+        work[order[k]] = a
+        work[order[k + 1]] = b
+        work[order[k + 2]] = c
+        work[order[k + 3]] = d
+    }
+}
+
+/// `open_folded` with the rotations of a prime cycle.
+@inline(always)
+priv fn open_cycle(order: [u64], turns: [Quad], x: [f32], r: u64, mut work: [Quad])
+    requires r >= 3 && r <= 7 && work.len() > 31 && work.len() <= 8192
+    requires order.len() == work.len() && turns.len() == work.len() && x.len() == r * work.len() {
+    if fft.eight_lanes() { return oct_open_cycle(order, turns, x, r, mut work) }
+    let n = work.len()
+    for j in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * j, n - 4)
+        let (a, b, c, d) = real_open(x, k, n, r)
+        work[order[k]] = a.times(turns[k])
+        work[order[k + 1]] = b.times(turns[k + 1])
+        work[order[k + 2]] = c.times(turns[k + 2])
+        work[order[k + 3]] = d.times(turns[k + 3])
+    }
+}
+
 priv fn folded_forward(p: Opening, mut work: [Quad], x: [f32], mut z: [Complex])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
     requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
-    let n = work.len()
-    let r = p.first
-    for j in 0..(n + 3) / 4 {
-        let k = std.num.min(4 * j, n - 4)
-        let (a, b, c, d) = real_open(x, k, n, r)
-        work[p.order[k]] = a
-        work[p.order[k + 1]] = b
-        work[p.order[k + 2]] = c
-        work[p.order[k + 3]] = d
-    }
+    open_folded(p.order, x, p.first, mut work)
     packet_passes(p.stages, mut work)
-    emit_known(r, work, [], mut z)
+    emit_known(p.first, work, [], mut z)
 }
 
 @inline(always)
@@ -142,6 +165,8 @@ priv fn emit_known(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
     }
 }
 
+/// For 0 < i < r/2, frequency r*(j+1)-i is the conjugate of
+/// r*(n-1-j)+i. Each packet pair therefore fills one run of r bins.
 @inline(always)
 priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
     requires r >= 3 && r <= 7
@@ -158,8 +183,11 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
             // The shared endpoint is overwritten by the next group.
             conjugated(t.reversed()).scatter(mut z, at + r - 3)
             q.scatter(mut z, at)
+        } else if fft.plain_loads() {
+            for i in 0..=r / 2 { z[at + i] = Complex { re: q.re.lane(i), im: q.im.lane(i) } }
+            for i in 1..=r / 2 { z[at + r - i] = Complex { re: t.re.lane(i), im: -t.im.lane(i) } }
         } else {
-            // Named lanes stay in registers, where a loop can go through the stack.
+            // On x86 a loop over the lanes can go through the stack.
             z[at] = Complex { re: q.re.lane(0), im: q.im.lane(0) }
             z[at + 1] = Complex { re: q.re.lane(1), im: q.im.lane(1) }
             if r >= 4 { z[at + 2] = Complex { re: q.re.lane(2), im: q.im.lane(2) } }
@@ -176,26 +204,26 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
     if (r * n) % 2 == 0 { z[z.len() - 1].im = 0.0 }
 }
 
-/// A plan runs rows from 160 samples in a frame of their own. In the
-/// dispatching frame their loops run short of registers, but a short row
-/// would notice the call.
-@inline(never)
-priv fn long_folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
-    requires p.first >= 3 && p.first <= 7 && p.first != 4
-    requires p.order.len() == work.len() && work.len() <= 1073741824
-    requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
-    folded_inverse(p, mut work, z, mut x)
-}
-
 priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
     requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
-    let n = work.len()
-    let r = p.first
-    read_folded(r, mut work, [], z)
+    read_folded(p.first, mut work, [], z)
     reverse_packets(p.stages, mut work)
-    let order = p.order[..n]
+    match p.first {
+        3 => close_folded(p.order, 3, work, mut x)
+        5 => close_folded(p.order, 5, work, mut x)
+        6 => close_folded(p.order, 6, work, mut x)
+        _ => close_folded(p.order, 7, work, mut x)
+    }
+}
+
+/// Close every column. The last four can overlap the group before them.
+@inline(always)
+priv fn close_folded(order: [u64], r: u64, work: [Quad], mut x: [f32])
+    requires r >= 3 && r <= 7 && work.len() >= 4 && work.len() <= 1073741824
+    requires x.len() == r * work.len() && order.len() == work.len() {
+    let n = work.len()
     for j in 0..(n + 3) / 4 {
         let k = std.num.min(4 * j, n - 4)
         let (a, b, c, d) = rows(work[order[k]], work[order[k + 1]], work[order[k + 2]], work[order[k + 3]])
@@ -241,15 +269,6 @@ priv fn cyclic_row(r: u64, n: u64) -> CyclicRow requires n > 31 {
     CyclicRow { first: r, turns: move turns, cycle: make_cycle(n, 1, true) }
 }
 
-/// `cyclic_forward` in a frame of its own, like `long_folded_inverse`.
-@inline(never)
-priv fn long_cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex])
-    requires p.first >= 3 && p.first <= 7
-    requires work.len() > 31 && work.len() <= 8192
-    requires x.len() == work.len() * p.first && z.len() == x.len() / 2 + 1 {
-    cyclic_forward(p, mut work, x, mut z)
-}
-
 priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex])
     requires p.first >= 3 && p.first <= 7
     requires work.len() > 31 && work.len() <= 8192
@@ -257,26 +276,10 @@ priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex
     let n = work.len()
     let order = p.cycle.source[..n]
     let turns = p.turns[..n]
-    for j in 0..(n + 3) / 4 {
-        let k = std.num.min(4 * j, n - 4)
-        let (a, b, c, d) = real_open(x, k, n, p.first)
-        work[order[k]] = a.times(turns[k])
-        work[order[k + 1]] = b.times(turns[k + 1])
-        work[order[k + 2]] = c.times(turns[k + 2])
-        work[order[k + 3]] = d.times(turns[k + 3])
-    }
+    open_cycle(order, turns, x, p.first, mut work)
     let dc = work[n - 1]
     cycle_product(p.cycle, dc, mut work)
     emit_known(p.first, work, p.cycle.slot, mut z)
-}
-
-/// `cyclic_inverse` in a frame of its own, like `long_folded_inverse`.
-@inline(never)
-priv fn long_cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32])
-    requires p.first >= 3 && p.first <= 7
-    requires work.len() > 31 && work.len() <= 8192
-    requires x.len() == work.len() * p.first && z.len() == x.len() / 2 + 1 {
-    cyclic_inverse(p, mut work, z, mut x)
 }
 
 priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32])
@@ -303,39 +306,43 @@ priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32
 /// and addition, respectively.
 priv struct RealPairs { opening: Opening, roots: Vec<Complex> }
 
-priv fn real_products(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad])
-    requires pairs.len() <= 15 && roots.len() == pairs.len() * pairs.len()
+/// Five pairs fit beside the caller's values. On x86 a longer product needs
+/// all sixteen vector registers, so it gets a frame of its own.
+@inline(always)
+priv fn real_products(first: simd<f32, 4>, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64, framed: bool)
+    requires h == pairs.len() && h >= 5 && h <= 15 && roots.len() == h * h && y.len() == h + 1 {
+    if framed { framed_products(first, pairs, roots, mut y) }
+    else { real_dot(first, pairs, roots, mut y, h) }
+}
+
+@inline(never)
+priv fn framed_products(first: simd<f32, 4>, pairs: [Quad], roots: [Complex], mut y: [Quad])
+    requires pairs.len() >= 5 && pairs.len() <= 15 && roots.len() == pairs.len() * pairs.len()
     requires y.len() == pairs.len() + 1 {
-    // Give the compiler fixed loop bounds for two-packet openings.
-    // Keep longer products in a loop to bound code growth.
     let h = pairs.len()
-    if h == 5 { return real_dot(a, pairs, roots, mut y, 5) }
-    if h == 6 { return real_dot(a, pairs, roots, mut y, 6) }
-    real_dot(a, pairs, roots, mut y, h)
+    if h == 6 { real_dot(first, pairs, roots, mut y, 6) } else { real_dot(first, pairs, roots, mut y, h) }
 }
 
 @inline(always)
-priv fn real_dot(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64)
-    requires h == pairs.len() && h <= 15 && roots.len() == h * h && y.len() == h + 1 {
-    let dc = a.re
-    for j in 0..h { dc = dc + pairs[j].re }
+priv fn real_dot(first: simd<f32, 4>, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64)
+    requires h == pairs.len() && h >= 5 && h <= 15 && roots.len() == h * h && y.len() == h + 1 {
+    let a = Quad { re: first, im: std.simd.f32x4.splat(0.0) }
+    let dc = first + pairs[0].re + pairs[1].re + pairs[2].re + pairs[3].re + pairs[4].re
+    for j in 5..h { dc = dc + pairs[j].re }
     y[0] = Quad { re: dc, im: a.im }
-    // Each column sum contributes to two frequencies at once. This
-    // keeps the multiply-add chains independent without reordering them.
-    for k in 0..h / 2 {
-        let at = k * 2 * h
-        let w = roots[at..at + h]
-        let t = roots[at + h..at + 2 * h]
-        let u = a
-        let v = a
-        for j in 0..h {
-            u = accumulate_pair(u, pairs[j], w[j].re, w[j].im)
-            v = accumulate_pair(v, pairs[j], t[j].re, t[j].im)
-        }
-        y[2 * k + 1] = u
-        y[2 * k + 2] = v
+    // Written out, a known length leaves no outer loop whose sums could spill.
+    if h == 6 {
+        dot_three(a, pairs, roots, mut y, h, 0)
+        return dot_three(a, pairs, roots, mut y, h, 3)
     }
-    if h % 2 != 0 {
+    let k = 0u64
+    while k + 4 <= h {
+        dot_four(a, pairs, roots, mut y, h, k)
+        k += 4
+    }
+    if k + 3 == h { dot_three(a, pairs, roots, mut y, h, k) }
+    else if k + 2 == h { dot_two(a, pairs, roots, mut y, h, k) }
+    else if k < h {
         let w = roots[roots.len() - h..]
         let v = a
         for j in 0..h { v = accumulate_pair(v, pairs[j], w[j].re, w[j].im) }
@@ -343,13 +350,170 @@ priv fn real_dot(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64
     }
 }
 
-/// `pairs_forward` in a frame of its own, like `long_folded_inverse`.
-@inline(never)
-priv fn long_pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f32], mut z: [Complex])
-    requires p.first >= 11 && p.first <= 31 && p.first % 2 == 1
-    requires p.order.len() >= 4 && x.len() <= 1073741824
-    requires x.len() == p.first * p.order.len() && z.len() == x.len() / 2 + 1 {
-    pairs_forward(p, roots, mut work, x, mut z)
+/// Each column sum contributes to several frequencies at once. This shares the
+/// loaded pairs and keeps the multiply-add chains independent without
+/// reordering them. The sums for four still fit in sixteen vector registers.
+@inline(always)
+priv fn dot_two(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64, k: u64)
+    requires h == pairs.len() && h <= 15 && roots.len() == h * h && y.len() == h + 1 && k + 2 <= h {
+    let w = roots[k * h..k * h + h]
+    let t = roots[(k + 1) * h..(k + 1) * h + h]
+    let u = a
+    let v = a
+    for j in 0..h {
+        u = accumulate_pair(u, pairs[j], w[j].re, w[j].im)
+        v = accumulate_pair(v, pairs[j], t[j].re, t[j].im)
+    }
+    y[k + 1] = u
+    y[k + 2] = v
+}
+
+@inline(always)
+priv fn dot_three(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64, k: u64)
+    requires h == pairs.len() && h <= 15 && roots.len() == h * h && y.len() == h + 1 && k + 3 <= h {
+    let (w0, w1) = (roots[k * h..k * h + h], roots[(k + 1) * h..(k + 1) * h + h])
+    let w2 = roots[(k + 2) * h..(k + 2) * h + h]
+    let (b, c, d) = (a, a, a)
+    for j in 0..h {
+        let p = pairs[j]
+        b = accumulate_pair(b, p, w0[j].re, w0[j].im)
+        c = accumulate_pair(c, p, w1[j].re, w1[j].im)
+        d = accumulate_pair(d, p, w2[j].re, w2[j].im)
+    }
+    y[k + 1] = b
+    y[k + 2] = c
+    y[k + 3] = d
+}
+
+@inline(always)
+priv fn dot_four(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64, k: u64)
+    requires h == pairs.len() && h <= 15 && roots.len() == h * h && y.len() == h + 1 && k + 4 <= h {
+    let (w0, w1) = (roots[k * h..k * h + h], roots[(k + 1) * h..(k + 1) * h + h])
+    let (w2, w3) = (roots[(k + 2) * h..(k + 2) * h + h], roots[(k + 3) * h..(k + 3) * h + h])
+    let (b, c, d, e) = (a, a, a, a)
+    for j in 0..h {
+        let p = pairs[j]
+        b = accumulate_pair(b, p, w0[j].re, w0[j].im)
+        c = accumulate_pair(c, p, w1[j].re, w1[j].im)
+        d = accumulate_pair(d, p, w2[j].re, w2[j].im)
+        e = accumulate_pair(e, p, w3[j].re, w3[j].im)
+    }
+    y[k + 1] = b
+    y[k + 2] = c
+    y[k + 3] = d
+    y[k + 4] = e
+}
+
+/// Four neighbouring columns, with scratch for the sums and the products.
+@inline(always)
+priv fn open_pair_group(order: [u64], x: [f32], r: u64, framed: bool, roots: [Complex], mut work: [Quad], k: u64, mut y: [Quad], mut pairs: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    requires k + 4 <= order.len() && y.len() == 16 && pairs.len() == 15
+    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    let n = order.len()
+    let h = r / 2
+    let blocks = (h + 4) / 4
+    for d in 0..h {
+        let b = real_group(x, k + (d + 1) * n).re
+        let c = real_group(x, k + (r - 1 - d) * n).re
+        pairs[d] = Quad { re: b + c, im: b - c }
+    }
+    real_products(real_group(x, k).re, pairs[..h], roots, mut y[..h + 1], h, framed)
+    for b in 0..blocks {
+        let i = std.num.min(b * 4, h - 3)
+        let (a, b1, c, d) = rows(y[i], y[i + 1], y[i + 2], y[i + 3])
+        work[order[k] + b] = a
+        work[order[k + 1] + b] = b1
+        work[order[k + 2] + b] = c
+        work[order[k + 3] + b] = d
+    }
+}
+
+/// Open every column of a paired row. Two-packet openings get fixed loop
+/// bounds. Longer factors stay in a loop to bound code growth.
+@inline(always)
+priv fn open_pairs(order: [u64], x: [f32], r: u64, roots: [Complex], mut work: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_open_pairs(order, x, r, roots, mut work) }
+    match r {
+        11 => open_known_pairs(order, x, 11, false, roots, mut work)
+        13 => open_known_pairs(order, x, 13, !fft.plain_loads(), roots, mut work)
+        _ => open_known_pairs(order, x, r, !fft.plain_loads(), roots, mut work)
+    }
+}
+
+/// The last four columns can overlap the group before them.
+@inline(always)
+priv fn open_known_pairs(order: [u64], x: [f32], r: u64, framed: bool, roots: [Complex], mut work: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    let n = order.len()
+    let y = [quad_zero(); 16]
+    let pairs = [quad_zero(); 15]
+    for j in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * j, n - 4)
+        open_pair_group(order, x, r, framed, roots, mut work, k, mut y, mut pairs)
+    }
+}
+
+@inline(always)
+priv fn close_pair_group(order: [u64], r: u64, framed: bool, roots: [Complex], work: [Quad], mut x: [f32], k: u64, mut y: [Quad], mut v: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    requires k + 4 <= order.len() && y.len() == 16 && v.len() == 16
+    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    let n = order.len()
+    let h = r / 2
+    let blocks = (h + 4) / 4
+    for b in 0..blocks {
+        let i = std.num.min(b * 4, h - 3)
+        let (a, b1, c, d) = rows(work[order[k] + b], work[order[k + 1] + b],
+                                  work[order[k + 2] + b], work[order[k + 3] + b])
+        // Nonzero residues stand for both members of a conjugate
+        // pair. Double on the way out of the transpose so the
+        // overlapping tail never reads an already doubled value.
+        v[i] = if i == 0 { a } else { a.plus(a) }
+        v[i + 1] = b1.plus(b1)
+        v[i + 2] = c.plus(c)
+        v[i + 3] = d.plus(d)
+    }
+    real_products(v[0].re, v[1..h + 1], roots, mut y[..h + 1], h, framed)
+    store_real(y[0].re, mut x, k)
+    for i in 1..h + 1 {
+        store_real(y[i].re - y[i].im, mut x, k + i * n)
+        store_real(y[i].re + y[i].im, mut x, k + (r - i) * n)
+    }
+}
+
+@inline(always)
+priv fn close_pairs(order: [u64], r: u64, roots: [Complex], work: [Quad], mut x: [f32])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_close_pairs(order, r, roots, work, mut x) }
+    match r {
+        11 => close_known_pairs(order, 11, false, roots, work, mut x)
+        13 => close_known_pairs(order, 13, !fft.plain_loads(), roots, work, mut x)
+        _ => close_known_pairs(order, r, !fft.plain_loads(), roots, work, mut x)
+    }
+}
+
+@inline(always)
+priv fn close_known_pairs(order: [u64], r: u64, framed: bool, roots: [Complex], work: [Quad], mut x: [f32])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    let n = order.len()
+    let y = [quad_zero(); 16]
+    let v = [quad_zero(); 16]
+    for j in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * j, n - 4)
+        close_pair_group(order, r, framed, roots, work, mut x, k, mut y, mut v)
+    }
 }
 
 /// Store a folded group in consecutive packets. When the final packet
@@ -364,25 +528,7 @@ priv fn pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f32], 
     let h = r / 2
     let blocks = (h + 4) / 4
     assert work.len() == n * blocks
-    let y = [quad_zero(); 16]
-    let pairs = [quad_zero(); 15]
-    for j in 0..(n + 3) / 4 {
-        let k = std.num.min(4 * j, n - 4)
-        for d in 0..h {
-            let b = real_group(x, k + (d + 1) * n).re
-            let c = real_group(x, k + (r - 1 - d) * n).re
-            pairs[d] = Quad { re: b + c, im: b - c }
-        }
-        real_products(real_group(x, k), pairs[..h], roots, mut y[..h + 1])
-        for b in 0..blocks {
-            let i = std.num.min(b * 4, h - 3)
-            let (a, b1, c, d) = rows(y[i], y[i + 1], y[i + 2], y[i + 3])
-            work[order[k] + b] = a
-            work[order[k + 1] + b] = b1
-            work[order[k + 2] + b] = c
-            work[order[k + 3] + b] = d
-        }
-    }
+    open_pairs(order, x, r, roots, mut work)
     packet_passes(p.stages, mut work)
     let half = n / 2
     for j in 0..half {
@@ -434,27 +580,5 @@ priv fn pairs_inverse(p: Opening, roots: [Complex], mut work: [Quad], z: [Comple
         }
     }
     reverse_packets(p.stages, mut work)
-    let y = [quad_zero(); 16]
-    let v = [quad_zero(); 16]
-    for j in 0..(n + 3) / 4 {
-        let k = std.num.min(4 * j, n - 4)
-        for b in 0..blocks {
-            let i = std.num.min(b * 4, h - 3)
-            let (a, b1, c, d) = rows(work[order[k] + b], work[order[k + 1] + b],
-                                      work[order[k + 2] + b], work[order[k + 3] + b])
-            // Nonzero residues stand for both members of a conjugate
-            // pair. Double on the way out of the transpose so the
-            // overlapping tail never reads an already doubled value.
-            v[i] = if i == 0 { a } else { a.plus(a) }
-            v[i + 1] = b1.plus(b1)
-            v[i + 2] = c.plus(c)
-            v[i + 3] = d.plus(d)
-        }
-        real_products(Quad { re: v[0].re, im: std.simd.f32x4.splat(0.0) }, v[1..h + 1], roots, mut y[..h + 1])
-        store_real(y[0].re, mut x, k)
-        for i in 1..h + 1 {
-            store_real(y[i].re - y[i].im, mut x, k + i * n)
-            store_real(y[i].re + y[i].im, mut x, k + (r - i) * n)
-        }
-    }
+    close_pairs(order, r, roots, work, mut x)
 }

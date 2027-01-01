@@ -165,6 +165,7 @@ priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad {
 /// vector widths. Keep the same evaluation order even on short tiles.
 priv trait ColumnBlock {
     fn load(data: [Complex], at: u64, inverse: bool) -> Self from {}
+    fn first(data: [Complex], at: u64, inverse: bool) -> Self from {}
     fn rotate(v: Self, w: Quad) -> Self from {}
     fn radix2(a: Self, b: Self) -> (Self, Self) from {}
     fn radix3(a: Self, b: Self, c: Self) -> (Self, Self, Self) from {}
@@ -180,6 +181,12 @@ priv trait ColumnBlock {
 
 impl ColumnBlock for Quad {
     fn load(data: [Complex], at: u64, inverse: bool) -> Quad { strip(data, at, inverse) }
+    fn first(data: [Complex], at: u64, inverse: bool) -> Quad {
+        if std.mem.size_of<Complex>() != 16 { return strip(data, at, inverse) }
+        let q = Quad.gather(data, at)
+        if inverse { q.im = -q.im }
+        q
+    }
     fn rotate(v: Quad, w: Quad) -> Quad { v.times(w) }
     fn radix2(a: Quad, b: Quad) -> (Quad, Quad) { (a.plus(b), a.minus(b)) }
     fn radix3(a: Quad, b: Quad, c: Quad) -> (Quad, Quad, Quad) { three(a, b, c) }
@@ -358,11 +365,9 @@ priv fn transform_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex]
             }
             skip = 0
         }
-        // scatter_columns runs a final radix three, four, five or seven as it stores.
         // Mixed axes have at least 12 points, so the opening is never final.
         let end = t.stages.len()
-        if t.stages[end - 1] is .Three(_) || t.stages[end - 1] is .Four(_) ||
-           t.stages[end - 1] is .Five(_) || t.stages[end - 1] is .Seven(_) { end -= 1 }
+        if stores_last(t.stages) { end -= 1 }
         if end > skip { column_passes(t.stages[skip..end], mut work) }
         return
     }
@@ -382,10 +387,10 @@ priv fn start_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex], st
     if work.len() == 4 * t.order.len() {
         for i in 0..t.order.len() {
             let j = t.order[i] * stride
-            let a: T = ColumnBlock.load(data, j, inverse)
-            let b: T = ColumnBlock.load(data, j + step, inverse)
-            let c: T = ColumnBlock.load(data, j + 2 * step, inverse)
-            let d: T = ColumnBlock.load(data, j + 3 * step, inverse)
+            let a: T = ColumnBlock.first(data, j, inverse)
+            let b: T = ColumnBlock.first(data, j + step, inverse)
+            let c: T = ColumnBlock.first(data, j + 2 * step, inverse)
+            let d: T = ColumnBlock.first(data, j + 3 * step, inverse)
             let (a, b, c, d) = ColumnBlock.radix4(a, b, c, d)
             work[4 * i] = a
             work[4 * i + 1] = b
@@ -396,14 +401,14 @@ priv fn start_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex], st
     } else {
         for i in 0..t.order.len() {
             let j = t.order[i] * stride
-            let a: T = ColumnBlock.load(data, j, inverse)
-            let b: T = ColumnBlock.load(data, j + step, inverse)
-            let c: T = ColumnBlock.load(data, j + 2 * step, inverse)
-            let d: T = ColumnBlock.load(data, j + 3 * step, inverse)
-            let e: T = ColumnBlock.load(data, j + 4 * step, inverse)
-            let f: T = ColumnBlock.load(data, j + 5 * step, inverse)
-            let g: T = ColumnBlock.load(data, j + 6 * step, inverse)
-            let h: T = ColumnBlock.load(data, j + 7 * step, inverse)
+            let a: T = ColumnBlock.first(data, j, inverse)
+            let b: T = ColumnBlock.first(data, j + step, inverse)
+            let c: T = ColumnBlock.first(data, j + 2 * step, inverse)
+            let d: T = ColumnBlock.first(data, j + 3 * step, inverse)
+            let e: T = ColumnBlock.first(data, j + 4 * step, inverse)
+            let f: T = ColumnBlock.first(data, j + 5 * step, inverse)
+            let g: T = ColumnBlock.first(data, j + 6 * step, inverse)
+            let h: T = ColumnBlock.first(data, j + 7 * step, inverse)
             let (a, b, c, d, e, f, g, h) = ColumnBlock.radix8(a, b, c, d, e, f, g, h)
             work[8 * i] = a
             work[8 * i + 1] = b
@@ -421,12 +426,10 @@ priv fn start_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex], st
 @inline(always)
 priv fn join_strip<T: ColumnBlock + std.Copy>(x: [T], w: [Factors], k: u64) -> (T, T, T, T)
     requires x.len() == 4 * w.len() && k < w.len() {
-    let high = x.len() - w.len()
-    let middle = high - w.len()
-    let low = middle - w.len()
-    let b = ColumnBlock.rotate(x[k + low], w[k].b)
-    let c = ColumnBlock.rotate(x[k + middle], w[k].c)
-    let d = ColumnBlock.rotate(x[k + high], w[k].d)
+    let n = w.len()
+    let b = ColumnBlock.rotate(x[n..2 * n][k], w[k].b)
+    let c = ColumnBlock.rotate(x[2 * n..3 * n][k], w[k].c)
+    let d = ColumnBlock.rotate(x[3 * n..4 * n][k], w[k].d)
     ColumnBlock.radix4(x[k], b, c, d)
 }
 
@@ -452,6 +455,8 @@ priv fn strip_passes<T: ColumnBlock + std.Copy>(mut work: [T], factors: [Factors
     let span = first
     let at = 0u64
     while span < work.len() / 4 {
+        // States that no index below can wrap, so each loop is checked once.
+        assert span > 0 && span < 1 << 40
         let start = 0u64
         let w = factors[at..at + span]
         while start < work.len() {
@@ -483,11 +488,24 @@ priv fn first_column(mut out: [Complex], stride: u64, inverse: bool, work: [Quad
     }
 }
 
+/// Whether scatter_columns runs the last radix three, four, five or seven as it
+/// stores. Apple cores store faster from a loop that does nothing else.
+@inline(always)
+priv fn stores_last(stages: [PacketStage]) -> bool requires !stages.is_empty() {
+    let end = stages.len() - 1
+    !fft.plain_loads() && (stages[end] is .Three(_) || stages[end] is .Four(_) ||
+                           stages[end] is .Five(_) || stages[end] is .Seven(_))
+}
+
 @inline(always)
 priv fn scatter_columns<T: ColumnBlock + std.Copy>(t: Columns, work: [T], mut out: [Complex], stride: u64, inverse: bool)
     requires !work.is_empty() && stride > 0 {
     if t.factors.is_empty() {
         let gain = 1.0 / work.len().to_f64()
+        if !stores_last(t.stages) {
+            for k in 0..work.len() { ColumnBlock.scatter(work[k], mut out, k * stride, gain, inverse) }
+            return
+        }
         let last = t.stages.len() - 1
         if t.stages[last] is .Three(w) {
             let span = w.len()
@@ -558,9 +576,7 @@ priv fn scatter_columns<T: ColumnBlock + std.Copy>(t: Columns, work: [T], mut ou
                 ColumnBlock.scatter(f, mut out, at + 5 * jump, gain, inverse)
                 ColumnBlock.scatter(g, mut out, at + 6 * jump, gain, inverse)
             }
-            return
         }
-        for k in 0..work.len() { ColumnBlock.scatter(work[k], mut out, k * stride, gain, inverse) }
         return
     }
     finish_columns(t, work, mut out, stride, inverse)

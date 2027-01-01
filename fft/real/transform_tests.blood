@@ -96,3 +96,28 @@ test "warm selected axes reuse scratch" {
         assert (z[i].im + 3.0).abs() < 1e-11 && (z[i].re - 2.0).abs() < 1e-11
     }
 }
+
+// Short rows have their own in-place kernels. A direct DFT checks every bin.
+test "complex rows match a direct DFT for every length through 64" {
+    for n in 1..65u64 {
+        let p = ComplexPlan.new(n)?
+        let x = Vec.filled(n, Complex { re: 0.0, im: 0.0 })
+        for j in 0..n {
+            x[j] = Complex { re: ((j * j + 7 * j + 3) % 37).to_f64() / 16.0 - 1.0, im: ((5 * j * j + j) % 31).to_f64() / 16.0 - 0.75 }
+        }
+        let z = x.clone()
+        p.in_place(mut z)?
+        for k in 0..n {
+            let re = 0.0f64
+            let im = 0.0f64
+            for j in 0..n {
+                let angle = 2.0 * std.f64.PI * (k * j % n).to_f64() / n.to_f64()
+                re += x[j].re * angle.cos() + x[j].im * angle.sin()
+                im += x[j].im * angle.cos() - x[j].re * angle.sin()
+            }
+            assert (z[k].re - re).abs() < 1e-11 && (z[k].im - im).abs() < 1e-11
+        }
+        p.in_place(mut z, .Inverse)?
+        for j in 0..n { assert (z[j].re - x[j].re).abs() < 1e-12 && (z[j].im - x[j].im).abs() < 1e-12 }
+    }
+}

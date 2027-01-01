@@ -38,3 +38,28 @@ test "two four-lane transposes preserve signs and lane order" {
         }
     }
 }
+
+// Short rows have their own in-place kernels. A direct DFT checks every bin.
+test "single precision complex rows match a direct DFT for every length through 64" {
+    for n in 1..65u64 {
+        let p = ComplexPlan.new(n)?
+        let x = Vec.filled(n, Complex { re: 0.0, im: 0.0 })
+        for j in 0..n {
+            x[j] = Complex { re: ((j * j + 7 * j + 3) % 37).to_f32() / 16.0 - 1.0, im: ((5 * j * j + j) % 31).to_f32() / 16.0 - 0.75 }
+        }
+        let z = x.clone()
+        p.in_place(mut z)?
+        for k in 0..n {
+            let re = 0.0f64
+            let im = 0.0f64
+            for j in 0..n {
+                let angle = 2.0 * std.f64.PI * (k * j % n).to_f64() / n.to_f64()
+                re += x[j].re.to_f64() * angle.cos() + x[j].im.to_f64() * angle.sin()
+                im += x[j].im.to_f64() * angle.cos() - x[j].re.to_f64() * angle.sin()
+            }
+            assert (z[k].re.to_f64() - re).abs() < 3e-5 && (z[k].im.to_f64() - im).abs() < 3e-5
+        }
+        p.in_place(mut z, .Inverse)?
+        for j in 0..n { assert (z[j].re - x[j].re).abs() < 2e-6 && (z[j].im - x[j].im).abs() < 2e-6 }
+    }
+}

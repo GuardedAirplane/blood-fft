@@ -78,9 +78,7 @@ priv fn transform_complex(axes: [GridAxis], mut line: [Complex], mut work: Scrat
 /// A dense leading axis can feed the packet workspace straight from
 /// the caller. Read the whole row before writing any result, including
 /// in-place execution. Conjugation and inverse scaling ride on the I/O.
-/// Its loops need the registers that the caller's layouts would hold.
-@inline(never)
-priv fn complex_packets(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f32)
+priv fn complex_row(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f32)
     requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
     if fft is .Binary(p) {
         if src.is_empty() { visit_groups(p.order, mut w, [], dst, false, inverse) }
@@ -105,6 +103,21 @@ priv fn complex_packets(fft: Network, src: [Complex], mut dst: [Complex], mut w:
     } else {
         for j in 0..w.len() { w[j].scatter(mut dst, 4 * j) }
     }
+}
+
+@inline(never)
+priv fn framed_complex_row(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f32)
+    requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
+    complex_row(fft, src, mut dst, mut w, inverse, gain)
+}
+
+/// On x86 the loops need the registers that the caller's layouts would hold.
+/// Arm has twice as many, and there the extra call only costs time.
+@inline(always)
+priv fn complex_packets(net: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f32)
+    requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
+    if std.os.target() is .MacOs || std.os.target() is .Wasm { complex_row(net, src, mut dst, mut w, inverse, gain) }
+    else { framed_complex_row(net, src, mut dst, mut w, inverse, gain) }
 }
 
 priv fn ComplexPlan.execute(mut p: ComplexPlan, src: [Complex], mut dst: [Complex], inverse: bool, in_place: bool)

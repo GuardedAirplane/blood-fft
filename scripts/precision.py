@@ -84,13 +84,23 @@ priv fn build_row(n: u64, pick: Row) -> Plan {""",
         .Packet(p) => p.forward""",
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
         .Packet(p) => p.inverse""",
-        "        .Packet(row) => match row {\n            .Binary(p) => packed_forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
-        .Packet(row) => match row {
-            .Binary(p) => packed_forward""",
-        "        .Packet(row) => match row {\n            .Binary(p) => {": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
-        .Packet(row) => match row {
-            .Binary(p) => {""",
-        "                smooth_transform(p, input, mut w.quads)": "                smooth_packets(p, input, mut w.quads)",
+        "        .Stockham(p) => framed_stockham_forward": """        .Wide(p) => framed_wide_forward(p, mut w, input, mut bins)
+        .Stockham(p) => framed_stockham_forward""",
+        "        .Stockham(p) => framed_stockham_inverse": """        .Wide(p) => framed_wide_inverse(p, mut w, bins, mut output)
+        .Stockham(p) => framed_stockham_inverse""",
+        "@inline(never)\npriv fn framed_stockham_forward(": """@inline(never)
+priv fn framed_wide_forward(p: Wide, mut w: Workspace, input: [f32], mut bins: [Complex]) {
+    wide_forward(p, mut w.scratch.octs, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_wide_inverse(p: Wide, mut w: Workspace, bins: [Complex], mut output: [f32]) {
+    wide_inverse(p, mut w.scratch.octs, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_stockham_forward(""",
+        "    smooth_transform(p, input, mut work)\n    separate(work, p.turns, mut bins)\n}\n\n@inline": "    smooth_packets(p, input, mut work)\n    separate(work, p.turns, mut bins)\n}\n\n@inline",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
     # buffers fit the same 64 KiB budget as two 512-packet buffers in f64.
@@ -246,11 +256,9 @@ def single_lib(source: str) -> str:
         "        size: m, tiled\n": "        size: m, tiled\n        blocks: if wide { wide_row_factors(m, twiddles) } else { Vec.new() }\n",
         "    if x.len() == 16 { inverse_sixteen(z, mut x) }": """    if x.len() == 16 && fft.eight_lanes() { packet_sixteen_inverse(z, mut x) }
     else if x.len() == 16 { inverse_sixteen(z, mut x) }""",
-        "    if p.size == 8 { return inverse_sixteen(bins, mut output) }": """    if p.size == 8 && fft.eight_lanes() { return packet_sixteen_inverse(bins, mut output) }
-    if p.size == 8 { return inverse_sixteen(bins, mut output) }""",
-        "    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }": """    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
+        "    if p.size == 32 { return sixty_four_forward(p, input, mut bins) }": """    if p.size == 32 { return sixty_four_forward(p, input, mut bins) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }""",
-        "    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }": """    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }
+        "    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }": """    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }""",
         "    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {\n    let m = 4 * x.len()": """    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
     if fft.eight_lanes() && x.len() >= 24 { return oct_separate(x, turns, mut bins) }
@@ -273,7 +281,9 @@ def single_lib(source: str) -> str:
         "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
             """@inline(never)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && prefer_whole(stages, work.len()) { oct_forward_passes(stages, mut work) } else { plain_forward_passes(stages, mut work) }
+    if !fft.eight_lanes() { traverse_packets(stages, mut work, false) }
+    else if prefer_whole(stages, work.len()) { oct_forward_passes(stages, mut work) }
+    else { plain_forward_passes(stages, mut work) }
 }
 
 @inline(never)
@@ -282,7 +292,9 @@ priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
         "@inline(never)\npriv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {\n":
             """@inline(never)
 priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && prefer_whole(stages, work.len()) { oct_reverse_passes(stages, mut work) } else { plain_reverse_passes(stages, mut work) }
+    if !fft.eight_lanes() { traverse_packets(stages, mut work, true) }
+    else if prefer_whole(stages, work.len()) { oct_reverse_passes(stages, mut work) }
+    else { plain_reverse_passes(stages, mut work) }
 }
 
 @inline(never)
@@ -291,6 +303,18 @@ priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
         "priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {\n": """priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
     if fft.eight_lanes() && work.len() >= 24 { return oct_smooth_inverse(p, mut work, bins, mut output) }
 """,
+    })
+
+
+def single_folded(source: str) -> str:
+    """Open the columns of folded rows, prime cycles and paired rows eight at a time."""
+    sizes = "    requires order.len() == work.len() && x.len() == r * work.len() {\n"
+    turned = "    requires order.len() == work.len() && turns.len() == work.len() && x.len() == r * work.len() {\n"
+    return insert_hooks(source, {
+        sizes: sizes + "    if fft.eight_lanes() && work.len() >= 8 { return oct_open_folded(order, x, r, mut work) }\n",
+        turned: turned + "    if fft.eight_lanes() { return oct_open_cycle(order, turns, x, r, mut work) }\n",
+        "    match r {\n        11 => open_known_pairs(": "    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_open_pairs(order, x, r, roots, mut work) }\n    match r {\n        11 => open_known_pairs(",
+        "    match r {\n        11 => close_known_pairs(": "    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_close_pairs(order, r, roots, work, mut x) }\n    match r {\n        11 => close_known_pairs(",
     })
 
 
@@ -340,6 +364,8 @@ def main():
                 raise ValueError(f"Update the single-precision names for {src.name}")
         if src == real / "lib.blood":
             rendered = single_lib(rendered)
+        if src == real / "folded.blood":
+            rendered = single_folded(rendered)
         if src == real / "stockham.blood":
             rendered = single_stockham(rendered)
         if src == real / "power.blood":

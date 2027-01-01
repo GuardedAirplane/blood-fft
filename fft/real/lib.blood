@@ -157,9 +157,21 @@ priv fn lane_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
     }
 }
 
+/// Two whole vectors. Given four separate bins, LLVM can split each in half.
+@inline(always)
+priv fn store_halves(t: Quad, mut z: [Complex]) requires z.len() == 4 {
+    let u = pick(t.re.lane(0), t.im.lane(0), t.re.lane(1), t.im.lane(1))
+    let v = pick(t.re.lane(2), t.im.lane(2), t.re.lane(3), t.im.lane(3))
+    z[0] = Complex { re: u.lane(0), im: u.lane(1) }
+    z[1] = Complex { re: u.lane(2), im: u.lane(3) }
+    z[2] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[3] = Complex { re: v.lane(2), im: v.lane(3) }
+}
+
 @inline(always)
 priv fn lane_store(t: Quad, mut z: [Complex], k: u64) requires k + 4 <= z.len() {
     if std.mem.size_of<Complex>() == 16 { return t.scatter(mut z, k) }
+    if fft.plain_loads() { return store_halves(t, mut z[k..k + 4]) }
     let tmp = [zero(); 4]
     t.scatter(mut tmp, 0)
     let _ = std.slice.copy_from(mut z[k..k + 4], tmp)
@@ -462,6 +474,7 @@ priv fn transform_thirty_two(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Qua
     (x0, x1, x2, x3, x4, x5, x6, x7)
 }
 
+@inline(always)
 priv fn forward_sixty_four(x: [f64], mut z: [Complex], turns: [Quad], w: [Factors])
     requires x.len() == 64 && z.len() == 33 && turns.len() == 4 && w.len() == 2 {
     let (a, b, c, d, e, f, g, h) = transform_thirty_two(
@@ -474,6 +487,7 @@ priv fn forward_sixty_four(x: [f64], mut z: [Complex], turns: [Quad], w: [Factor
     store_center(mut z, 16, low_bin(e))
 }
 
+@inline(always)
 priv fn inverse_sixty_four(z: [Complex], mut x: [f64], turns: [Quad], w: [Factors])
     requires x.len() == 64 && z.len() == 33 && turns.len() == 4 && w.len() == 2 {
     let (a, h) = inverse_group(z, 0, turns[0], 0.015625)
@@ -494,12 +508,11 @@ priv fn inverse_sixty_four(z: [Complex], mut x: [f64], turns: [Quad], w: [Factor
     y.store_exchanged(mut x, 56)
 }
 
-/// Binary rows of up to sixteen samples. They read no more than one bin at a
-/// time. A wider load stalls if the caller has just written its parts. Their
-/// own small frames also spare them the registers that longer rows save.
+/// Binary rows of up to sixteen samples. Their own small frames spare them the
+/// registers that longer rows save.
 @inline(never)
-priv fn tiny_forward(x: [f64], mut z: [Complex]) requires z.len() == x.len() / 2 + 1 {
-    if x.len() == 16 { forward_sixteen(x, mut z) } else { forward_small(x, mut z) }
+priv fn tiny_forward(x: [f64], mut z: [Complex], size: u64) requires z.len() == x.len() / 2 + 1 {
+    if x.len() == 16 { forward_sixteen(x, mut z, size) } else { forward_small(x, mut z, size) }
 }
 
 @inline(never)
@@ -508,11 +521,22 @@ priv fn tiny_inverse(z: [Complex], mut x: [f64]) requires z.len() == x.len() / 2
 }
 
 /// Transform N real values into N/2 + 1 bins from DC through Nyquist.
+@inline(always)
 priv fn packed_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Complex]) {
-    if p.size < 8 { return forward_small(input, mut bins) }
-    if p.size == 8 { return forward_sixteen(input, mut bins) }
-    if p.size == 16 { return forward_registers(input, mut bins, p.turns, p.twiddles) }
-    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
+    if p.size <= 8 { return tiny_forward(input, mut bins, p.size) }
+    if p.size == 16 { return thirty_two_forward(p, input, mut bins) }
+    if p.size == 32 { return sixty_four_forward(p, input, mut bins) }
+    long_packed_forward(p, mut work, input, mut bins)
+}
+
+@inline(never)
+priv fn thirty_two_forward(p: Packed, x: [f64], mut z: [Complex]) { forward_registers(x, mut z, p.turns, p.twiddles) }
+
+@inline(never)
+priv fn sixty_four_forward(p: Packed, x: [f64], mut z: [Complex]) { forward_sixty_four(x, mut z, p.turns, p.twiddles) }
+
+@inline(never)
+priv fn long_packed_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Complex]) {
     if work.len() >= 16384 && p.tiled {
         tiled_open(input, p.order, mut work)
         finish_quarters(mut work, p.twiddles, first_radix(p.size) / 4)
@@ -524,11 +548,22 @@ priv fn packed_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [Com
 }
 
 /// The caller has already validated the endpoints.
+@inline(always)
 priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) {
-    if p.size < 8 { return inverse_small(bins, mut output) }
-    if p.size == 8 { return inverse_sixteen(bins, mut output) }
-    if p.size == 16 { return inverse_registers(bins, mut output, p.turns, p.twiddles) }
-    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }
+    if p.size <= 8 { return tiny_inverse(bins, mut output) }
+    if p.size == 16 { return thirty_two_inverse(p, bins, mut output) }
+    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }
+    long_packed_inverse(p, mut work, bins, mut output)
+}
+
+@inline(never)
+priv fn thirty_two_inverse(p: Packed, z: [Complex], mut x: [f64]) { inverse_registers(z, mut x, p.turns, p.twiddles) }
+
+@inline(never)
+priv fn sixty_four_inverse(p: Packed, z: [Complex], mut x: [f64]) { inverse_sixty_four(z, mut x, p.turns, p.twiddles) }
+
+@inline(never)
+priv fn long_packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) {
     // Reuse the validated destination as scratch for the inverse input.
     merge(bins, p.turns, mut output)
     if work.len() >= 16384 {
@@ -744,33 +779,105 @@ priv fn apply_filter(mut x: [Quad], turns: [Quad], filter: RealFilter, mut to: [
     sum
 }
 
-/// Four real samples have just one interior complex frequency.
+/// Rows of up to sixteen samples use two lanes: one whole bin, or the same
+/// sample of the even and odd halves. Every bin is then a single store, so an
+/// inverse can load it without waiting for its parts.
 @inline(always)
-priv fn real_four(a: f64, b: f64, c: f64, d: f64) -> (f64, Complex, f64) {
-    let even = a + c
-    let odd = b + d
-    (even + odd, Complex { re: a - c, im: d - b }, even - odd)
+priv fn duo(a: f64, b: f64) -> simd<f64, 2> { std.simd.f64x2.from_array([a, b]) }
+
+@inline(always)
+priv fn bin_lanes(z: Complex) -> simd<f64, 2> { duo(z.re, z.im) }
+
+@inline(always)
+priv fn lane_bin(v: simd<f64, 2>) -> Complex { Complex { re: v.lane(0), im: v.lane(1) } }
+
+@inline(always)
+priv fn exchanged(v: simd<f64, 2>) -> simd<f64, 2> { duo(v.lane(1), v.lane(0)) }
+
+@inline(always)
+priv fn first_lanes(a: simd<f64, 2>, b: simd<f64, 2>) -> simd<f64, 2> { duo(a.lane(0), b.lane(0)) }
+
+@inline(always)
+priv fn last_lanes(a: simd<f64, 2>, b: simd<f64, 2>) -> simd<f64, 2> { duo(a.lane(1), b.lane(1)) }
+
+/// Samples k and k + 1, each from its own load. LLVM would join the two if it
+/// knew that `size` is never zero. A caller may just have written the samples
+/// one at a time, and a joint load waits until both stores have finished.
+@inline(always)
+priv fn sample_pair(x: [f64], k: u64, size: u64) -> simd<f64, 2> requires k + 1 < x.len() {
+    duo(x[k], x[k + std.num.min(size, 1)])
 }
 
-/// Even and odd four-point transforms meet at a single eighth turn.
+/// The bins e + u and conj(e - u).
 @inline(always)
-priv fn forward_small(x: [f64], mut z: [Complex])
+priv fn mirror_pair(e: simd<f64, 2>, u: simd<f64, 2>) -> (Complex, Complex) {
+    (lane_bin(e + u), lane_bin(duo(e.lane(0), u.lane(1)) - duo(u.lane(0), e.lane(1))))
+}
+
+/// Store four samples at once, so that a caller can load them the same way.
+@inline(always)
+priv fn store_samples(a: simd<f64, 2>, b: simd<f64, 2>, mut x: [f64], at: u64) requires at + 3 < x.len() {
+    std.simd.f64x4.store_slice(pick(a.lane(0), a.lane(1), b.lane(0), b.lane(1)), mut x, at)
+}
+
+@inline(always)
+priv fn forward_small(x: [f64], mut z: [Complex], size: u64)
     requires (x.len() == 2 || x.len() == 4 || x.len() == 8) && z.len() == x.len() / 2 + 1 {
     if x.len() == 2 {
         z[0] = Complex { re: x[0] + x[1], im: 0.0 }
         z[1] = Complex { re: x[0] - x[1], im: 0.0 }
     } else if x.len() == 4 {
         assert z.len() == 3
-        let (a, b, c) = real_four(x[0], x[1], x[2], x[3])
-        store_two(Complex { re: a, im: 0.0 }, b, mut z, 0)
-        z[2] = Complex { re: c, im: 0.0 }
+        let a = sample_pair(x, 0, size)
+        let b = sample_pair(x, 2, size)
+        let sum = a + b
+        z[0] = Complex { re: sum.lane(0) + sum.lane(1), im: 0.0 }
+        z[1] = lane_bin(duo(a.lane(0), b.lane(1)) - duo(b.lane(0), a.lane(1)))
+        z[2] = Complex { re: sum.lane(0) - sum.lane(1), im: 0.0 }
     } else {
         assert x.len() == 8 && z.len() == 5
-        let (dc, one, two, three, nyquist) = eight_bins(x, 0, 1)
-        store_two(Complex { re: dc, im: 0.0 }, one, mut z, 0)
-        store_two(two, three, mut z, 2)
-        z[4] = Complex { re: nyquist, im: 0.0 }
+        // The even and odd four-point transforms meet at one eighth turn.
+        let one = std.num.min(size, 1)
+        let a = x[0] + x[4]
+        let b = x[2] + x[6]
+        let c = x[one] + x[4 + one]
+        let d = x[2 + one] + x[6 + one]
+        let even = a + b
+        let odd = c + d
+        let u = x[one] - x[4 + one]
+        let v = x[6 + one] - x[2 + one]
+        let h = 0.5f64.sqrt()
+        let (first, third) = mirror_pair(duo(x[0] - x[4], x[6] - x[2]), duo((u + v) * h, (v - u) * h))
+        z[0] = Complex { re: even + odd, im: 0.0 }
+        z[1] = first
+        z[2] = lane_bin(duo(a, d) - duo(b, c))
+        z[3] = third
+        z[4] = Complex { re: even - odd, im: 0.0 }
     }
+}
+
+/// Apple silicon takes longer to rearrange lanes than to store samples one
+/// at a time.
+@inline(always)
+priv fn inverse_eight(z: [Complex], mut x: [f64]) requires x.len() == 8 && z.len() == 5 {
+    let a = (z[0].re + z[4].re) * 0.125
+    let b = (z[0].re - z[4].re) * 0.125
+    let c = z[2].re * 0.25
+    let d = z[2].im * 0.25
+    let re = (z[1].re + z[3].re) * 0.25
+    let im = (z[1].im - z[3].im) * 0.25
+    let u = (z[1].re - z[3].re) * 0.25
+    let v = (z[1].im + z[3].im) * 0.25
+    let odd_re = (u - v) * 0.5f64.sqrt()
+    let odd_im = (u + v) * 0.5f64.sqrt()
+    x[0] = a + c + re
+    x[4] = a + c - re
+    x[2] = a - c - im
+    x[6] = a - c + im
+    x[1] = b - d + odd_re
+    x[5] = b - d - odd_re
+    x[3] = b + d - odd_im
+    x[7] = b + d + odd_im
 }
 
 @inline(always)
@@ -781,15 +888,26 @@ priv fn inverse_small(z: [Complex], mut x: [f64])
         x[1] = (z[0].re - z[1].re) * 0.5
     } else if x.len() == 4 {
         assert z.len() == 3
-        let a = (z[0].re + z[2].re) * 0.25
-        let b = (z[0].re - z[2].re) * 0.25
-        x[0] = a + z[1].re * 0.5
-        x[1] = b - z[1].im * 0.5
-        x[2] = a - z[1].re * 0.5
-        x[3] = b + z[1].im * 0.5
+        let ends = (std.simd.f64x2.splat(z[0].re) + duo(z[2].re, -z[2].re)) * std.simd.f64x2.splat(0.25)
+        let mid = bin_lanes(z[1]) * duo(0.5, -0.5)
+        store_samples(ends + mid, ends - mid, mut x, 0)
     } else {
         assert x.len() == 8 && z.len() == 5
-        render_eight(mut x, 0, 1, z[0].re, z[1], z[2], z[3], z[4].re, 0.125)
+        if fft.plain_loads() { return inverse_eight(z, mut x) }
+        let twice = std.simd.f64x2.splat(0.25)
+        let ends = (std.simd.f64x2.splat(z[0].re) + duo(z[4].re, -z[4].re)) * std.simd.f64x2.splat(0.125)
+        let two = bin_lanes(z[2]) * duo(0.25, -0.25)
+        let one = bin_lanes(z[1])
+        let three = duo(z[3].re, -z[3].im)
+        let even = (one + three) * twice
+        let v = (one - three) * twice
+        let odd = (std.simd.f64x2.splat(v.lane(0)) + duo(-v.lane(1), v.lane(1))) * std.simd.f64x2.splat(0.5f64.sqrt())
+        let p = ends + two
+        let m = ends - two
+        let s = first_lanes(even, odd)
+        let t = last_lanes(even, odd)
+        store_samples(p + s, m - t, mut x, 0)
+        store_samples(p - s, m + t, mut x, 4)
     }
 }
 
@@ -797,81 +915,71 @@ priv fn inverse_small(z: [Complex], mut x: [f64])
 @inline(always)
 priv fn swap(z: Quad) -> Quad { Quad { re: z.im, im: z.re } }
 
-/// A real eight-point transform on a contiguous, even or odd subsequence.
+/// exp(-i theta) times z, given the cosine and sine.
 @inline(always)
-priv fn eight_bins(x: [f64], start: u64, stride: u64) -> (f64, Complex, Complex, Complex, f64)
-    requires start + 7 * stride < x.len() {
-    let (a, b, c) = real_four(x[start], x[start + 2 * stride], x[start + 4 * stride], x[start + 6 * stride])
-    let (d, e, f) = real_four(x[start + stride], x[start + 3 * stride], x[start + 5 * stride], x[start + 7 * stride])
-    let h = 0.5f64.sqrt()
-    let re = (e.re + e.im) * h
-    let im = (e.im - e.re) * h
-    (a + d, Complex { re: b.re + re, im: b.im + im }, Complex { re: c, im: -f },
-     Complex { re: b.re - re, im: im - b.im }, a - d)
+priv fn turned_back(z: simd<f64, 2>, c: f64, s: f64) -> simd<f64, 2> {
+    z * std.simd.f64x2.splat(c) + exchanged(z) * duo(s, -s)
 }
 
+/// Bins k and 8 - k, from bin k of the even and the odd half in each lane.
 @inline(always)
-priv fn render_eight(mut x: [f64], start: u64, stride: u64, dc: f64, one: Complex,
-                     two: Complex, three: Complex, nyquist: f64, scale: f64)
-    requires start + 7 * stride < x.len() {
-    let a = (dc + nyquist) * scale
-    let b = (dc - nyquist) * scale
-    let c = two.re * (2.0 * scale)
-    let d = two.im * (2.0 * scale)
-    let re = (one.re + three.re) * (2.0 * scale)
-    let im = (one.im - three.im) * (2.0 * scale)
-    let u = (one.re - three.re) * (2.0 * scale)
-    let v = (one.im + three.im) * (2.0 * scale)
-    let odd_re = (u - v) * 0.5f64.sqrt()
-    let odd_im = (u + v) * 0.5f64.sqrt()
-    x[start] = a + c + re
-    x[start + 4 * stride] = a + c - re
-    x[start + 2 * stride] = a - c - im
-    x[start + 6 * stride] = a - c + im
-    x[start + stride] = b - d + odd_re
-    x[start + 5 * stride] = b - d - odd_re
-    x[start + 3 * stride] = b + d - odd_im
-    x[start + 7 * stride] = b + d + odd_im
+priv fn join_pair(re: simd<f64, 2>, im: simd<f64, 2>, c: f64, s: f64) -> (Complex, Complex) {
+    mirror_pair(first_lanes(re, im), turned_back(last_lanes(re, im), c, s))
 }
 
+/// Undo `join_pair`, without the factor of two.
 @inline(always)
-priv fn join_pair(e: Complex, o: Complex, c: f64, s: f64) -> (Complex, Complex) {
-    let re = c * o.re + s * o.im
-    let im = c * o.im - s * o.re
-    (Complex { re: e.re + re, im: e.im + im }, Complex { re: e.re - re, im: im - e.im })
-}
-
-@inline(always)
-priv fn split_pair(a: Complex, b: Complex, c: f64, s: f64) -> (Complex, Complex) {
-    let re = a.re - b.re
-    let im = a.im + b.im
-    (Complex { re: a.re + b.re, im: a.im - b.im }, Complex { re: c * re - s * im, im: s * re + c * im })
-}
-
-/// Write two bins with one store, so that an inverse can load either whole.
-@inline(always)
-priv fn store_two(a: Complex, b: Complex, mut z: [Complex], k: u64) requires k + 1 < z.len() {
-    let v = pick(a.re, a.im, b.re, b.im)
-    z[k] = Complex { re: v.lane(0), im: v.lane(1) }
-    z[k + 1] = Complex { re: v.lane(2), im: v.lane(3) }
+priv fn split_pair(a: Complex, b: Complex, c: f64, s: f64) -> (simd<f64, 2>, simd<f64, 2>) {
+    let u = bin_lanes(a)
+    let v = duo(b.re, -b.im)
+    let even = u + v
+    let d = u - v
+    let odd = d * std.simd.f64x2.splat(c) + exchanged(d) * duo(-s, s)
+    (first_lanes(even, odd), last_lanes(even, odd))
 }
 
 /// Even and odd halves combine at angles π/8, π/4 and 3π/8.
 @inline(always)
-priv fn forward_sixteen(x: [f64], mut z: [Complex]) requires x.len() == 16 && z.len() == 9 {
-    let (a, b, c, d, e) = eight_bins(x, 0, 2)
-    let (p, q, r, s, t) = eight_bins(x, 1, 2)
+priv fn forward_sixteen(x: [f64], mut z: [Complex], size: u64) requires x.len() == 16 && z.len() == 9 {
     let h = 0.5f64.sqrt()
     let cos = ((1.0 + h) * 0.5).sqrt()
     let sin = ((1.0 - h) * 0.5).sqrt()
-    let (b1, b7) = join_pair(b, q, cos, sin)
-    let (b2, b6) = join_pair(c, r, h, h)
-    let (b3, b5) = join_pair(d, s, sin, cos)
-    store_two(Complex { re: a + p, im: 0.0 }, b1, mut z, 0)
-    store_two(b2, b3, mut z, 2)
-    z[4] = Complex { re: e, im: -t }
-    store_two(b5, b6, mut z, 5)
-    store_two(b7, Complex { re: a - p, im: 0.0 }, mut z, 7)
+    // Four-point transforms of samples 0, 4, 8, 12 and 2, 6, 10, 14, plus one.
+    let x0 = sample_pair(x, 0, size)
+    let x4 = sample_pair(x, 4, size)
+    let x8 = sample_pair(x, 8, size)
+    let x12 = sample_pair(x, 12, size)
+    let a = x0 + x8
+    let b = x4 + x12
+    let re = x0 - x8
+    let im = x12 - x4
+    let x2 = sample_pair(x, 2, size)
+    let x6 = sample_pair(x, 6, size)
+    let x10 = sample_pair(x, 10, size)
+    let x14 = sample_pair(x, 14, size)
+    let c = x2 + x10
+    let d = x6 + x14
+    let p = x2 - x10
+    let q = x14 - x6
+    let by = std.simd.f64x2.splat(h)
+    let u = (p + q) * by
+    let v = (q - p) * by
+    let even = a + b
+    let odd = c + d
+    let dc = even + odd
+    let mid = even - odd
+    let (b1, b7) = join_pair(re + u, im + v, cos, sin)
+    let (b2, b6) = join_pair(a - b, d - c, h, h)
+    let (b3, b5) = join_pair(re - u, v - im, sin, cos)
+    z[0] = Complex { re: dc.lane(0) + dc.lane(1), im: 0.0 }
+    z[1] = b1
+    z[2] = b2
+    z[3] = b3
+    z[4] = lane_bin(mid * duo(1.0, -1.0))
+    z[5] = b5
+    z[6] = b6
+    z[7] = b7
+    z[8] = Complex { re: dc.lane(0) - dc.lane(1), im: 0.0 }
 }
 
 @inline(always)
@@ -879,11 +987,32 @@ priv fn inverse_sixteen(z: [Complex], mut x: [f64]) requires x.len() == 16 && z.
     let h = 0.5f64.sqrt()
     let cos = ((1.0 + h) * 0.5).sqrt()
     let sin = ((1.0 - h) * 0.5).sqrt()
-    let (b, q) = split_pair(z[1], z[7], cos, sin)
-    let (c, r) = split_pair(z[2], z[6], h, h)
-    let (d, s) = split_pair(z[3], z[5], sin, cos)
-    render_eight(mut x, 0, 2, z[0].re + z[8].re, b, c, d, 2.0 * z[4].re, 0.0625)
-    render_eight(mut x, 1, 2, z[0].re - z[8].re, q, r, s, -2.0 * z[4].im, 0.0625)
+    let (one_re, one_im) = split_pair(z[1], z[7], cos, sin)
+    let (two_re, two_im) = split_pair(z[2], z[6], h, h)
+    let (three_re, three_im) = split_pair(z[3], z[5], sin, cos)
+    let by = std.simd.f64x2.splat(0.0625)
+    let twice = std.simd.f64x2.splat(0.125)
+    let dc = std.simd.f64x2.splat(z[0].re) + duo(z[8].re, -z[8].re)
+    let mid = bin_lanes(z[4]) * duo(2.0, -2.0)
+    let a = (dc + mid) * by
+    let b = (dc - mid) * by
+    let c = two_re * twice
+    let d = two_im * twice
+    let re = (one_re + three_re) * twice
+    let im = (one_im - three_im) * twice
+    let u = (one_re - three_re) * twice
+    let v = (one_im + three_im) * twice
+    let root = std.simd.f64x2.splat(h)
+    let odd_re = (u - v) * root
+    let odd_im = (u + v) * root
+    let p = a + c
+    let q = b - d
+    let r = a - c
+    let t = b + d
+    store_samples(p + re, q + odd_re, mut x, 0)
+    store_samples(r - im, t - odd_im, mut x, 4)
+    store_samples(p - re, q - odd_re, mut x, 8)
+    store_samples(r + im, t + odd_im, mut x, 12)
 }
 
 /// The 32-point real transform keeps all sixteen packed complex points in registers.
@@ -1143,14 +1272,15 @@ priv fn vector_group(mut x: [Complex], r: u64, span: u64, rotations: [Quad])
 priv fn vector_tail(mut x: [Complex], r: u64, span: u64, rotations: [Quad])
     requires (r >= 2 && r <= 5) || r == 7
     requires x.len() == 4 * r * span
-    requires rotations.len() == (r - 1) * (span % 4) {
-    for j in 0..span % 4 {
-        let at = (r - 1) * j
-        butterflies(mut x, r, span - span % 4 + j, span, r * span, rotations[at..at + r - 1])
-    }
+    requires span % 4 > 0 && rotations.len() == (r - 1) * (span % 4) {
+    let (left, width) = (span % 4, r * span)
+    butterflies(mut x[span - left..], r, 0, span, width, rotations[..r - 1])
+    if left > 1 { butterflies(mut x[span - left + 1..], r, 0, span, width, rotations[r - 1..2 * (r - 1)]) }
+    if left > 2 { butterflies(mut x[span - 1..], r, 0, span, width, rotations[2 * (r - 1)..3 * (r - 1)]) }
 }
 
 /// A literal radix gives each pass its own loop without any radix tests.
+@inline(always)
 priv fn vector_stage(mut x: [Complex], r: u64, span: u64, rotations: [Quad]) {
     match r {
         2 => vector_group(mut x, 2, span, rotations)
@@ -1161,6 +1291,7 @@ priv fn vector_stage(mut x: [Complex], r: u64, span: u64, rotations: [Quad]) {
     }
 }
 
+@inline(always)
 priv fn vector_tails(mut x: [Complex], r: u64, span: u64, rotations: [Quad]) {
     match r {
         2 => vector_tail(mut x, 2, span, rotations)
@@ -1434,6 +1565,14 @@ priv fn packet_seven(mut x: [Quad], w: [SevenFactors], reverse: bool)
 @inline(always)
 priv fn spread_four(order: [u64], input: [f64], bins: [Complex], mut work: [Quad], inverse: bool = false)
     requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
+    if inverse { spread_known(order, input, bins, mut work, true) }
+    else { spread_known(order, input, bins, mut work, false) }
+}
+
+/// With a known direction, no load tests it again.
+@inline(always)
+priv fn spread_known(order: [u64], input: [f64], bins: [Complex], mut work: [Quad], inverse: bool)
+    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
     let n = order.len()
     for block in 0..(n + 3) / 4 {
         let k = std.num.min(4 * block, n - 4)
@@ -1672,13 +1811,14 @@ priv fn reverse_passes(p: Packed, mut work: [Quad]) {
     let at = p.twiddles.len()
     while at > 0 {
         let span = width / 4
-        let w = p.twiddles[at - span..at]
+        at -= span
+        // This form shows LLVM the length, so it checks each pass only once.
+        let w = p.twiddles[at..at + span]
         let start = 0u64
         while start < work.len() {
             divide_four(mut work[start..start + width], w)
             start += width
         }
-        at -= span
         width = span
     }
 }

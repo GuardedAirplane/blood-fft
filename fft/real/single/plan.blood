@@ -224,8 +224,13 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
 @inline(always)
 priv fn direct_forward(e: Engine, mut w: Workspace, input: [f32], mut bins: [Complex]) {
     if e is .Packet(row) {
-        if row is .Short(table) { return short_forward(table, input, mut bins) }
-        if input.len() <= 16 && row is .Binary(_) { return tiny_forward(input, mut bins) }
+        match row {
+            .Short(table) => return short_forward(table, input, mut bins)
+            .Cyclic(p) => return long_cyclic_forward(p, mut w.quads, input, mut bins)
+            .Paired(p) => return long_pairs_forward(p.opening, p.roots, mut w.quads, input, mut bins)
+            .Binary(_) => if input.len() <= 16 { return tiny_forward(input, mut bins) }
+            _ => {}
+        }
     }
     long_forward(e, mut w, input, mut bins)
 }

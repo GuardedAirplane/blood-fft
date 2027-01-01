@@ -140,14 +140,24 @@ fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
 @inline(always)
 priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
 
-/// A four-bin transfer exposes contiguous memory to the vectorizer.
-/// Wider gathers can read the two double-precision components directly.
+/// Contiguous four-bin loads. Double-precision gathers read the components
+/// directly. In f32, `plain_loads` targets use a four-bin transfer to show
+/// the vectorizer contiguous memory. Elsewhere LLVM can break that into
+/// integer shifts, so negate two loads and negate the result back.
 @inline(always)
 priv fn lane_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
     if std.mem.size_of<Complex>() == 16 { return Quad.gather(z, k) }
-    let tmp = [zero(); 4]
-    let _ = std.slice.copy_from(mut tmp, z[k..k + 4])
-    Quad.gather(tmp, 0)
+    if fft.plain_loads() {
+        let tmp = [zero(); 4]
+        let _ = std.slice.copy_from(mut tmp, z[k..k + 4])
+        return Quad.gather(tmp, 0)
+    }
+    let u = -pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+    let v = -pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
+    Quad {
+        re: -pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+        im: -pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3))
+    }
 }
 
 @inline(always)
@@ -1459,11 +1469,13 @@ priv fn smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
 /// line and takes the direction at runtime to limit code and stack size.
 @inline(never)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
+    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_forward_passes(stages, mut work) }
     traverse_packets(stages, mut work, false)
 }
 
 @inline(never)
 priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
+    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_reverse_passes(stages, mut work) }
     traverse_packets(stages, mut work, true)
 }
 

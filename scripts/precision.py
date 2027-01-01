@@ -128,6 +128,20 @@ def single_mixed(source: str) -> str:
         "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
         .Wide(make_wide(m, false))
     } else if short {""",
+        "    if adjoint { for k in 0..line.len() {":
+            """    if fft.eight_lanes() { return wide_kernel_product(kernel, mut line, adjoint) }
+    if adjoint { for k in 0..line.len() {""",
+        "    let samples = chirp_blocks(x.len())\n    assert samples <= x.len() / 4\n    for block in 0..samples {\n        let j = block * 4\n        let t =":
+            """    if fft.eight_lanes() { return wide_half_forward(a, x, mut line, mut scratch, mut z) }
+    let samples = chirp_blocks(x.len())
+    assert samples <= x.len() / 4
+    for block in 0..samples {
+        let j = block * 4
+        let t =""",
+        "    let scale = 1.0 / x.len().to_f32()\n    line[0] = z[0].scaled(scale)":
+            """    if fft.eight_lanes() { return wide_half_inverse(a, z, mut line, mut scratch, mut x) }
+    let scale = 1.0 / x.len().to_f32()
+    line[0] = z[0].scaled(scale)""",
         "        let q = line.len() / 4": """        if a.fft is .Wide(p) {
             return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint, inputs, outputs)
         }
@@ -244,6 +258,10 @@ def single_lib(source: str) -> str:
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
     if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()""",
+        "    traverse_packets(stages, mut work, false)": """    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_forward_passes(stages, mut work) }
+    traverse_packets(stages, mut work, false)""",
+        "    traverse_packets(stages, mut work, true)": """    if fft.eight_lanes() && prefer_whole(work.len()) { return oct_reverse_passes(stages, mut work) }
+    traverse_packets(stages, mut work, true)""",
         "priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {\n": """priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
     if fft.eight_lanes() && work.len() >= 24 { return oct_smooth_inverse(p, mut work, bins, mut output) }
 """,

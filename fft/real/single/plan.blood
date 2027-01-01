@@ -170,6 +170,7 @@ pub fn Plan.inverse(mut p: Plan, bins: [Complex], mut output: [f32]) fails { Err
 
 /// A packet row needs only one scratch slice. Both the plan and the task
 /// adapter use these kernels, including the same inverse traversal policy.
+@inline(always)
 priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins: [Complex]) {
     match e {
         .Binary(p) => packed_forward(p, mut work, input, mut bins)
@@ -184,6 +185,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins
     }
 }
 
+@inline(always)
 priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut output: [f32]) {
     match e {
         .Binary(p) => {

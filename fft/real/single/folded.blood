@@ -158,6 +158,17 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
     if (r * n) % 2 == 0 { z[z.len() - 1].im = 0.0 }
 }
 
+/// The same row in a frame of its own. Sharing one leaves the loops of a
+/// longer row short of registers, but a short row would notice the call.
+@inline(never)
+priv fn long_folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
+    requires p.first >= 3 && p.first <= 7 && p.first != 4
+    requires p.order.len() == work.len() && work.len() <= 1073741824
+    requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
+    folded_inverse(p, mut work, z, mut x)
+}
+
+@inline(always)
 priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
@@ -212,6 +223,15 @@ priv fn cyclic_row(r: u64, n: u64) -> CyclicRow requires n > 31 {
     CyclicRow { first: r, turns: move turns, cycle: make_cycle(n, 1, true) }
 }
 
+/// `cyclic_forward` in a frame of its own, like `long_folded_inverse`.
+@inline(never)
+priv fn long_cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex])
+    requires p.first >= 3 && p.first <= 7
+    requires work.len() > 31 && work.len() <= 8192
+    requires x.len() == work.len() * p.first && z.len() == x.len() / 2 + 1 {
+    cyclic_forward(p, mut work, x, mut z)
+}
+
 priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex])
     requires p.first >= 3 && p.first <= 7
     requires work.len() > 31 && work.len() <= 8192
@@ -232,6 +252,8 @@ priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex
     emit_folded(p.first, work, p.cycle.slot, mut z)
 }
 
+/// In the dispatching frame, its loops would reload slices from the stack.
+@inline(never)
 priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7
     requires work.len() > 31 && work.len() <= 8192

@@ -264,7 +264,7 @@ def single_lib(source: str) -> str:
         "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
             """@inline(never)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && prefer_whole(work.len()) { oct_forward_passes(stages, mut work) } else { plain_forward_passes(stages, mut work) }
+    if fft.eight_lanes() && prefer_whole(stages, work.len()) { oct_forward_passes(stages, mut work) } else { plain_forward_passes(stages, mut work) }
 }
 
 @inline(never)
@@ -273,7 +273,7 @@ priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
         "@inline(never)\npriv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {\n":
             """@inline(never)
 priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && prefer_whole(work.len()) { oct_reverse_passes(stages, mut work) } else { plain_reverse_passes(stages, mut work) }
+    if fft.eight_lanes() && prefer_whole(stages, work.len()) { oct_reverse_passes(stages, mut work) } else { plain_reverse_passes(stages, mut work) }
 }
 
 @inline(never)

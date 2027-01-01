@@ -162,7 +162,11 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f64], mut bins
         }
         .Short(w) => short_forward(w, input, mut bins)
         .Folded(p) => folded_forward(p, mut work, input, mut bins)
-        .Cyclic(p) => cyclic_forward(p, mut work, input, mut bins)
+        .Cyclic(p) => {
+            // Only f64 rows gain from the separate frame.
+            if std.mem.size_of<f64>() == 8 { long_cyclic_forward(p, mut work, input, mut bins) }
+            else { cyclic_forward(p, mut work, input, mut bins) }
+        }
         .Paired(p) => pairs_forward(p.opening, p.roots, mut work, input, mut bins)
     }
 }
@@ -176,7 +180,10 @@ priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut o
         }
         .Smooth(p) => smooth_inverse(p, mut work, bins, mut output)
         .Short(w) => short_inverse(w, bins, mut output)
-        .Folded(p) => folded_inverse(p, mut work, bins, mut output)
+        .Folded(p) => {
+            if output.len() >= 160 { long_folded_inverse(p, mut work, bins, mut output) }
+            else { folded_inverse(p, mut work, bins, mut output) }
+        }
         .Cyclic(p) => cyclic_inverse(p, mut work, bins, mut output)
         .Paired(p) => pairs_inverse(p.opening, p.roots, mut work, bins, mut output)
     }

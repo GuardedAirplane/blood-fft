@@ -77,16 +77,18 @@ priv fn transform_complex(axes: [GridAxis], mut line: [Complex], mut work: Scrat
 /// A dense leading axis can feed the packet workspace straight from
 /// the caller. Read the whole row before writing any result, including
 /// in-place execution. Conjugation and inverse scaling ride on the I/O.
-priv fn complex_row(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f64)
+@inline(always)
+priv fn complex_row(net: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f64)
     requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
-    if fft is .Binary(p) {
+    if net is .Binary(p) {
         if src.is_empty() { visit_groups(p.order, mut w, [], dst, false, inverse) }
         else { visit_groups(p.order, mut w, [], src, false, inverse) }
         finish_packed(mut w, p.twiddles)
-    } else if fft is .Packets(p) {
+    } else if net is .Packets(p) {
         if src.is_empty() { packet_transform(p, dst, mut w, inverse) }
         else { packet_transform(p, src, mut w, inverse) }
     }
+    if fft.plain_loads() { return store_row(w, mut dst, inverse, gain) }
     if inverse {
         let by = std.simd.f64x4.splat(gain / dst.len().to_f64())
         for j in 0..w.len() {
@@ -104,10 +106,28 @@ priv fn complex_row(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Qu
     }
 }
 
+/// Apple cores can only load a whole vector quickly if it was also stored
+/// whole. LLVM stores these bins that way if the scaling comes after the real
+/// and imaginary parts are interleaved.
+@inline(always)
+priv fn store_row(w: [Quad], mut dst: [Complex], inverse: bool, gain: f64) requires dst.len() == w.len() * 4 {
+    let by = if inverse { gain / dst.len().to_f64() } else { gain }
+    let turn = if inverse { pick(by, -by, by, -by) } else { std.simd.f64x4.splat(by) }
+    for j in 0..w.len() {
+        let t = w[j]
+        let u = pick(t.re.lane(0), t.im.lane(0), t.re.lane(1), t.im.lane(1)) * turn
+        let v = pick(t.re.lane(2), t.im.lane(2), t.re.lane(3), t.im.lane(3)) * turn
+        dst[4 * j] = Complex { re: u.lane(0), im: u.lane(1) }
+        dst[4 * j + 1] = Complex { re: u.lane(2), im: u.lane(3) }
+        dst[4 * j + 2] = Complex { re: v.lane(0), im: v.lane(1) }
+        dst[4 * j + 3] = Complex { re: v.lane(2), im: v.lane(3) }
+    }
+}
+
 @inline(never)
-priv fn framed_complex_row(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f64)
+priv fn framed_complex_row(net: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f64)
     requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
-    complex_row(fft, src, mut dst, mut w, inverse, gain)
+    complex_row(net, src, mut dst, mut w, inverse, gain)
 }
 
 /// On x86 the loops need the registers that the caller's layouts would hold.
@@ -115,7 +135,7 @@ priv fn framed_complex_row(fft: Network, src: [Complex], mut dst: [Complex], mut
 @inline(always)
 priv fn complex_packets(net: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f64)
     requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
-    if std.os.target() is .MacOs || std.os.target() is .Wasm { complex_row(net, src, mut dst, mut w, inverse, gain) }
+    if fft.plain_loads() { complex_row(net, src, mut dst, mut w, inverse, gain) }
     else { framed_complex_row(net, src, mut dst, mut w, inverse, gain) }
 }
 

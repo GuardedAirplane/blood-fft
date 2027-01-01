@@ -55,6 +55,20 @@ priv fn oct(a: Quad, b: Quad) -> Oct {
     Oct { re: together(a.re, b.re), im: together(a.im, b.im) }
 }
 
+/// `oct` for packets that come straight from memory. Joining them as pairs
+/// keeps LLVM from merging the loads with a transpose, one lane at a time.
+@inline(always)
+priv fn oct_of(a: Quad, b: Quad) -> Oct {
+    Oct { re: joined_pairs(a.re, b.re), im: joined_pairs(a.im, b.im) }
+}
+
+@inline(always)
+priv fn joined_pairs(a: simd<f32, 4>, b: simd<f32, 4>) -> simd<f32, 8> {
+    let p = lane_pairs(a)
+    let q = lane_pairs(b)
+    single_lanes(std.simd.f64x4.from_array([p.lane(0), p.lane(1), q.lane(0), q.lane(1)]))
+}
+
 @inline(always)
 priv fn Oct.split(q: Oct) -> (Quad, Quad) {
     let a = halves(q.re)
@@ -368,11 +382,59 @@ priv fn open_pair(x: [f32], at0: u64, at1: u64, mut work: [Oct], i: u64, groups:
     work[i + 3 * groups + 1].im = i7
 }
 
+/// Open groups `start..` of an even number, two at a time.
+@inline(always)
+priv fn open_even(p: Wide, input: [f32], line: [Complex], mut work: [Oct], start: u64, padded: bool)
+    requires work.len() == 4 * p.order.len() && input.len() + 2 * line.len() == 16 * work.len() {
+    let h = work.len()
+    let groups = p.order.len()
+    let i = start
+    while i < groups {
+        let at0 = p.order[i]
+        let at1 = p.order[i + 1]
+        assert at0 < groups && at1 < groups
+        let (r0, r1, r2, r3, r4, r5, r6, r7) = load_eight_pair(input, line, 4 * at0, 4 * at1, h, padded)
+        let (p0, p1, p2, p3) = oct_rows(r0, r1, r2, r3)
+        let (q0, q1, q2, q3) = oct_rows(r4, r5, r6, r7)
+        let (a0, b0) = p0.split()
+        let (e0, f0) = q0.split()
+        work[i] = oct(a0, e0)
+        work[i + 1] = oct(b0, f0)
+        let (a1, b1) = p1.split()
+        let (e1, f1) = q1.split()
+        work[i + groups] = oct(a1, e1)
+        work[i + 1 + groups] = oct(b1, f1)
+        let (a2, b2) = p2.split()
+        let (e2, f2) = q2.split()
+        work[i + 2 * groups] = oct(a2, e2)
+        work[i + 1 + 2 * groups] = oct(b2, f2)
+        let (a3, b3) = p3.split()
+        let (e3, f3) = q3.split()
+        work[i + 3 * groups] = oct(a3, e3)
+        work[i + 1 + 3 * groups] = oct(b3, f3)
+        i += 2
+    }
+}
+
+/// Its own function, so that `compute` keeps its registers for shorter rows.
+@inline(never)
+priv fn open_long(p: Wide, input: [f32], mut work: [Oct], padded: bool)
+    requires work.len() == 4 * p.order.len() && input.len() == 16 * work.len() {
+    open_even(p, input, [], mut work, 0, padded)
+}
+
 @inline(always)
 priv fn Wide.compute(p: Wide, input: [f32], line: [Complex], mut work: [Oct], padded: bool = false)
     requires work.len() == 4 * p.order.len() && input.len() + 2 * line.len() == 16 * work.len() {
     let h = work.len()
     let groups = p.order.len()
+    // The whole-width loads of `open_pair` often straddle two cache lines.
+    // Beyond the nearest cache that costs more than it saves, unless half the
+    // lanes would idle.
+    if line.is_empty() && groups >= 128 && groups % 2 == 0 {
+        open_long(p, input, mut work, padded)
+        return wide_stages(p, mut work)
+    }
     let start = 0u64
     if line.is_empty() {
         while start + 1 < groups {
@@ -381,32 +443,7 @@ priv fn Wide.compute(p: Wide, input: [f32], line: [Complex], mut work: [Oct], pa
         }
     }
     if groups % 2 == 0 {
-        let i = start
-        while i < groups {
-            let at0 = p.order[i]
-            let at1 = p.order[i + 1]
-            assert at0 < groups && at1 < groups
-            let (r0, r1, r2, r3, r4, r5, r6, r7) = load_eight_pair(input, line, 4 * at0, 4 * at1, h, padded)
-            let (p0, p1, p2, p3) = oct_rows(r0, r1, r2, r3)
-            let (q0, q1, q2, q3) = oct_rows(r4, r5, r6, r7)
-            let (a0, b0) = p0.split()
-            let (e0, f0) = q0.split()
-            work[i] = oct(a0, e0)
-            work[i + 1] = oct(b0, f0)
-            let (a1, b1) = p1.split()
-            let (e1, f1) = q1.split()
-            work[i + groups] = oct(a1, e1)
-            work[i + 1 + groups] = oct(b1, f1)
-            let (a2, b2) = p2.split()
-            let (e2, f2) = q2.split()
-            work[i + 2 * groups] = oct(a2, e2)
-            work[i + 1 + 2 * groups] = oct(b2, f2)
-            let (a3, b3) = p3.split()
-            let (e3, f3) = q3.split()
-            work[i + 3 * groups] = oct(a3, e3)
-            work[i + 1 + 3 * groups] = oct(b3, f3)
-            i += 2
-        }
+        open_even(p, input, line, mut work, start, padded)
     } else {
         for i in start..groups {
             let at = p.order[i]
@@ -1051,6 +1088,74 @@ priv fn transpose_halves(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: s
      single_lanes(std.simd.f64x4.from_array([q.lane(1), s.lane(1), q.lane(3), s.lane(3)])))
 }
 
+/// `rows` with one packet in each register. Pairs move first: the change of
+/// lane type next to the loads keeps LLVM from splitting them in two.
+@inline(always)
+priv fn whole_rows(a: Quad, b: Quad, c: Quad, d: Quad)
+    -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let (p, q, r, s) = (paired_lanes(both(a)), paired_lanes(both(b)), paired_lanes(both(c)), paired_lanes(both(d)))
+    let u = single_lanes(std.simd.f64x4.from_array([p.lane(0), q.lane(0), p.lane(2), q.lane(2)]))
+    let v = single_lanes(std.simd.f64x4.from_array([p.lane(1), q.lane(1), p.lane(3), q.lane(3)]))
+    let w = single_lanes(std.simd.f64x4.from_array([r.lane(0), s.lane(0), r.lane(2), s.lane(2)]))
+    let x = single_lanes(std.simd.f64x4.from_array([r.lane(1), s.lane(1), r.lane(3), s.lane(3)]))
+    (pick8(u.lane(0), u.lane(2), w.lane(0), w.lane(2), u.lane(4), u.lane(6), w.lane(4), w.lane(6)),
+     pick8(u.lane(1), u.lane(3), w.lane(1), w.lane(3), u.lane(5), u.lane(7), w.lane(5), w.lane(7)),
+     pick8(v.lane(0), v.lane(2), x.lane(0), x.lane(2), v.lane(4), v.lane(6), x.lane(4), x.lane(6)),
+     pick8(v.lane(1), v.lane(3), x.lane(1), x.lane(3), v.lane(5), v.lane(7), x.lane(5), x.lane(7)))
+}
+
+/// Four points as they lie in memory.
+@inline(always)
+priv fn whole_points(samples: [f32], bins: [Complex], i: u64) -> simd<f32, 8> {
+    if !samples.is_empty() { return std.simd.f32x8.load_slice(samples, 2 * i) }
+    let z = bins[i..i + 4]
+    pick8(z[0].re, z[0].im, z[1].re, z[1].im, z[2].re, z[2].im, z[3].re, z[3].im)
+}
+
+/// Four rows of adjacent points become four packets, one in each register.
+/// See `transpose_halves` for the change of lane type.
+@inline(always)
+priv fn whole_columns(a: simd<f32, 8>, b: simd<f32, 8>, c: simd<f32, 8>, d: simd<f32, 8>)
+    -> (simd<f32, 8>, simd<f32, 8>, simd<f32, 8>, simd<f32, 8>) {
+    let p = paired_lanes(pick8(a.lane(0), b.lane(0), a.lane(1), b.lane(1), a.lane(4), b.lane(4), a.lane(5), b.lane(5)))
+    let q = paired_lanes(pick8(a.lane(2), b.lane(2), a.lane(3), b.lane(3), a.lane(6), b.lane(6), a.lane(7), b.lane(7)))
+    let r = paired_lanes(pick8(c.lane(0), d.lane(0), c.lane(1), d.lane(1), c.lane(4), d.lane(4), c.lane(5), d.lane(5)))
+    let s = paired_lanes(pick8(c.lane(2), d.lane(2), c.lane(3), d.lane(3), c.lane(6), d.lane(6), c.lane(7), d.lane(7)))
+    let u = single_lanes(std.simd.f64x4.from_array([p.lane(0), r.lane(0), p.lane(2), r.lane(2)]))
+    let v = single_lanes(std.simd.f64x4.from_array([p.lane(1), r.lane(1), p.lane(3), r.lane(3)]))
+    let w = single_lanes(std.simd.f64x4.from_array([q.lane(0), s.lane(0), q.lane(2), s.lane(2)]))
+    let x = single_lanes(std.simd.f64x4.from_array([q.lane(1), s.lane(1), q.lane(3), s.lane(3)]))
+    (low_halves(u, v), low_halves(w, x), high_halves(u, v), high_halves(w, x))
+}
+
+/// `spread_known` in whole registers from load to store. The next pass reads
+/// whole packets, and would wait for one that was stored in two halves.
+@inline(always)
+priv fn whole_spread(order: [u64], input: [f32], bins: [Complex], mut work: [Quad], inverse: bool)
+    requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
+    let n = order.len()
+    let turn = pick8(1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0)
+    for block in 0..(n + 3) / 4 {
+        let k = std.num.min(4 * block, n - 4)
+        let a = whole_points(input, bins, k)
+        let b = whole_points(input, bins, k + n)
+        let c = whole_points(input, bins, k + 2 * n)
+        let d = whole_points(input, bins, k + 3 * n)
+        if inverse { a = a * turn; b = b * turn; c = c * turn; d = d * turn }
+        let even = a + c
+        let odd = a - c
+        let sum = b + d
+        let t = b - d
+        let diff = pick8(t.lane(1), t.lane(0), t.lane(3), t.lane(2), t.lane(5), t.lane(4), t.lane(7), t.lane(6))
+        let (p, q, r, s) = whole_columns(even + sum, std.simd.f32x8.fma(diff, turn, odd),
+                                         even - sum, std.simd.f32x8.fma(-diff, turn, odd))
+        work[order[k]] = halves(p)
+        work[order[k + 1]] = halves(q)
+        work[order[k + 2]] = halves(r)
+        work[order[k + 3]] = halves(s)
+    }
+}
+
 @inline(always)
 priv fn low_halves(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> {
     pick8(a.lane(0), a.lane(1), a.lane(2), a.lane(3), b.lane(0), b.lane(1), b.lane(2), b.lane(3))
@@ -1562,36 +1667,6 @@ priv fn oct_join(mut x: [Quad], twiddles: [Factors]) requires x.len() == 4 * twi
 }
 
 @inline(always)
-priv fn oct_combine(mut x: [Quad], twiddles: [Factors]) {
-    let span = twiddles.len()
-    let size = 4 * span
-    let base = 0u64
-    if size <= 256 {
-        while base + 2 * size <= x.len() {
-            let p0 = base
-            let p1 = base + size
-            for k in 0..span {
-                let w = twiddles[k]
-                let a = oct(x[p0 + k], x[p1 + k])
-                let d = oct(x[p0 + k + 3 * span], x[p1 + k + 3 * span]).mul(oct_dup(w.d))
-                let c = oct(x[p0 + k + 2 * span], x[p1 + k + 2 * span]).mul(oct_dup(w.c))
-                let b = oct(x[p0 + k + span], x[p1 + k + span]).mul(oct_dup(w.b))
-                let (y0, y1, y2, y3) = oct_radix4(a, b, c, d)
-                oct_store_two(y0, mut x, p0 + k, p1 + k)
-                oct_store_two(y1, mut x, p0 + k + span, p1 + k + span)
-                oct_store_two(y2, mut x, p0 + k + 2 * span, p1 + k + 2 * span)
-                oct_store_two(y3, mut x, p0 + k + 3 * span, p1 + k + 3 * span)
-            }
-            base += 2 * size
-        }
-    }
-    while base < x.len() {
-        oct_join(mut x[base..base + size], twiddles)
-        base += size
-    }
-}
-
-@inline(always)
 priv fn oct_divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len() {
     let span = w.len()
     let high = x.len() - span
@@ -1618,140 +1693,6 @@ priv fn oct_divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.l
         x[k + low] = b.times(w[k].b)
         x[k + mid] = c.times(w[k].c)
         x[k + high] = d.times(w[k].d)
-    }
-}
-
-@inline(always)
-priv fn oct_divide_four_all(mut work: [Quad], w: [Factors]) {
-    let span = w.len()
-    let width = 4 * span
-    let start = 0u64
-    if width <= 256 {
-        while start + 2 * width <= work.len() {
-            let p0 = start
-            let p1 = start + width
-            for k in 0..span {
-                let f = w[k]
-                let (a, b, c, d) = oct_radix4(
-                    oct(work[p0 + k], work[p1 + k]),
-                    oct(work[p0 + k + span], work[p1 + k + span]),
-                    oct(work[p0 + k + 2 * span], work[p1 + k + 2 * span]),
-                    oct(work[p0 + k + 3 * span], work[p1 + k + 3 * span]))
-                oct_store_two(a, mut work, p0 + k, p1 + k)
-                oct_store_two(b.mul(oct_dup(f.b)), mut work, p0 + k + span, p1 + k + span)
-                oct_store_two(c.mul(oct_dup(f.c)), mut work, p0 + k + 2 * span, p1 + k + 2 * span)
-                oct_store_two(d.mul(oct_dup(f.d)), mut work, p0 + k + 3 * span, p1 + k + 3 * span)
-            }
-            start += 2 * width
-        }
-    }
-    while start < work.len() {
-        oct_divide_four(mut work[start..start + width], w)
-        start += width
-    }
-}
-
-@inline(always)
-priv fn oct_packet_two(mut x: [Quad], w: [Quad], reverse: bool) requires x.len() == 2 * w.len() {
-    let n = w.len()
-    let right = x.len() - n
-    let k = 0u64
-    while k + 2 <= n {
-        let tw = oct(w[k], w[k + 1])
-        let a = oct(x[k], x[k + 1])
-        let b = turn8(oct(x[k + right], x[k + 1 + right]), tw, !reverse)
-        oct_put_pair(a.add(b), mut x, k)
-        oct_put_pair(turn8(a.sub(b), tw, reverse), mut x, k + right)
-        k += 2
-    }
-    if k < n {
-        let a = x[k]
-        let b = rotated(x[k + right], w[k], !reverse)
-        x[k] = a.plus(b)
-        x[k + right] = rotated(a.minus(b), w[k], reverse)
-    }
-}
-
-@inline(always)
-priv fn oct_packet_two_all(mut work: [Quad], w: [Quad], reverse: bool) {
-    let n = w.len()
-    let width = 2 * n
-    let start = 0u64
-    if width <= 256 {
-        while start + 2 * width <= work.len() {
-            let p0 = start
-            let p1 = start + width
-            for k in 0..n {
-                let tw = oct_dup(w[k])
-                let a = oct(work[p0 + k], work[p1 + k])
-                let b = turn8(oct(work[p0 + k + n], work[p1 + k + n]), tw, !reverse)
-                oct_store_two(a.add(b), mut work, p0 + k, p1 + k)
-                oct_store_two(turn8(a.sub(b), tw, reverse), mut work, p0 + k + n, p1 + k + n)
-            }
-            start += 2 * width
-        }
-    }
-    while start < work.len() {
-        oct_packet_two(mut work[start..start + width], w, reverse)
-        start += width
-    }
-}
-
-@inline(always)
-priv fn oct_packet_three(mut x: [Quad], w: [ThreeFactors], reverse: bool) requires x.len() == 3 * w.len() {
-    let n = w.len()
-    let at2 = x.len() - n
-    let at1 = at2 - n
-    let k = 0u64
-    while k + 2 <= n {
-        let wb = oct(w[k].b, w[k + 1].b)
-        let wc = oct(w[k].c, w[k + 1].c)
-        let a = oct(x[k], x[k + 1])
-        let b = turn8(oct(x[k + at1], x[k + 1 + at1]), wb, !reverse)
-        let c = turn8(oct(x[k + at2], x[k + 1 + at2]), wc, !reverse)
-        let (y0, y1, y2) = oct_radix3(a, b, c)
-        oct_put_pair(y0, mut x, k)
-        oct_put_pair(turn8(y1, wb, reverse), mut x, k + at1)
-        oct_put_pair(turn8(y2, wc, reverse), mut x, k + at2)
-        k += 2
-    }
-    if k < n {
-        let a = x[k]
-        let b = rotated(x[k + at1], w[k].b, !reverse)
-        let c = rotated(x[k + at2], w[k].c, !reverse)
-        let (y0, y1, y2) = three(a, b, c)
-        x[k] = y0
-        x[k + at1] = rotated(y1, w[k].b, reverse)
-        x[k + at2] = rotated(y2, w[k].c, reverse)
-    }
-}
-
-@inline(always)
-priv fn oct_packet_three_all(mut work: [Quad], w: [ThreeFactors], reverse: bool) {
-    let n = w.len()
-    let width = 3 * n
-    let start = 0u64
-    if width <= 256 {
-        while start + 2 * width <= work.len() {
-            let p0 = start
-            let p1 = start + width
-            for k in 0..n {
-                let wb = oct_dup(w[k].b)
-                let wc = oct_dup(w[k].c)
-                let a = oct(work[p0 + k], work[p1 + k])
-                let b = turn8(oct(work[p0 + k + n], work[p1 + k + n]), wb, !reverse)
-                let c = turn8(oct(work[p0 + k + 2 * n], work[p1 + k + 2 * n]), wc, !reverse)
-                let (y0, y1, y2) = oct_radix3(a, b, c)
-                oct_store_two(y0, mut work, p0 + k, p1 + k)
-                oct_store_two(turn8(y1, wb, reverse), mut work, p0 + k + n, p1 + k + n)
-                oct_store_two(turn8(y2, wc, reverse), mut work, p0 + k + 2 * n, p1 + k + 2 * n)
-            }
-            start += 2 * width
-        }
-    }
-    while start < work.len() {
-        oct_packet_three(mut work[start..start + width], w, reverse)
-        start += width
     }
 }
 
@@ -1912,76 +1853,34 @@ priv fn oct_visit_groups(order: [u64], mut to: [Quad], input: [f32])
 }
 
 @inline(always)
-priv fn oct_spread_four(order: [u64], input: [f32], mut work: [Quad])
-    requires order.len() >= 4 && work.len() == order.len() && input.len() == 8 * order.len() {
-    let n = order.len()
-    let blocks = (n + 3) / 4
-    let block = 0u64
-    while block + 2 <= blocks {
-        let k0 = std.num.min(4 * block, n - 4)
-        let k1 = std.num.min(4 * (block + 1), n - 4)
-        let (a, b, c, d) = oct_radix4(
-            oct_read_pair(input, k0, k1),
-            oct_read_pair(input, k0 + n, k1 + n),
-            oct_read_pair(input, k0 + 2 * n, k1 + 2 * n),
-            oct_read_pair(input, k0 + 3 * n, k1 + 3 * n))
-        let (p, q, r, s) = oct_rows(a, b, c, d)
-        oct_store_two(p, mut work, order[k0], order[k1])
-        oct_store_two(q, mut work, order[k0 + 1], order[k1 + 1])
-        oct_store_two(r, mut work, order[k0 + 2], order[k1 + 2])
-        oct_store_two(s, mut work, order[k0 + 3], order[k1 + 3])
-        block += 2
-    }
-    if block < blocks {
-        let k = std.num.min(4 * block, n - 4)
-        let (a, b, c, d) = four(read_group(input, [], k, false), read_group(input, [], k + n, false),
-                                read_group(input, [], k + 2 * n, false), read_group(input, [], k + 3 * n, false))
-        let (p, q, r, s) = rows(a, b, c, d)
-        work[order[k]] = p
-        work[order[k + 1]] = q
-        work[order[k + 2]] = r
-        work[order[k + 3]] = s
-    }
-}
-
-@inline(always)
 priv fn oct_store_out_two(z: Oct, mut out: [f32], at0: u64, at1: u64) {
     let (a, b) = z.split()
     PacketOutput.store(a, mut out, at0)
     PacketOutput.store(b, mut out, at1)
 }
 
+/// Out of line, this compiles to the same loops whatever surrounds the call.
+@inline(never)
 priv fn oct_close_packets(work: [Quad], order: [u64], mut output: [f32])
     requires output.len() == 8 * work.len() && work.len() % 4 == 0 {
     let q = work.len() / 4
     if work.len() == 4 * order.len() {
+        // With one packet in each register nothing crosses between halves
+        // until the store, and the loop needs no spills.
         let step = output.len() / 4
-        let i = 0u64
-        while i + 2 <= order.len() {
-            let at0 = 8 * order[i]
-            let at1 = 8 * order[i + 1]
-            assert at0 + 8 <= step && at1 + 8 <= step
-            let (p, r0, r1, s) = oct_rows(
-                oct(work[i], work[i + 1]),
-                oct(work[i + q], work[i + 1 + q]),
-                oct(work[i + 2 * q], work[i + 1 + 2 * q]),
-                oct(work[i + 3 * q], work[i + 1 + 3 * q]))
-            let (a, b, c, d) = oct_radix4(p, r0, r1, s)
-            oct_store_out_two(a, mut output, at0, at1)
-            oct_store_out_two(b, mut output, at0 + step, at1 + step)
-            oct_store_out_two(c, mut output, at0 + 2 * step, at1 + 2 * step)
-            oct_store_out_two(d, mut output, at0 + 3 * step, at1 + 3 * step)
-            i += 2
-        }
-        if i < order.len() {
+        for i in 0..order.len() {
             let at = 8 * order[i]
             assert at + 8 <= step
-            let (p, r0, r1, s) = inverse_rows(work, i)
-            let (a, b, c, d) = four(p, r0, r1, s)
-            PacketOutput.store(a, mut output, at)
-            PacketOutput.store(b, mut output, at + step)
-            PacketOutput.store(c, mut output, at + 2 * step)
-            PacketOutput.store(d, mut output, at + 3 * step)
+            let (p, r0, r1, s) = whole_rows(work[i], work[i + q], work[i + 2 * q], work[i + 3 * q])
+            let even = p + r1
+            let odd = p - r1
+            let sum = r0 + s
+            let diff = halves(r0 - s)
+            let turned = together(diff.im, -diff.re)
+            PacketOutput.store(halves(even + sum), mut output, at)
+            PacketOutput.store(halves(odd + turned), mut output, at + step)
+            PacketOutput.store(halves(even - sum), mut output, at + 2 * step)
+            PacketOutput.store(halves(odd - turned), mut output, at + 3 * step)
         }
         return
     }
@@ -1995,15 +1894,15 @@ priv fn oct_close_packets(work: [Quad], order: [u64], mut output: [f32])
         let i0 = 2 * i
         let i1 = 2 * (i + 1)
         let (p, r0, r1, s) = oct_rows(
-            oct(work[i0], work[i1]),
-            oct(work[i0 + q], work[i1 + q]),
-            oct(work[i0 + 2 * q], work[i1 + 2 * q]),
-            oct(work[i0 + 3 * q], work[i1 + 3 * q]))
+            oct_of(work[i0], work[i1]),
+            oct_of(work[i0 + q], work[i1 + q]),
+            oct_of(work[i0 + 2 * q], work[i1 + 2 * q]),
+            oct_of(work[i0 + 3 * q], work[i1 + 3 * q]))
         let (t, u, v, w) = oct_rows(
-            oct(work[i0 + 1], work[i1 + 1]),
-            oct(work[i0 + 1 + q], work[i1 + 1 + q]),
-            oct(work[i0 + 1 + 2 * q], work[i1 + 1 + 2 * q]),
-            oct(work[i0 + 1 + 3 * q], work[i1 + 1 + 3 * q]))
+            oct_of(work[i0 + 1], work[i1 + 1]),
+            oct_of(work[i0 + 1 + q], work[i1 + 1 + q]),
+            oct_of(work[i0 + 1 + 2 * q], work[i1 + 1 + 2 * q]),
+            oct_of(work[i0 + 1 + 3 * q], work[i1 + 1 + 3 * q]))
         let (a, b, c, d, e, f, g, h) = oct_radix8(p, r0, r1, s, t, u, v, w)
         oct_store_out_two(a, mut output, at0, at1)
         oct_store_out_two(b, mut output, at0 + step, at1 + step)
@@ -2032,6 +1931,8 @@ priv fn oct_close_packets(work: [Quad], order: [u64], mut output: [f32])
     }
 }
 
+/// Every radix runs in a function of its own, one packet per register. The
+/// loops then need no spills, and no load waits for an unrelated store.
 @inline(always)
 priv fn oct_row_passes(stages: [PacketStage], mut work: [Quad], reverse: bool) {
     for i in 0..stages.len() {
@@ -2039,25 +1940,11 @@ priv fn oct_row_passes(stages: [PacketStage], mut work: [Quad], reverse: bool) {
         match stages[k] {
             .Bare(r, roots) => bare_pass(r, roots, mut work)
             .Paired(p) => paired_pass(p, mut work, reverse)
-            .Two(w) => oct_packet_two_all(mut work, w, reverse)
-            .Three(w) => oct_packet_three_all(mut work, w, reverse)
-            .Four(w) => { if reverse { oct_divide_four_all(mut work, w) } else { oct_combine(mut work, w) } }
-            .Five(w) => {
-                let width = 5 * w.len()
-                let start = 0u64
-                while start < work.len() {
-                    whole_packet_five(mut work[start..start + width], w, reverse)
-                    start += width
-                }
-            }
-            .Seven(w) => {
-                let width = 7 * w.len()
-                let start = 0u64
-                while start < work.len() {
-                    whole_packet_seven(mut work[start..start + width], w, reverse)
-                    start += width
-                }
-            }
+            .Two(w) => { if reverse { whole_twos_inverse(mut work, w) } else { whole_twos_forward(mut work, w) } }
+            .Three(w) => { if reverse { whole_threes_inverse(mut work, w) } else { whole_threes_forward(mut work, w) } }
+            .Four(w) => { if reverse { whole_fours_inverse(mut work, w) } else { whole_fours_forward(mut work, w) } }
+            .Five(w) => { if reverse { whole_fives_inverse(mut work, w) } else { whole_fives_forward(mut work, w) } }
+            .Seven(w) => { if reverse { whole_sevens_inverse(mut work, w) } else { whole_sevens_forward(mut work, w) } }
         }
     }
 }
@@ -2306,23 +2193,10 @@ priv fn oct_close_pairs(order: [u64], r: u64, roots: [Complex], work: [Quad], mu
     }
 }
 
-/// Passes inside folded rows, prime cycles and convolutions gain from whole
-/// packets in their radix-5 and radix-7 stages. Without one, or in a short
-/// pass, the four-lane stages are as fast or faster. Padded columns make the
-/// packet count a poor guide to the radices.
-@inline(always)
-priv fn prefer_whole(stages: [PacketStage], packets: u64) -> bool {
-    if packets < 48 { return false }
-    for stage in stages {
-        if stage is .Five(_) || stage is .Seven(_) { return true }
-    }
-    false
-}
-
 /// `smooth_transform` for a whole row, two packets at a time.
 priv fn oct_smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
     if p.final.is_empty() {
-        oct_spread_four(p.order, input, mut work)
+        whole_spread(p.order, input, [], mut work, false)
         oct_forward_passes(p.stages, mut work)
         return
     }
@@ -2519,8 +2393,8 @@ priv fn wide_lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
         let rev0 = w.len() - 1 - i
         let other0 = 4 * rev0 + 1
         let (a, b, c, d) = oct_rows(
-            oct(src[k], src[k + 4]), oct(src[k + 1], src[k + 5]),
-            oct(src[k + 2], src[k + 6]), oct(src[k + 3], src[k + 7]))
+            oct_of(src[k], src[k + 4]), oct_of(src[k + 1], src[k + 5]),
+            oct_of(src[k + 2], src[k + 6]), oct_of(src[k + 3], src[k + 7]))
         let w0 = w[i]
         let w1 = w[i + 1]
         let (x, y, z, t) = oct_radix4(a, b.mul(oct(w0.b, w1.b)), c.mul(oct(w0.c, w1.c)), d.mul(oct(w0.d, w1.d)))
@@ -3525,7 +3399,7 @@ priv fn wide_block_open(x: [f32], order: [u64], mut to: [Quad])
         assert start < quarter
         let j = 4 * start
         let (a0, a1, a2, a3, b0, b1, b2, b3) = load_eight(x, [], j, e, false, false)
-        let (r0, r1, r2, r3) = oct_rows(oct(a0, b0), oct(a1, b1), oct(a2, b2), oct(a3, b3))
+        let (r0, r1, r2, r3) = oct_rows(oct_of(a0, b0), oct_of(a1, b1), oct_of(a2, b2), oct_of(a3, b3))
         let at = 2 * i
         put_wide_block(mut to, at, r0)
         put_wide_block(mut to, at + 2 * quarter, r1)
@@ -3704,6 +3578,128 @@ priv fn whole_load(q: Quad, w: Quad, apply: bool) -> simd<f32, 8> {
     std.simd.f32x8.fma(together(-q.im, q.re), together(w.im, w.im), both(q) * together(w.re, w.re))
 }
 
+/// A radix-four stage with one packet in each register. Two groups side by
+/// side would need more registers, and spill them in some builds.
+@inline(always)
+priv fn whole_packet_four(mut x: [Quad], w: [Factors], reverse: bool) requires x.len() == 4 * w.len() {
+    let n = w.len()
+    let at3 = x.len() - n
+    let at2 = at3 - n
+    let at1 = at2 - n
+    let one = std.simd.f32x4.splat(1.0)
+    let turn = together(one, -one)
+    for k in 0..n {
+        let a = both(x[k])
+        let b = whole_load(x[k + at1], w[k].b, !reverse)
+        let c = whole_load(x[k + at2], w[k].c, !reverse)
+        let d = whole_load(x[k + at3], w[k].d, !reverse)
+        let even = a + c
+        let odd = a - c
+        let sum = b + d
+        let diff = halves(b - d)
+        let u = together(diff.im, diff.re)
+        x[k] = halves(even + sum)
+        x[k + at1] = halves(whole_turn(std.simd.f32x8.fma(u, turn, odd), w[k].b, reverse))
+        x[k + at2] = halves(whole_turn(even - sum, w[k].c, reverse))
+        x[k + at3] = halves(whole_turn(std.simd.f32x8.fma(-u, turn, odd), w[k].d, reverse))
+    }
+}
+
+@inline(never)
+priv fn whole_fours_forward(mut x: [Quad], w: [Factors]) {
+    let size = 4 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_four(mut x[base..base + size], w, false)
+        base += size
+    }
+}
+
+@inline(never)
+priv fn whole_fours_inverse(mut x: [Quad], w: [Factors]) {
+    let size = 4 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_four(mut x[base..base + size], w, true)
+        base += size
+    }
+}
+
+/// `packet_three` in the same layout.
+@inline(always)
+priv fn whole_packet_three(mut x: [Quad], w: [ThreeFactors], reverse: bool) requires x.len() == 3 * w.len() {
+    let n = w.len()
+    let at2 = x.len() - n
+    let at1 = at2 - n
+    let sine = std.simd.f32x4.splat(0.75f32.sqrt())
+    let turn = together(sine, -sine)
+    for k in 0..n {
+        let a = both(x[k])
+        let b = whole_load(x[k + at1], w[k].b, !reverse)
+        let c = whole_load(x[k + at2], w[k].c, !reverse)
+        let sum = b + c
+        let base = std.simd.f32x8.fma(sum, std.simd.f32x8.splat(-0.5), a)
+        let diff = halves(b - c)
+        let u = together(diff.im, diff.re)
+        x[k] = halves(a + sum)
+        x[k + at1] = halves(whole_turn(std.simd.f32x8.fma(u, turn, base), w[k].b, reverse))
+        x[k + at2] = halves(whole_turn(std.simd.f32x8.fma(-u, turn, base), w[k].c, reverse))
+    }
+}
+
+@inline(never)
+priv fn whole_threes_forward(mut x: [Quad], w: [ThreeFactors]) {
+    let size = 3 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_three(mut x[base..base + size], w, false)
+        base += size
+    }
+}
+
+@inline(never)
+priv fn whole_threes_inverse(mut x: [Quad], w: [ThreeFactors]) {
+    let size = 3 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_three(mut x[base..base + size], w, true)
+        base += size
+    }
+}
+
+/// `packet_two` in the same layout.
+@inline(always)
+priv fn whole_packet_two(mut x: [Quad], w: [Quad], reverse: bool) requires x.len() == 2 * w.len() {
+    let n = w.len()
+    let right = x.len() - n
+    for k in 0..n {
+        let a = both(x[k])
+        let b = whole_load(x[k + right], w[k], !reverse)
+        x[k] = halves(a + b)
+        x[k + right] = halves(whole_turn(a - b, w[k], reverse))
+    }
+}
+
+@inline(never)
+priv fn whole_twos_forward(mut x: [Quad], w: [Quad]) {
+    let size = 2 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_two(mut x[base..base + size], w, false)
+        base += size
+    }
+}
+
+@inline(never)
+priv fn whole_twos_inverse(mut x: [Quad], w: [Quad]) {
+    let size = 2 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_two(mut x[base..base + size], w, true)
+        base += size
+    }
+}
+
 /// `packet_five` with one packet in each register. Pairs of packets are slower
 /// here, because folded rows and prime cycles have many short spans.
 @inline(always)
@@ -3781,6 +3777,46 @@ priv fn whole_packet_seven(mut x: [Quad], w: [SevenFactors], reverse: bool) requ
         x[k + at4] = halves(whole_turn(y4, w[k].e, reverse))
         x[k + at5] = halves(whole_turn(y5, w[k].f, reverse))
         x[k + at6] = halves(whole_turn(y6, w[k].g, reverse))
+    }
+}
+
+@inline(never)
+priv fn whole_fives_forward(mut x: [Quad], w: [FiveFactors]) {
+    let size = 5 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_five(mut x[base..base + size], w, false)
+        base += size
+    }
+}
+
+@inline(never)
+priv fn whole_fives_inverse(mut x: [Quad], w: [FiveFactors]) {
+    let size = 5 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_five(mut x[base..base + size], w, true)
+        base += size
+    }
+}
+
+@inline(never)
+priv fn whole_sevens_forward(mut x: [Quad], w: [SevenFactors]) {
+    let size = 7 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_seven(mut x[base..base + size], w, false)
+        base += size
+    }
+}
+
+@inline(never)
+priv fn whole_sevens_inverse(mut x: [Quad], w: [SevenFactors]) {
+    let size = 7 * w.len()
+    let base = 0u64
+    while base < x.len() {
+        whole_packet_seven(mut x[base..base + size], w, true)
+        base += size
     }
 }
 

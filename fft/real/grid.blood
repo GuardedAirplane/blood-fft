@@ -607,11 +607,19 @@ priv fn GridAxis.base(d: GridAxis, index: u64) -> u64 {
 
 priv fn GridAxis.gather(d: GridAxis, index: u64, input: [Complex], mut line: [Complex]) {
     let base = d.base(index)
+    if d.stride == 1 {
+        let _ = std.slice.copy_from(mut line[..d.axis.n], input[base..])
+        return
+    }
     for k in 0..d.axis.n { line[k] = input[base + k * d.stride] }
 }
 
 priv fn GridAxis.scatter(d: GridAxis, index: u64, line: [Complex], mut out: [Complex]) {
     let base = d.base(index)
+    if d.stride == 1 {
+        let _ = std.slice.copy_from(mut out[base..], line[..d.axis.n])
+        return
+    }
     for k in 0..d.axis.n { out[base + k * d.stride] = line[k] }
 }
 

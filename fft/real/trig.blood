@@ -116,35 +116,58 @@ priv fn dual(kind: fft.Trig) -> fft.Trig {
 /// The cosine and sine sums of each frequency and its mirror. Whole packets
 /// suit the vector loop that scales or copies them next.
 @inline(always)
-priv fn hartley(bins: [Complex], mut x: [f64]) requires x.len() > 0 && bins.len() == x.len() / 2 + 1 {
+priv fn hartley(bins: [Complex], mut x: [f64], scale: f64) requires x.len() > 0 && bins.len() == x.len() / 2 + 1 {
     let n = x.len()
+    let by = std.simd.f64x4.splat(scale)
     if n % 8 == 0 && (std.mem.size_of<f64>() == 8 || n > 16) {
         let k = 0u64
         while k < n / 2 {
             let a = lane_load(bins, k)
             let b = lane_load(bins, k + 1)
-            let v = b.re + b.im
-            std.simd.f64x4.store_slice(a.re - a.im, mut x, k)
+            let v = (b.re + b.im) * by
+            std.simd.f64x4.store_slice((a.re - a.im) * by, mut x, k)
             std.simd.f64x4.store_slice(pick(v.lane(3), v.lane(2), v.lane(1), v.lane(0)), mut x, n - 4 - k)
             k += 4
         }
         return
     }
-    x[0] = bins[0].re
-    for k in 1..(n + 1) / 2 {
-        x[k] = bins[k].re - bins[k].im
-        x[n - k] = bins[k].re + bins[k].im
+    x[0] = scale * bins[0].re
+    let k = 1u64
+    while (n >= 64 || std.mem.size_of<f64>() == 4) && k + 4 <= (n + 1) / 2 {
+        let a = lane_load(bins, k)
+        let v = (a.re + a.im) * by
+        std.simd.f64x4.store_slice((a.re - a.im) * by, mut x, k)
+        std.simd.f64x4.store_slice(pick(v.lane(3), v.lane(2), v.lane(1), v.lane(0)), mut x, n - 3 - k)
+        k += 4
     }
-    if n % 2 == 0 { x[n / 2] = bins[n / 2].re }
+    for j in k..(n + 1) / 2 {
+        x[j] = scale * (bins[j].re - bins[j].im)
+        x[n - j] = scale * (bins[j].re + bins[j].im)
+    }
+    if n % 2 == 0 { x[n / 2] = scale * bins[n / 2].re }
 }
 
 /// Type I is the DFT of an even or odd reflection about sample positions.
-priv fn trig_reflection(row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool)
+priv fn trig_reflection(row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool, scale: f64)
     requires bins.len() == samples.len() / 2 + 1
     requires x.len() <= bins.len() && (!sine || x.len() < bins.len()) {
+    if !sine && x.len() == 2 {
+        let (a, b) = (x[0], x[1])
+        x[0] = scale * (a + b)
+        x[1] = scale * (a - b)
+        return
+    }
+    if !sine && x.len() == 3 {
+        let (a, b, c) = (x[0], x[1], x[2])
+        x[0] = scale * (a + c + 2.0 * b)
+        x[1] = scale * (a - c)
+        x[2] = scale * (a + c - 2.0 * b)
+        return
+    }
     let m = samples.len()
     let shift = if sine { 1u64 } else { 0u64 }
     if m >= 20 && m % 4 == 0 && x.len() + 2 * shift == bins.len() { mirror_packets(x, mut samples, sine) }
+    else if m >= 40 && x.len() + 2 * shift == bins.len() { mirror_runs(x, mut samples, sine) }
     else {
         if sine { samples[0] = 0.0; samples[m / 2] = 0.0 }
         for j in 0..x.len() {
@@ -154,7 +177,7 @@ priv fn trig_reflection(row: Engine, mut w: Workspace, mut x: [f64], mut samples
         }
     }
     engine_forward(row, mut w, samples, mut bins)
-    take_parts(bins[shift..shift + x.len()], mut x, sine)
+    take_parts(bins[shift..shift + x.len()], mut x, sine, scale)
 }
 
 /// The same extension in whole packets. Rows of 20 samples and up load four at
@@ -194,47 +217,130 @@ priv fn mirror_packets(x: [f64], mut samples: [f64], sine: bool)
     }
 }
 
-/// Copy the real parts, or the negated imaginary parts.
+/// The same extension as two straight runs, for a length that is not a whole
+/// number of packets.
+@inline(never)
+priv fn mirror_runs(x: [f64], mut samples: [f64], sine: bool)
+    requires samples.len() >= 20 && samples.len() <= 1073741824 && samples.len() % 2 == 0
+    requires x.len() == if sine { samples.len() / 2 - 1 } else { samples.len() / 2 + 1 } {
+    let m = samples.len()
+    let half = m / 2
+    samples[0] = if sine { 0.0 } else { x[0] }
+    samples[half] = if sine { 0.0 } else { x[half] }
+    let inner = if sine { x[..half - 1] } else { x[1..half] }
+    let _ = std.slice.copy_from(mut samples[1..half], inner)
+    reverse_run(inner, mut samples[half + 1..], if sine { -1.0 } else { 1.0 })
+}
+
 @inline(always)
-priv fn take_parts(bins: [Complex], mut x: [f64], sine: bool) requires bins.len() == x.len() {
+priv fn reverse_run(src: [f64], mut dst: [f64], sign: f64) requires src.len() == dst.len() {
+    for j in 0..src.len() { dst[src.len() - 1 - j] = sign * src[j] }
+}
+
+/// Scale and store the real parts, or the negated imaginary parts.
+@inline(always)
+priv fn take_parts(bins: [Complex], mut x: [f64], sine: bool, scale: f64) requires bins.len() == x.len() {
+    let gain = if sine { -scale } else { scale }
+    let by = std.simd.f64x4.splat(gain)
     let whole = x.len() / 4 * 4
     let k = 0u64
     while k < whole {
         let z = lane_load(bins, k)
-        std.simd.f64x4.store_slice(if sine { -z.im } else { z.re }, mut x, k)
+        std.simd.f64x4.store_slice((if sine { z.im } else { z.re }) * by, mut x, k)
         k += 4
     }
-    for j in whole..x.len() { x[j] = if sine { -bins[j].im } else { bins[j].re } }
+    for j in whole..x.len() { x[j] = gain * (if sine { bins[j].im } else { bins[j].re }) }
+}
+
+/// Whether the loops of types II and III use whole packets. In a short row
+/// these pay off only if they leave few samples over.
+@inline(always)
+priv fn cosine_packets(n: u64) -> bool ensures { yes => !yes || n >= 16 } {
+    let short = if std.mem.size_of<f64>() == 4 { 16u64 } else { 20 }
+    n >= 32 || (n >= short && n % 4 == 0) || (fft.plain_loads() && n >= 24)
 }
 
 /// Type II visits even samples in order and odd samples in reverse.
 /// Alternating input signs and reversing output turns cosine into sine.
-priv fn cosine(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool)
-    requires samples.len() == x.len() && bins.len() == turns.len() {
+priv fn cosine(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool, scale: f64)
+    requires samples.len() == x.len() && x.len() > 0 && x.len() <= 1073741824
+    requires bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 {
     let n = x.len()
-    for j in 0..n / 2 {
-        samples[j] = x[2 * j]
-        let odd = x[2 * j + 1]
-        samples[n - 1 - j] = if sine { -odd } else { odd }
+    let packed = cosine_packets(n)
+    if packed { cosine_open(x, mut samples, sine) }
+    else {
+        for j in 0..n / 2 {
+            samples[j] = x[2 * j]
+            let odd = x[2 * j + 1]
+            samples[n - 1 - j] = if sine { -odd } else { odd }
+        }
+        if n % 2 == 1 { samples[n / 2] = x[n - 1] }
+    }
+    engine_forward(row, mut w, samples, mut bins)
+    let gain = 2.0 * scale
+    if packed { return cosine_close(turns, bins, mut x, sine, gain) }
+    x[if sine { n - 1 } else { 0u64 }] = gain * bins[0].re
+    for j in 1..(n + 1) / 2 { cosine_pair(turns, bins, mut x, j, sine, gain) }
+    if n % 2 == 0 {
+        x[if sine { n / 2 - 1 } else { n / 2 }] = 0.5f64.sqrt() * gain * bins[n / 2].re
+    }
+}
+
+@inline(always)
+priv fn cosine_pair(turns: [Complex], bins: [Complex], mut x: [f64], j: u64, sine: bool, gain: f64)
+    requires bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 && j > 0 && j < bins.len() {
+    let n = x.len()
+    let z = bins[j].times(turns[j])
+    x[if sine { n - 1 - j } else { j }] = gain * z.re
+    x[if sine { j - 1 } else { n - j }] = -gain * z.im
+}
+
+/// The same permutation in whole packets, for the vector loads of the FFT.
+@inline(never)
+priv fn cosine_open(x: [f64], mut samples: [f64], sine: bool)
+    requires samples.len() == x.len() && x.len() >= 8 && x.len() <= 1073741824 {
+    let n = x.len()
+    let sign = std.simd.f64x4.splat(if sine { -1.0 } else { 1.0 })
+    let j = 0u64
+    while 2 * j + 8 <= n {
+        let (a, b) = (std.simd.f64x4.load_slice(x, 2 * j), std.simd.f64x4.load_slice(x, 2 * j + 4))
+        std.simd.f64x4.store_slice(pick(a.lane(0), a.lane(2), b.lane(0), b.lane(2)), mut samples, j)
+        std.simd.f64x4.store_slice(pick(b.lane(3), b.lane(1), a.lane(3), a.lane(1)) * sign, mut samples, n - 4 - j)
+        j += 4
+    }
+    for i in j..n / 2 {
+        samples[i] = x[2 * i]
+        samples[n - 1 - i] = if sine { -x[2 * i + 1] } else { x[2 * i + 1] }
     }
     if n % 2 == 1 { samples[n / 2] = x[n - 1] }
-    engine_forward(row, mut w, samples, mut bins)
-    x[if sine { n - 1 } else { 0u64 }] = 2.0 * bins[0].re
-    for j in 1..(n + 1) / 2 {
-        let mirror = n - j
-        let z = bins[j].times(turns[j])
-        x[if sine { n - 1 - j } else { j }] = 2.0 * z.re
-        x[if sine { j - 1 } else { mirror }] = -2.0 * z.im
+}
+
+/// The closing loop in whole packets, which run backward at one end of the row.
+@inline(never)
+priv fn cosine_close(turns: [Complex], bins: [Complex], mut x: [f64], sine: bool, gain: f64)
+    requires bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 && x.len() >= 8 && x.len() <= 1073741824 {
+    let n = x.len()
+    let by = std.simd.f64x4.splat(gain)
+    let j = 1u64
+    while j + 4 <= (n + 1) / 2 {
+        let z = lane_load(bins, j).times(lane_load(turns, j))
+        let (u, v) = (z.re * by, -(z.im * by))
+        let (up, down) = if sine { (v, u) } else { (u, v) }
+        let back = pick(down.lane(3), down.lane(2), down.lane(1), down.lane(0))
+        std.simd.f64x4.store_slice(up, mut x, if sine { j - 1 } else { j })
+        std.simd.f64x4.store_slice(back, mut x, if sine { n - 4 - j } else { n - 3 - j })
+        j += 4
     }
-    if n % 2 == 0 {
-        x[if sine { n / 2 - 1 } else { n / 2 }] = 2.0f64.sqrt() * bins[n / 2].re
-    }
+    for i in j..(n + 1) / 2 { cosine_pair(turns, bins, mut x, i, sine, gain) }
+    x[if sine { n - 1 } else { 0u64 }] = gain * bins[0].re
+    if n % 2 == 0 { x[if sine { n / 2 - 1 } else { n / 2 }] = 0.5f64.sqrt() * gain * bins[n / 2].re }
 }
 
 /// Undo the rotation and the permutation. The two halves of a type II
 /// result are twice the real and negative imaginary parts of each bin.
-priv fn cosine_three(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool)
-    requires x.len() > 0 && bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 {
+priv fn cosine_three(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool, gain: f64)
+    requires x.len() > 0 && x.len() <= 1073741824 && samples.len() == x.len()
+    requires bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 {
     let n = x.len()
     bins[0] = Complex { re: x[if sine { n - 1 } else { 0u64 }], im: 0.0 }
     for k in 1..bins.len() {
@@ -245,22 +351,59 @@ priv fn cosine_three(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f6
     }
     if n % 2 == 0 { bins[n / 2].im = 0.0 }
     engine_inverse(row, mut w, bins, mut samples)
-    let scale = n.to_f64()
-    for j in 0..n {
-        if j % 2 == 0 { x[j] = scale * samples[j / 2] }
-        else { x[j] = (if sine { -scale } else { scale }) * samples[n - 1 - j / 2] }
+    let scale = gain * n.to_f64()
+    let other = if sine { -scale } else { scale }
+    let j = 0u64
+    if cosine_packets(n) { j = cosine_order(samples, mut x, scale, other) }
+    for i in j..n / 2 {
+        x[2 * i] = scale * samples[i]
+        x[2 * i + 1] = other * samples[n - 1 - i]
     }
+    if n % 2 == 1 { x[n - 1] = scale * samples[n / 2] }
+}
+
+/// Alternate samples from both ends, eight at a time. Returns how many of each
+/// end are done.
+@inline(never)
+priv fn cosine_order(samples: [f64], mut x: [f64], scale: f64, other: f64) -> u64
+    requires samples.len() == x.len() && x.len() >= 8 && x.len() <= 1073741824 ensures { done => done <= x.len() / 2 } {
+    let n = x.len()
+    let (p, q) = (std.simd.f64x4.splat(scale), std.simd.f64x4.splat(other))
+    let j = 0u64
+    while 2 * j + 8 <= n {
+        weave(std.simd.f64x4.load_slice(samples, j) * p, std.simd.f64x4.load_slice(samples, n - 4 - j) * q, mut x, 2 * j)
+        j += 4
+    }
+    j
 }
 
 /// For even n, pair sample 2j with n-1-2j. The resulting half-size
 /// complex FFT needs the same exp(-i pi (j+1/8)/n) on each side.
 /// DST-IV reverses the input and changes the sign of odd outputs.
-priv fn fourth_even(a: Axis, mut w: Workspace, turns: [Complex], mut x: [f64], sine: bool)
+priv fn fourth_even(a: Axis, mut w: Workspace, turns: [Complex], mut x: [f64], sine: bool, scale: f64)
     requires x.len() > 0 && x.len() == 2 * turns.len() && x.len() <= 1073741824 && turns.len() <= w.line.len() {
     let h = turns.len()
     let end = x.len() - 1
-    // Two samples fill an f64 vector, so only long rows gain from packets.
-    let packed = if std.mem.size_of<f64>() == 4 { h >= 8 && (h % 4 == 0 || h > 16) } else { h >= 128 }
+    let gain = 2.0 * scale
+    let sign = if sine { gain } else { -gain }
+    if h == 2 {
+        // Nothing here has to pass through the workspace.
+        let (u, v) = (Complex { re: x[0], im: x[3] }, Complex { re: x[2], im: x[1] })
+        let y = (if sine { Complex { re: u.im, im: u.re } } else { u }).times(turns[0])
+        let z = (if sine { Complex { re: v.im, im: v.re } } else { v }).times(turns[1])
+        let (p, q) = (y.plus(z).times(turns[0]), y.minus(z).times(turns[1]))
+        x[0] = gain * p.re
+        x[1] = sign * q.im
+        x[2] = gain * q.re
+        x[3] = sign * p.im
+        return
+    }
+    // Two samples fill an f64 vector on Arm, and x86 has to cross between the
+    // halves of its wider ones. Short f64 rows gain only on x86, and only in
+    // whole packets.
+    let long = if fft.plain_loads() { 32u64 } else { 16 }
+    let packed = if std.mem.size_of<f64>() == 4 { h > 16 || (h >= 4 && h % 4 == 0) }
+                 else { h >= long || (!fft.plain_loads() && h >= 8 && h % 4 == 0) }
     if packed { fourth_open(turns, x, mut w.line[..h], sine) }
     else {
         for j in 0..h {
@@ -271,28 +414,70 @@ priv fn fourth_even(a: Axis, mut w: Workspace, turns: [Complex], mut x: [f64], s
         }
     }
     run_axis(a, mut w.line, mut w.scratch, false)
-    let sign = if sine { 2.0f64 } else { -2.0f64 }
-    if packed { return fourth_close(turns, w.line[..h], mut x, sign) }
-    for k in 0..h {
-        let z = w.line[k].times(turns[k])
-        x[2 * k] = 2.0 * z.re
-        x[end - 2 * k] = sign * z.im
+    if packed { return fourth_close(turns, w.line[..h], mut x, gain, sign) }
+    fourth_rest(turns, w.line[..h], mut x, gain, sign, 0)
+}
+
+/// The closing loop for the bins that are not `done` at either end. Two bins
+/// and their mirrors make a whole packet of output.
+@inline(always)
+priv fn fourth_rest(turns: [Complex], line: [Complex], mut x: [f64], gain: f64, sign: f64, done: u64)
+    requires line.len() == turns.len() && x.len() == 2 * turns.len() && x.len() <= 1073741824 && 2 * done <= turns.len() {
+    let h = turns.len()
+    if std.mem.size_of<f64>() == 8 || h < 4 {
+        for i in done..h - done {
+            let z = line[i].times(turns[i])
+            x[2 * i] = gain * z.re
+            x[x.len() - 1 - 2 * i] = sign * z.im
+        }
+        return
     }
+    let k = done
+    while k + 2 <= h - done {
+        let m = h - 2 - k
+        let (a, b) = (line[k].times(turns[k]), line[k + 1].times(turns[k + 1]))
+        let (c, d) = (line[m].times(turns[m]), line[m + 1].times(turns[m + 1]))
+        std.simd.f64x4.store_slice(pick(gain * a.re, sign * d.im, gain * b.re, sign * c.im), mut x, 2 * k)
+        k += 2
+    }
+    if k < h - done {
+        let m = h - 1 - k
+        x[2 * k] = gain * line[k].times(turns[k]).re
+        x[2 * k + 1] = sign * line[m].times(turns[m]).im
+    }
+}
+
+/// The order of four values inside a packet. An x86 register of four f64 has
+/// two halves, and combining alternate values of two registers leaves them as
+/// 0, 2, 1, 3. Working in that order saves moving values between the halves.
+@inline(always)
+priv fn near_order(v: simd<f64, 4>) -> simd<f64, 4> {
+    if std.mem.size_of<f64>() == 4 || fft.plain_loads() { return v }
+    pick(v.lane(0), v.lane(2), v.lane(1), v.lane(3))
+}
+
+@inline(always)
+priv fn near_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
+    if std.mem.size_of<f64>() == 4 || fft.plain_loads() { return lane_load(z, k) }
+    let u = -pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+    let v = -pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
+    Quad { re: pick(u.lane(0), v.lane(0), u.lane(2), v.lane(2)), im: pick(u.lane(1), v.lane(1), u.lane(3), v.lane(3)) }
 }
 
 /// The opening loop in whole packets, for the vector loads of the FFT.
 @inline(never)
 priv fn fourth_open(turns: [Complex], x: [f64], mut line: [Complex], sine: bool)
-    requires turns.len() >= 8 && x.len() == 2 * turns.len() && x.len() <= 1073741824 && line.len() == turns.len() {
+    requires turns.len() >= 4 && x.len() == 2 * turns.len() && x.len() <= 1073741824 && line.len() == turns.len() {
     let n = x.len()
     let j = 0u64
     while j + 4 <= turns.len() {
         let (a, b) = (std.simd.f64x4.load_slice(x, 2 * j), std.simd.f64x4.load_slice(x, 2 * j + 4))
         let (c, d) = (std.simd.f64x4.load_slice(x, n - 4 - 2 * j), std.simd.f64x4.load_slice(x, n - 8 - 2 * j))
-        let u = pick(a.lane(0), a.lane(2), b.lane(0), b.lane(2))
-        let v = pick(c.lane(3), c.lane(1), d.lane(3), d.lane(1))
-        let z = if sine { Quad { re: v, im: u } } else { Quad { re: u, im: v } }
-        z.times(lane_load(turns, j)).scatter(mut line, j)
+        let u = near_order(pick(a.lane(0), a.lane(2), b.lane(0), b.lane(2)))
+        let v = near_order(pick(c.lane(3), c.lane(1), d.lane(3), d.lane(1)))
+        let z = (if sine { Quad { re: v, im: u } } else { Quad { re: u, im: v } }).times(near_load(turns, j))
+        let g = if std.mem.size_of<f64>() == 4 || fft.plain_loads() { z } else { Quad { re: -z.re, im: -z.im } }
+        Quad { re: near_order(g.re), im: near_order(g.im) }.scatter(mut line, j)
         j += 4
     }
     for i in j..turns.len() {
@@ -305,25 +490,24 @@ priv fn fourth_open(turns: [Complex], x: [f64], mut line: [Complex], sine: bool)
 /// In the output, the real parts of one packet alternate with the imaginary
 /// parts of its mirror.
 @inline(never)
-priv fn fourth_close(turns: [Complex], line: [Complex], mut x: [f64], sign: f64)
-    requires turns.len() >= 8 && x.len() == 2 * turns.len() && x.len() <= 1073741824 && line.len() == turns.len() {
+priv fn fourth_close(turns: [Complex], line: [Complex], mut x: [f64], gain: f64, sign: f64)
+    requires turns.len() >= 4 && x.len() == 2 * turns.len() && x.len() <= 1073741824 && line.len() == turns.len() {
     let h = turns.len()
-    let by = std.simd.f64x4.splat(sign)
-    let two = std.simd.f64x4.splat(2.0)
+    let (up, down) = (std.simd.f64x4.splat(gain), std.simd.f64x4.splat(sign))
     let k = 0u64
     while 2 * k + 8 <= h {
         let m = h - 4 - k
-        let p = lane_load(line, k).times(lane_load(turns, k))
-        let q = lane_load(line, m).times(lane_load(turns, m))
-        weave(p.re * two, q.im * by, mut x, 2 * k)
-        weave(q.re * two, p.im * by, mut x, 2 * m)
+        let p = near_load(line, k).times(near_load(turns, k))
+        let q = near_load(line, m).times(near_load(turns, m))
+        weave(near_order(p.re * up), near_order(q.im * down), mut x, 2 * k)
+        weave(near_order(q.re * up), near_order(p.im * down), mut x, 2 * m)
         k += 4
     }
-    for i in k..h - k {
-        let z = line[i].times(turns[i])
-        x[2 * i] = 2.0 * z.re
-        x[x.len() - 1 - 2 * i] = sign * z.im
+    if h == 2 * k + 4 {
+        let p = near_load(line, k).times(near_load(turns, k))
+        return weave(near_order(p.re * up), near_order(p.im * down), mut x, 2 * k)
     }
+    fourth_rest(turns, line, mut x, gain, sign, k)
 }
 
 @inline(always)
@@ -337,7 +521,7 @@ priv fn weave(a: simd<f64, 4>, b: simd<f64, 4>, mut x: [f64], at: u64) requires 
 /// product of two such indices leaves the DFT at 2k with phase n*pi/4.
 /// The reflections split the rows into straight runs, so that no step has to
 /// choose a side.
-priv fn fourth_odd(row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool)
+priv fn fourth_odd(row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f64], mut bins: [Complex], sine: bool, scale: f64)
     requires x.len() == samples.len() && x.len() % 2 == 1 && x.len() <= 1073741824 && bins.len() == x.len() / 2 + 1 {
     let n = x.len()
     let first = (n + 3) / 4
@@ -353,7 +537,7 @@ priv fn fourth_odd(row: Engine, mut w: Workspace, mut x: [f64], mut samples: [f6
         for j in last..n { samples[j] = alternate(j, true, x[2 * j - low]) }
     }
     engine_forward(row, mut w, samples, mut bins)
-    let root = 2.0f64.sqrt()
+    let root = 2.0f64.sqrt() * scale
     let c = if n % 8 == 1 || n % 8 == 7 { root } else { -root }
     let s = if n % 8 < 4 { root } else { -root }
     // The output index keeps its parity within a run.
@@ -378,27 +562,26 @@ priv fn trig_line(mut p: TrigAxis, mut x: [f64], mut samples: [f64], mut bins: [
         if kind is .Dct1 | .Dct3 { x[0] *= 2.0f64.sqrt() }
         if kind is .Dct1 | .Dst3 { x[last] *= 2.0f64.sqrt() }
     }
+    let scale = if norm is .Ortho { 1.0 / p.logical.sqrt() }
+                else if (inverse && norm is .Backward) || (!inverse && norm is .Forward) { 1.0 / p.logical }
+                else { 1.0f64 }
     match p.kernel {
-        .Paired(a) => fourth_even(a, mut p.work, p.turns, mut x, kind is .Dst4)
+        .Paired(a) => return fourth_even(a, mut p.work, p.turns, mut x, kind is .Dst4, scale)
         .Real(row) => match kind {
             .Hartley => {
                 engine_forward(row, mut p.work, x, mut bins)
-                hartley(bins, mut x)
+                hartley(bins, mut x, scale)
             }
-            .Dct1 | .Dst1 => trig_reflection(row, mut p.work, mut x, mut samples, mut bins, kind is .Dst1)
-            .Dct3 | .Dst3 => cosine_three(p.turns, row, mut p.work, mut x, mut samples, mut bins, kind is .Dst3)
-            .Dct4 | .Dst4 => fourth_odd(row, mut p.work, mut x, mut samples, mut bins, kind is .Dst4)
-            _ => cosine(p.turns, row, mut p.work, mut x, mut samples, mut bins, kind is .Dst2)
+            .Dct1 | .Dst1 => trig_reflection(row, mut p.work, mut x, mut samples, mut bins, kind is .Dst1, scale)
+            .Dct3 | .Dst3 => cosine_three(p.turns, row, mut p.work, mut x, mut samples, mut bins, kind is .Dst3, scale)
+            .Dct4 | .Dst4 => fourth_odd(row, mut p.work, mut x, mut samples, mut bins, kind is .Dst4, scale)
+            _ => cosine(p.turns, row, mut p.work, mut x, mut samples, mut bins, kind is .Dst2, scale)
         }
     }
     if norm is .Ortho {
         if kind is .Dct1 | .Dct2 { x[0] *= 0.5f64.sqrt() }
         if kind is .Dct1 | .Dst2 { x[last] *= 0.5f64.sqrt() }
     }
-    let scale = if norm is .Ortho { 1.0 / p.logical.sqrt() }
-                else if (inverse && norm is .Backward) || (!inverse && norm is .Forward) { 1.0 / p.logical }
-                else { 1.0f64 }
-    if scale != 1.0 { for v in mut x { v *= scale } }
 }
 
 priv fn transform_trig(mut axes: [TrigAxis], mut line: [f64], mut samples: [f64], mut bins: [Complex],

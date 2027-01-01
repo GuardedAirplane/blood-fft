@@ -119,9 +119,10 @@ fn Quad.store_exchanged(z: Quad, mut x: [f64], at: u64) requires at + 7 < x.len(
     std.simd.f64x4.store_slice(v, mut x, at + 4)
 }
 
-/// Read four bins.
+/// Read four bins. LLVM would split the f32 loads on x86.
 @inline(always)
 fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {
+    if std.mem.size_of<Complex>() == 8 && !fft.plain_loads() { return lane_load(z, k) }
     Quad { re: pick(z[k].re, z[k + 1].re, z[k + 2].re, z[k + 3].re), im: pick(z[k].im, z[k + 1].im, z[k + 2].im, z[k + 3].im) }
 }
 
@@ -136,6 +137,13 @@ fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
 
 @inline(always)
 priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
+
+/// Four bins times `scale`, conjugated or in reverse.
+@inline(always)
+fn scaled_load(z: [Complex], k: u64, scale: f64, reverse: bool) -> Quad requires k + 3 < z.len() {
+    let v = Quad.gather(z, k)
+    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f64x4.splat(scale))
+}
 
 /// Contiguous four-bin loads. Double-precision gathers read the components
 /// directly. In f32, `plain_loads` targets use a four-bin transfer to show
@@ -283,6 +291,73 @@ priv fn read_group(samples: [f64], bins: [Complex], i: u64, inverse: bool = fals
     Quad.load(samples, 2 * i)
 }
 
+/// Two vectors of bins, real and imaginary parts still alternating.
+@derive(Copy)
+priv struct BinPairs { low: simd<f64, 4>, high: simd<f64, 4> }
+
+@inline(always)
+priv fn BinPairs.load(z: [Complex], k: u64) -> BinPairs requires k + 3 < z.len() {
+    BinPairs {
+        low: pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+        high: pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
+    }
+}
+
+/// Separate the parts, and conjugate the bins for an inverse transform.
+@inline(always)
+priv fn BinPairs.split(a: BinPairs, inverse: bool) -> Quad {
+    let im = pick(a.low.lane(1), a.low.lane(3), a.high.lane(1), a.high.lane(3))
+    Quad {
+        re: pick(a.low.lane(0), a.low.lane(2), a.high.lane(0), a.high.lane(2))
+        im: if inverse { -im } else { im }
+    }
+}
+
+/// The four-point transform of four groups of bins, `step` apart. LLVM only
+/// loads whole vectors if arithmetic comes before the parts are separated.
+@inline(always)
+priv fn open_bins(z: [Complex], i: u64, step: u64, inverse: bool) -> (Quad, Quad, Quad, Quad) {
+    let a = BinPairs.load(z, i)
+    let b = BinPairs.load(z, i + step)
+    let c = BinPairs.load(z, i + 2 * step)
+    let d = BinPairs.load(z, i + 3 * step)
+    let even = BinPairs { low: a.low + c.low, high: a.high + c.high }.split(inverse)
+    let odd = BinPairs { low: a.low - c.low, high: a.high - c.high }.split(inverse)
+    let sum = BinPairs { low: b.low + d.low, high: b.high + d.high }.split(inverse)
+    let diff = BinPairs { low: b.low - d.low, high: b.high - d.high }.split(inverse)
+    (even.plus(sum), odd.minus_i(diff), even.minus(sum), odd.plus_i(diff))
+}
+
+/// `visit_groups` for bins, loading whole vectors. Call it with a known
+/// direction, so no group selects a sign.
+@inline(always)
+priv fn visit_bins(order: [u64], mut to: [Quad], bins: [Complex], tiled: bool, inverse: bool)
+    requires !tiled || order.len() % 64 == 0 {
+    let quarter = to.len() / 4
+    if quarter == order.len() {
+        for step in 0..order.len() {
+            let i = if tiled { opening_index(step, order.len()) } else { step }
+            let start = order[i]
+            assert start < order.len()
+            let (a, b, c, d) = open_bins(bins, 4 * start, to.len(), inverse)
+            store_rows(a, b, c, d, mut to, i, quarter)
+        }
+        return
+    }
+    let e = order.len() * 4
+    assert order.len() <= 268435456 && e == to.len() / 2
+    for step in 0..order.len() {
+        let i = if tiled { opening_index(step, order.len()) } else { step }
+        let start = order[i]
+        assert start < order.len()
+        let j = 4 * start
+        let (a0, a1, a2, a3, b0, b1, b2, b3) =
+            eight_join(open_bins(bins, j, 2 * e, inverse), open_bins(bins, j + e, 2 * e, inverse))
+        store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter)
+        store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter)
+    }
+}
+
 /// Iterate large digit reversals in tiles. Each tile touches four
 /// neighboring destinations across sixteen rows, which also groups
 /// neighboring input reads. Only traversal changes, never the permutation.
@@ -304,6 +379,10 @@ priv fn tiled_open(x: [f64], order: [u64], mut to: [Quad])
 priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f64], bins: [Complex],
                      tiled: bool, inverse: bool = false, padded: bool = false)
     requires !tiled || order.len() % 64 == 0 {
+    if samples.is_empty() && !padded {
+        return if inverse { visit_bins(order, mut to, bins, tiled, true) }
+               else { visit_bins(order, mut to, bins, tiled, false) }
+    }
     let quarter = to.len() / 4
     if quarter == order.len() {
         // Four inputs, each a quarter of the way further on.
@@ -357,9 +436,16 @@ priv fn load_eight(samples: [f64], bins: [Complex], j: u64, e: u64, inverse: boo
 @inline(always)
 priv fn eight(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad)
     -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
+    eight_join(four(a, c, e, g), four(b, d, f, h))
+}
+
+/// Combine the transforms of the even and the odd inputs.
+@inline(always)
+priv fn eight_join(even: (Quad, Quad, Quad, Quad), odd: (Quad, Quad, Quad, Quad))
+    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
     let half = 0.5f64.sqrt()
-    let (a0, a1, a2, a3) = four(a, c, e, g)
-    let (b0, b1, b2, b3) = four(b, d, f, h)
+    let (a0, a1, a2, a3) = even
+    let (b0, b1, b2, b3) = odd
     let c1 = Quad { re: b1.re + b1.im, im: b1.im - b1.re }
     let c3 = Quad { re: b3.re - b3.im, im: b3.re + b3.im }
     (a0.plus(b0), a1.plus_scaled(c1, half), a2.minus_i(b2), a3.plus_scaled(c3, -half),
@@ -1581,8 +1667,9 @@ priv fn spread_known(order: [u64], input: [f64], bins: [Complex], mut work: [Qua
     let n = order.len()
     for block in 0..(n + 3) / 4 {
         let k = std.num.min(4 * block, n - 4)
-        let (a, b, c, d) = four(read_group(input, bins, k, inverse), read_group(input, bins, k + n, inverse),
-                                read_group(input, bins, k + 2 * n, inverse), read_group(input, bins, k + 3 * n, inverse))
+        let (a, b, c, d) = if input.is_empty() { open_bins(bins, k, n, inverse) }
+                           else { four(read_group(input, bins, k, inverse), read_group(input, bins, k + n, inverse),
+                                       read_group(input, bins, k + 2 * n, inverse), read_group(input, bins, k + 3 * n, inverse)) }
         let (p, q, r, s) = rows(a, b, c, d)
         work[order[k]] = p
         work[order[k + 1]] = q

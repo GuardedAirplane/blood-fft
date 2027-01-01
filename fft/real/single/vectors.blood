@@ -1,7 +1,9 @@
 /// In single precision both halves of a packet fit in one eight-lane
 /// vector. Arithmetic with real coefficients can operate on all eight
 /// lanes at once. The unfused path uses four lanes per
-/// half, matching a WebAssembly v128 or baseline x86 SSE register.
+/// half, matching a WebAssembly v128 or baseline x86 SSE register. So does
+/// Apple silicon: LLVM splits an eight-lane fused operation there, then
+/// moves its lanes one at a time.
 namespace fft.real.single
 
 @inline(always)
@@ -19,15 +21,87 @@ priv fn halves(v: simd<f32, 8>) -> Quad {
 @inline(always)
 priv fn both(a: Quad) -> simd<f32, 8> { together(a.re, a.im) }
 
+/// View neighbouring lanes as one wider lane. The buffer never reaches memory:
+/// LLVM turns the store and load into a change of type.
+@inline(always)
+priv fn lane_pairs(v: simd<f32, 4>) -> simd<f64, 2> {
+    let raw = [0u8; 16]
+    std.simd.f32x4.store(v, mut raw, 0)
+    std.simd.f64x2.load(raw, 0)
+}
+
+@inline(always)
+priv fn pair_lanes(low: f64, high: f64) -> simd<f32, 4> {
+    let raw = [0u8; 16]
+    std.simd.f64x2.store(std.simd.f64x2.from_array([low, high]), mut raw, 0)
+    std.simd.f32x4.load(raw, 0)
+}
+
+/// Exchange lanes and rows. The second step moves whole pairs. Written with
+/// single lanes, LLVM for Arm merges both steps into inserts of one lane each.
+@inline(always)
+fn paired_transpose(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>)
+    -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    let p = lane_pairs(pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1)))
+    let q = lane_pairs(pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3)))
+    let r = lane_pairs(pick(c.lane(0), d.lane(0), c.lane(1), d.lane(1)))
+    let s = lane_pairs(pick(c.lane(2), d.lane(2), c.lane(3), d.lane(3)))
+    (pair_lanes(p.lane(0), r.lane(0)), pair_lanes(p.lane(1), r.lane(1)),
+     pair_lanes(q.lane(0), s.lane(0)), pair_lanes(q.lane(1), s.lane(1)))
+}
+
+/// Four bins times `scale`, conjugated or in reverse. Arithmetic before the
+/// parts are separated lets LLVM load whole vectors.
+@inline(always)
+fn pair_load(z: [Complex], k: u64, scale: f32, reverse: bool) -> Quad requires k + 3 < z.len() {
+    let im = if reverse { scale } else { -scale }
+    let by = pick(scale, im, scale, im)
+    let u = pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im) * by
+    let v = pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im) * by
+    let q = Quad {
+        re: pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+        im: pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3))
+    }
+    if reverse { q.reversed() } else { q }
+}
+
+/// Store the conjugate in reverse. Lanes reversed before the parts are paired
+/// would leave LLVM for Apple silicon with one store per lane.
+@inline(always)
+fn mirror_store(t: Quad, mut z: [Complex], k: u64) requires k + 4 <= z.len() {
+    if !fft.plain_loads() { return lane_store(flip_phase(t.reversed()), mut z, k) }
+    mirror_halves(flip_phase(t), mut z[k..k + 4])
+}
+
+@inline(always)
+fn mirror_scatter(t: Quad, mut z: [Complex], k: u64) requires k + 4 <= z.len() {
+    if !fft.plain_loads() { return conjugated(t.reversed()).scatter(mut z, k) }
+    mirror_halves(flip_phase(t), mut z[k..k + 4])
+}
+
+@inline(always)
+priv fn mirror_halves(t: Quad, mut z: [Complex]) requires z.len() == 4 {
+    let u = pick(t.re.lane(0), t.im.lane(0), t.re.lane(1), t.im.lane(1))
+    let v = pick(t.re.lane(2), t.im.lane(2), t.re.lane(3), t.im.lane(3))
+    z[0] = Complex { re: v.lane(2), im: v.lane(3) }
+    z[1] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[2] = Complex { re: u.lane(2), im: u.lane(3) }
+    z[3] = Complex { re: u.lane(0), im: u.lane(1) }
+}
+
 @inline(always)
 fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {
-    if fft.split_products() { return (a.plus(b), a.minus(b)) }
+    if fft.split_products() || fft.plain_loads() { return (a.plus(b), a.minus(b)) }
     (halves(both(a) + both(b)), halves(both(a) - both(b)))
 }
 
 @inline(always)
 fn Quad.plus_scaled(a: Quad, b: Quad, scale: f32) -> Quad {
     if fft.split_products() { return a.plus(b.scaled(std.simd.f32x4.splat(scale))) }
+    if fft.plain_loads() {
+        let by = std.simd.f32x4.splat(scale)
+        return Quad { re: std.simd.f32x4.fma(b.re, by, a.re), im: std.simd.f32x4.fma(b.im, by, a.im) }
+    }
     let by = std.simd.f32x8.splat(scale)
     halves(std.simd.f32x8.fma(both(b), by, both(a)))
 }
@@ -41,6 +115,10 @@ fn conjugates(a: Quad, b: Quad, scale: f32) -> (Quad, Quad) {
         let scaled = b.scaled(k)
         return (a.minus_i(scaled), a.plus_i(scaled))
     }
+    if fft.plain_loads() {
+        return (Quad { re: std.simd.f32x4.fma(b.im, k, a.re), im: std.simd.f32x4.fma(b.re, -k, a.im) },
+                Quad { re: std.simd.f32x4.fma(b.im, -k, a.re), im: std.simd.f32x4.fma(b.re, k, a.im) })
+    }
     let turn = together(b.im, b.re)
     let by = together(k, -k)
     (halves(std.simd.f32x8.fma(turn, by, both(a))), halves(std.simd.f32x8.fma(turn, -by, both(a))))
@@ -48,6 +126,6 @@ fn conjugates(a: Quad, b: Quad, scale: f32) -> (Quad, Quad) {
 
 @inline(always)
 fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
-    if fft.split_products() { return a.plus(b).plus(c).plus(d) }
+    if fft.split_products() || fft.plain_loads() { return a.plus(b).plus(c).plus(d) }
     halves(both(a) + both(b) + both(c) + both(d))
 }

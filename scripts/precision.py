@@ -246,7 +246,9 @@ def single_grid(source: str) -> str:
 
 def single_lib(source: str) -> str:
     """Run whole rows in eight lanes on targets that use them. Inner passes of
-    folded rows, prime cycles and convolutions do so when `prefer_whole` says."""
+    folded rows, prime cycles and convolutions do so from 24 packets up. Shorter
+    ones are as fast in four lanes and leave more of the micro-op cache to the
+    code around them."""
     return insert_hooks(source, {
         "    priv tiled: bool\n": """    priv tiled: bool
     /// Inner rotations of a row that runs in eight-lane blocks.
@@ -261,7 +263,8 @@ def single_lib(source: str) -> str:
         "    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }": """    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }""",
         "    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {\n    let m = 4 * x.len()": """    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
-    if fft.eight_lanes() && x.len() >= 24 { return oct_separate(x, turns, mut bins) }
+    // Rows beyond 65,536 points leave the caches, where four lanes keep up.
+    if fft.eight_lanes() && x.len() >= 24 && x.len() < 8192 { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()""",
         "    requires bins.len() == to.len() / 2 + 1 {\n    let m = to.len() / 2": """    requires bins.len() == to.len() / 2 + 1 {
     if fft.eight_lanes() && to.len() >= 192 { return oct_merge(bins, turns, mut to) }
@@ -278,11 +281,38 @@ def single_lib(source: str) -> str:
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
     if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()""",
+        "    let n = order.len()\n    for block in 0..(n + 3) / 4 {\n": """    if fft.eight_lanes() { return whole_spread(order, input, bins, mut work, inverse) }
+    let n = order.len()
+    for block in 0..(n + 3) / 4 {
+""",
+        "    let low = middle - stride\n    let (p, q, r, s) = rows(a, b, c, d)\n    to[at] = p\n": """    let low = middle - stride
+    if fft.eight_lanes() {
+        let (p, q, r, s) = whole_rows(a, b, c, d)
+        to[at] = halves(p)
+        to[at + low] = halves(q)
+        to[at + middle] = halves(r)
+        to[at + high] = halves(s)
+        return
+    }
+    let (p, q, r, s) = rows(a, b, c, d)
+    to[at] = p
+""",
+        "    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))\n": """    if fft.plain_loads() { return paired_transpose(a, b, c, d) }
+    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+""",
+        "    let v = Quad.gather(z, k)\n    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f32x4.splat(scale))\n":
+            "    pair_load(z, k, scale, reverse)\n",
+        """    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
+    let by = std.simd.f32x4.splat(scale)
+    let phase = Quad { re: w.im, im: w.re }
+    mix(a.scaled(by), b.scaled(by), phase)
+""": """    let b = scaled_load(bins, bins.len() - (at + 4), scale, true)
+    mix(a.scaled(std.simd.f32x4.splat(scale)), b, Quad { re: w.im, im: w.re })
+""",
         "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
-            """@inline(never)
+            """@inline(always)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if !fft.eight_lanes() { traverse_packets(stages, mut work, false) }
-    else if prefer_whole(stages, work.len()) { oct_forward_passes(stages, mut work) }
+    if fft.eight_lanes() && work.len() >= 24 { oct_forward_passes(stages, mut work) }
     else { plain_forward_passes(stages, mut work) }
 }
 
@@ -290,10 +320,9 @@ priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
 priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
 """,
         "@inline(never)\npriv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {\n":
-            """@inline(never)
+            """@inline(always)
 priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if !fft.eight_lanes() { traverse_packets(stages, mut work, true) }
-    else if prefer_whole(stages, work.len()) { oct_reverse_passes(stages, mut work) }
+    if fft.eight_lanes() && work.len() >= 24 { oct_reverse_passes(stages, mut work) }
     else { plain_reverse_passes(stages, mut work) }
 }
 
@@ -313,6 +342,8 @@ def single_folded(source: str) -> str:
     return insert_hooks(source, {
         sizes: sizes + "    if fft.eight_lanes() && work.len() >= 8 { return oct_open_folded(order, x, r, mut work) }\n",
         turned: turned + "    if fft.eight_lanes() { return oct_open_cycle(order, turns, x, r, mut work) }\n",
+        "conjugated(t.reversed()).scatter(": "mirror_scatter(t, ",
+        "conjugated(high.reversed()).scatter(": "mirror_scatter(high, ",
         "    match r {\n        11 => open_known_pairs(": "    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_open_pairs(order, x, r, roots, mut work) }\n    match r {\n        11 => open_known_pairs(",
         "    match r {\n        11 => close_known_pairs(": "    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_close_pairs(order, r, roots, work, mut x) }\n    match r {\n        11 => close_known_pairs(",
     })
@@ -326,6 +357,10 @@ def single_stockham(source: str) -> str:
         "priv struct Stockham {\n": "priv struct Stockham {\n    wide: bool\n",
         "priv fn stockham_plan(n: u64) -> Plan": "priv fn stockham_plan(n: u64, wide: bool) -> Plan",
         ".Stockham(Stockham { first,": ".Stockham(Stockham { wide, first,",
+        "        lane_store(flip_phase(z.reversed()), ": "        mirror_store(z, ",
+        "        lane_store(flip_phase(t.reversed()), ": "        mirror_store(t, ",
+        "            lane_load(bins, 3 * q + other).reversed().scaled(by),\n            lane_load(bins, q + other).reversed().scaled(by), w[i])":
+        "            scaled_load(bins, 3 * q + other, scale, true), scaled_load(bins, q + other, scale, true), w[i])",
     }
     for direction, opening, args in (("forward", "lane_open", "input, mut bins"), ("inverse", "lane_start", "bins, mut output")):
         signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)

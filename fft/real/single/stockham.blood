@@ -264,8 +264,8 @@ priv fn lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
         let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i])
         lane_store(x, mut bins, k)
         lane_store(y, mut bins, 2 * q + k)
-        lane_store(flip_phase(z.reversed()), mut bins, 3 * q + other)
-        lane_store(flip_phase(t.reversed()), mut bins, q + other)
+        mirror_store(z, mut bins, 3 * q + other)
+        mirror_store(t, mut bins, q + other)
     }
     let a = src[0].re
     let b = src[0].im
@@ -294,8 +294,7 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
         let other = 4 * rev + 1
         let (a, b, c, d) = lane_reverse(
             lane_load(bins, k).scaled(by), lane_load(bins, 2 * q + k).scaled(by),
-            lane_load(bins, 3 * q + other).reversed().scaled(by),
-            lane_load(bins, q + other).reversed().scaled(by), w[i])
+            scaled_load(bins, 3 * q + other, scale, true), scaled_load(bins, q + other, scale, true), w[i])
         let (x, y, z, t) = rows(a, b, c, d)
         dst[k] = x
         dst[k + 1] = y

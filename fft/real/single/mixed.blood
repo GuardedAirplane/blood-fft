@@ -13,12 +13,12 @@ priv fn root_of_unity(k: u64, n: u64) -> Complex {
 }
 
 @inline(always)
-priv fn Complex.plus(a: Complex, b: Complex) -> Complex {
+fn Complex.plus(a: Complex, b: Complex) -> Complex {
     Complex { re: a.re + b.re, im: a.im + b.im }
 }
 
 @inline(always)
-priv fn Complex.minus(a: Complex, b: Complex) -> Complex {
+fn Complex.minus(a: Complex, b: Complex) -> Complex {
     Complex { re: a.re - b.re, im: a.im - b.im }
 }
 
@@ -269,6 +269,12 @@ priv fn Stage.butterfly(s: Stage, mut x: [Complex], k: u64)
     }
 }
 
+@inline(always)
+priv fn put_pair(a: Complex, b: Complex, j: u64, mut out: [Complex]) {
+    out[j] = a.plus(b)
+    out[j + 1] = a.minus(b)
+}
+
 /// Read the input in sequence and write each opening butterfly to its place.
 /// Four adjacent radix-four butterflies fill the lanes, then a transpose
 /// makes each one contiguous.
@@ -301,15 +307,14 @@ priv fn permute(order: [u64], input: [Complex], mut out: [Complex])
             out[j + 3] = diff.minus(turn)
         }
     } else if input.len() == 2 * q {
-        for k in 0..q {
-            let j = 2 * order[k]
-            out[j] = input[k].plus(input[k + q])
-            out[j + 1] = input[k].minus(input[k + q])
+        let k = 0u64
+        while k + 4 <= q {
+            let (a, b, at) = (input[k..k + 4], input[k + q..k + q + 4], order[k..k + 4])
+            for i in 0..4 { put_pair(a[i], b[i], 2 * at[i], mut out) }
+            k += 4
         }
-    } else {
-        assert input.len() == q
-        for k in 0..q { out[order[k]] = input[k] }
-    }
+        for i in k..q { put_pair(input[i], input[i + q], 2 * order[i], mut out) }
+    } else { put_in_order(input, order, mut out) }
 }
 
 /// Three, five or seven points are one butterfly. It can stay in place, and
@@ -520,9 +525,11 @@ priv fn endpoints(a: f32, b: f32) -> Quad {
 priv fn short_bins(q: Quad, mut z: [Complex], at: u64) requires at < z.len() {
     let left = z.len() - at
     if left >= 4 { return q.scatter(mut z, at) }
-    z[at] = Complex { re: q.re.lane(0), im: q.im.lane(0) }
-    if left > 1 { z[at + 1] = Complex { re: q.re.lane(1), im: q.im.lane(1) } }
-    if left > 2 { z[at + 2] = Complex { re: q.re.lane(2), im: q.im.lane(2) } }
+    let bins = [zero(); 4]
+    q.scatter(mut bins, 0)
+    z[at] = bins[0]
+    if left > 1 { z[at + 1] = bins[1] }
+    if left > 2 { z[at + 2] = bins[2] }
 }
 
 /// Rows of up to 15 samples need at most two packets of bins. Each kernel
@@ -765,10 +772,14 @@ priv fn short_complex(table: [Quad], mut x: [Complex]) requires x.len() > 0 && x
         let k = 4 * i
         let top = x.len() - k
         short_bins(lo, mut x[..h + 1], k)
-        if k > 0 { x[top] = Complex { re: hi.re.lane(0), im: hi.im.lane(0) } }
-        if k + 1 <= h { x[top - 1] = Complex { re: hi.re.lane(1), im: hi.im.lane(1) } }
-        if k + 2 <= h { x[top - 2] = Complex { re: hi.re.lane(2), im: hi.im.lane(2) } }
-        if k + 3 <= h { x[top - 3] = Complex { re: hi.re.lane(3), im: hi.im.lane(3) } }
+        // Split into bins first. LLVM can merge conditional lane stores into
+        // one with a variable lane, which goes through the stack.
+        let high = [zero(); 4]
+        hi.scatter(mut high, 0)
+        if k > 0 { x[top] = high[0] }
+        if k + 1 <= h { x[top - 1] = high[1] }
+        if k + 2 <= h { x[top - 2] = high[2] }
+        if k + 3 <= h { x[top - 3] = high[3] }
     }
 }
 
@@ -930,24 +941,46 @@ priv fn finish_convolution(network: Network, kernel: [Complex], mut line: [Compl
     network.run(mut line, mut work)
 }
 
+@inline(never)
 priv fn rader_convolution(a: Axis, mut line: [Complex], mut scratch: Scratch)
     requires a.order.len() + 1 == line.len() && a.m == a.order.len() && a.m <= scratch.scalar.len() {
     let base = line[0]
-    for j in 0..a.m {
-        let v = line[a.order[j]]
-        let reverse = if j == 0 { 0u64 } else { a.m - j }
-        scratch.scalar[reverse] = v
-    }
+    take_back(line, a.order, mut scratch.scalar[..a.m])
     // The order buffer is free while the two packet transforms run.
-    for j in 0..a.m { line[j] = scratch.scalar[j] }
+    copy_entries(scratch.scalar[..a.m], mut line[..a.m])
     a.fft.run(mut line[..a.m], mut scratch)
     // The first FFT sums every nonzero index in a butterfly tree. Capture
     // that sum before multiplying by the kernel, avoiding a long serial sum.
     let dc = base.plus(line[0])
     finish_convolution(a.fft, a.kernel, mut line[..a.m], mut scratch)
-    for j in 0..a.m { scratch.scalar[j] = base.plus(line[j].conj()) }
+    add_conjugates(base, line[..a.m], mut scratch.scalar[..a.m])
     line[0] = dc
-    for j in 0..a.m { line[a.order[j]] = scratch.scalar[j] }
+    put_in_order(scratch.scalar[..a.m], a.order, mut line)
+}
+
+/// Four entries per step, so that the processor can predict when these loops end.
+@inline(always)
+priv fn copy_entries(src: [Complex], mut dst: [Complex]) requires src.len() == dst.len() {
+    let j = 0u64
+    while j + 4 <= src.len() {
+        let from = src[j..j + 4]
+        for i in 0..4 { dst[j + i] = from[i] }
+        j += 4
+    }
+    for i in j..src.len() { dst[i] = src[i] }
+}
+
+@inline(always)
+priv fn add_conjugates(base: Complex, src: [Complex], mut dst: [Complex]) requires src.len() == dst.len() {
+    // Whole bins: LLVM would load and store the two halves apart.
+    let (start, turn) = (bin_lanes(base), duo(1.0, -1.0))
+    let j = 0u64
+    while j + 4 <= src.len() {
+        let from = src[j..j + 4]
+        for i in 0..4 { dst[j + i] = lane_bin(start + bin_lanes(from[i]) * turn) }
+        j += 4
+    }
+    for i in j..src.len() { dst[i] = base.plus(src[i].conj()) }
 }
 
 @inline(always)
@@ -1056,11 +1089,18 @@ priv fn bluestein(a: Axis, mut line: [Complex], mut scratch: Scratch, input: [f3
 /// A short transform would then wait to load the whole bin.
 @inline(always)
 priv fn conjugate(mut line: [Complex]) {
-    if std.mem.size_of<f32>() == 4 || line.len() > 16 {
+    if std.mem.size_of<f32>() == 4 {
         for k in 0..line.len() { line[k] = line[k].conj() }
         return
     }
     for k in 0..line.len() { line[k] = lane_bin(bin_lanes(line[k]) * duo(1.0, -1.0)) }
+}
+
+/// On an exact slice LLVM needs no bounds checks and can use vectors.
+@inline(always)
+priv fn close_inverse(mut line: [Complex], scale: f32) {
+    if std.mem.size_of<f32>() == 4 { for k in 0..line.len() { line[k] = line[k].conj().scaled(scale) } }
+    else { for k in 0..line.len() { line[k] = lane_bin(bin_lanes(line[k]) * duo(scale, -scale)) } }
 }
 
 priv fn run_axis(a: Axis, mut line: [Complex], mut scratch: Scratch, inverse: bool)
@@ -1075,7 +1115,7 @@ priv fn run_axis(a: Axis, mut line: [Complex], mut scratch: Scratch, inverse: bo
     else { bluestein(a, mut line, mut scratch, []) }
     if inverse {
         let scale = 1.0 / n.to_f32()
-        for k in 0..n { line[k] = line[k].conj().scaled(scale) }
+        close_inverse(mut line[..n], scale)
     }
 }
 

@@ -122,9 +122,10 @@ fn Quad.store_exchanged(z: Quad, mut x: [f32], at: u64) requires at + 7 < x.len(
     std.simd.f32x4.store_slice(v, mut x, at + 4)
 }
 
-/// Read four bins.
+/// Read four bins. LLVM would split the f32 loads on x86.
 @inline(always)
 fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {
+    if std.mem.size_of<Complex>() == 8 && !fft.plain_loads() { return lane_load(z, k) }
     Quad { re: pick(z[k].re, z[k + 1].re, z[k + 2].re, z[k + 3].re), im: pick(z[k].im, z[k + 1].im, z[k + 2].im, z[k + 3].im) }
 }
 
@@ -139,6 +140,12 @@ fn Quad.scatter(q: Quad, mut z: [Complex], k: u64) requires k + 3 < z.len() {
 
 @inline(always)
 priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
+
+/// Four bins times `scale`, conjugated or in reverse.
+@inline(always)
+fn scaled_load(z: [Complex], k: u64, scale: f32, reverse: bool) -> Quad requires k + 3 < z.len() {
+    pair_load(z, k, scale, reverse)
+}
 
 /// Contiguous four-bin loads. Double-precision gathers read the components
 /// directly. In f32, `plain_loads` targets use a four-bin transfer to show
@@ -195,6 +202,7 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
 priv fn transpose(
     a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>,
 ) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    if fft.plain_loads() { return paired_transpose(a, b, c, d) }
     let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
     let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
     let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
@@ -214,6 +222,14 @@ priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, 
     let high = to.len() - stride
     let middle = high - stride
     let low = middle - stride
+    if fft.eight_lanes() {
+        let (p, q, r, s) = whole_rows(a, b, c, d)
+        to[at] = halves(p)
+        to[at + low] = halves(q)
+        to[at + middle] = halves(r)
+        to[at + high] = halves(s)
+        return
+    }
     let (p, q, r, s) = rows(a, b, c, d)
     to[at] = p
     to[at + low] = q
@@ -287,6 +303,73 @@ priv fn read_group(samples: [f32], bins: [Complex], i: u64, inverse: bool = fals
     Quad.load(samples, 2 * i)
 }
 
+/// Two vectors of bins, real and imaginary parts still alternating.
+@derive(Copy)
+priv struct BinPairs { low: simd<f32, 4>, high: simd<f32, 4> }
+
+@inline(always)
+priv fn BinPairs.load(z: [Complex], k: u64) -> BinPairs requires k + 3 < z.len() {
+    BinPairs {
+        low: pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+        high: pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
+    }
+}
+
+/// Separate the parts, and conjugate the bins for an inverse transform.
+@inline(always)
+priv fn BinPairs.split(a: BinPairs, inverse: bool) -> Quad {
+    let im = pick(a.low.lane(1), a.low.lane(3), a.high.lane(1), a.high.lane(3))
+    Quad {
+        re: pick(a.low.lane(0), a.low.lane(2), a.high.lane(0), a.high.lane(2))
+        im: if inverse { -im } else { im }
+    }
+}
+
+/// The four-point transform of four groups of bins, `step` apart. LLVM only
+/// loads whole vectors if arithmetic comes before the parts are separated.
+@inline(always)
+priv fn open_bins(z: [Complex], i: u64, step: u64, inverse: bool) -> (Quad, Quad, Quad, Quad) {
+    let a = BinPairs.load(z, i)
+    let b = BinPairs.load(z, i + step)
+    let c = BinPairs.load(z, i + 2 * step)
+    let d = BinPairs.load(z, i + 3 * step)
+    let even = BinPairs { low: a.low + c.low, high: a.high + c.high }.split(inverse)
+    let odd = BinPairs { low: a.low - c.low, high: a.high - c.high }.split(inverse)
+    let sum = BinPairs { low: b.low + d.low, high: b.high + d.high }.split(inverse)
+    let diff = BinPairs { low: b.low - d.low, high: b.high - d.high }.split(inverse)
+    (even.plus(sum), odd.minus_i(diff), even.minus(sum), odd.plus_i(diff))
+}
+
+/// `visit_groups` for bins, loading whole vectors. Call it with a known
+/// direction, so no group selects a sign.
+@inline(always)
+priv fn visit_bins(order: [u64], mut to: [Quad], bins: [Complex], tiled: bool, inverse: bool)
+    requires !tiled || order.len() % 64 == 0 {
+    let quarter = to.len() / 4
+    if quarter == order.len() {
+        for step in 0..order.len() {
+            let i = if tiled { opening_index(step, order.len()) } else { step }
+            let start = order[i]
+            assert start < order.len()
+            let (a, b, c, d) = open_bins(bins, 4 * start, to.len(), inverse)
+            store_rows(a, b, c, d, mut to, i, quarter)
+        }
+        return
+    }
+    let e = order.len() * 4
+    assert order.len() <= 268435456 && e == to.len() / 2
+    for step in 0..order.len() {
+        let i = if tiled { opening_index(step, order.len()) } else { step }
+        let start = order[i]
+        assert start < order.len()
+        let j = 4 * start
+        let (a0, a1, a2, a3, b0, b1, b2, b3) =
+            eight_join(open_bins(bins, j, 2 * e, inverse), open_bins(bins, j + e, 2 * e, inverse))
+        store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter)
+        store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter)
+    }
+}
+
 /// Iterate large digit reversals in tiles. Each tile touches four
 /// neighboring destinations across sixteen rows, which also groups
 /// neighboring input reads. Only traversal changes, never the permutation.
@@ -308,6 +391,10 @@ priv fn tiled_open(x: [f32], order: [u64], mut to: [Quad])
 priv fn visit_groups(order: [u64], mut to: [Quad], samples: [f32], bins: [Complex],
                      tiled: bool, inverse: bool = false, padded: bool = false)
     requires !tiled || order.len() % 64 == 0 {
+    if samples.is_empty() && !padded {
+        return if inverse { visit_bins(order, mut to, bins, tiled, true) }
+               else { visit_bins(order, mut to, bins, tiled, false) }
+    }
     let quarter = to.len() / 4
     if quarter == order.len() {
         // Four inputs, each a quarter of the way further on.
@@ -361,9 +448,16 @@ priv fn load_eight(samples: [f32], bins: [Complex], j: u64, e: u64, inverse: boo
 @inline(always)
 priv fn eight(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad)
     -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
+    eight_join(four(a, c, e, g), four(b, d, f, h))
+}
+
+/// Combine the transforms of the even and the odd inputs.
+@inline(always)
+priv fn eight_join(even: (Quad, Quad, Quad, Quad), odd: (Quad, Quad, Quad, Quad))
+    -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) {
     let half = 0.5f32.sqrt()
-    let (a0, a1, a2, a3) = four(a, c, e, g)
-    let (b0, b1, b2, b3) = four(b, d, f, h)
+    let (a0, a1, a2, a3) = even
+    let (b0, b1, b2, b3) = odd
     let c1 = Quad { re: b1.re + b1.im, im: b1.im - b1.re }
     let c3 = Quad { re: b3.re - b3.im, im: b3.re + b3.im }
     (a0.plus(b0), a1.plus_scaled(c1, half), a2.minus_i(b2), a3.plus_scaled(c3, -half),
@@ -654,7 +748,8 @@ priv fn unpack(x: [Quad], mut output: [f32]) requires output.len() == 8 * x.len(
 @inline(always)
 priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
-    if fft.eight_lanes() && x.len() >= 24 { return oct_separate(x, turns, mut bins) }
+    // Rows beyond 65,536 points leave the caches, where four lanes keep up.
+    if fft.eight_lanes() && x.len() >= 24 && x.len() < 8192 { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()
     let next = x[0]
     for j in 0..turns.len() {
@@ -1054,10 +1149,8 @@ priv fn forward_group(a: Quad, b: Quad, w: Quad, mut bins: [Complex], at: u64)
 priv fn inverse_group(bins: [Complex], at: u64, w: Quad, scale: f32) -> (Quad, Quad)
     requires bins.len() >= 4 && at <= bins.len() - 4 {
     let a = Quad.gather(bins, at)
-    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
-    let by = std.simd.f32x4.splat(scale)
-    let phase = Quad { re: w.im, im: w.re }
-    mix(a.scaled(by), b.scaled(by), phase)
+    let b = scaled_load(bins, bins.len() - (at + 4), scale, true)
+    mix(a.scaled(std.simd.f32x4.splat(scale)), b, Quad { re: w.im, im: w.re })
 }
 
 @inline(always)
@@ -1590,11 +1683,13 @@ priv fn spread_four(order: [u64], input: [f32], bins: [Complex], mut work: [Quad
 @inline(always)
 priv fn spread_known(order: [u64], input: [f32], bins: [Complex], mut work: [Quad], inverse: bool)
     requires order.len() >= 4 && work.len() == order.len() && input.len() + 2 * bins.len() == 8 * order.len() {
+    if fft.eight_lanes() { return whole_spread(order, input, bins, mut work, inverse) }
     let n = order.len()
     for block in 0..(n + 3) / 4 {
         let k = std.num.min(4 * block, n - 4)
-        let (a, b, c, d) = four(read_group(input, bins, k, inverse), read_group(input, bins, k + n, inverse),
-                                read_group(input, bins, k + 2 * n, inverse), read_group(input, bins, k + 3 * n, inverse))
+        let (a, b, c, d) = if input.is_empty() { open_bins(bins, k, n, inverse) }
+                           else { four(read_group(input, bins, k, inverse), read_group(input, bins, k + n, inverse),
+                                       read_group(input, bins, k + 2 * n, inverse), read_group(input, bins, k + 3 * n, inverse)) }
         let (p, q, r, s) = rows(a, b, c, d)
         work[order[k]] = p
         work[order[k + 1]] = q
@@ -1616,10 +1711,9 @@ priv fn smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
 
 /// Specialize each traversal. The larger paired butterfly stays out of
 /// line and takes the direction at runtime to limit code and stack size.
-@inline(never)
+@inline(always)
 priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if !fft.eight_lanes() { traverse_packets(stages, mut work, false) }
-    else if prefer_whole(stages, work.len()) { oct_forward_passes(stages, mut work) }
+    if fft.eight_lanes() && work.len() >= 24 { oct_forward_passes(stages, mut work) }
     else { plain_forward_passes(stages, mut work) }
 }
 
@@ -1628,10 +1722,9 @@ priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
     traverse_packets(stages, mut work, false)
 }
 
-@inline(never)
+@inline(always)
 priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if !fft.eight_lanes() { traverse_packets(stages, mut work, true) }
-    else if prefer_whole(stages, work.len()) { oct_reverse_passes(stages, mut work) }
+    if fft.eight_lanes() && work.len() >= 24 { oct_reverse_passes(stages, mut work) }
     else { plain_reverse_passes(stages, mut work) }
 }
 

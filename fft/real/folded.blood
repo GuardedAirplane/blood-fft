@@ -132,6 +132,7 @@ priv fn open_cycle(order: [u64], turns: [Quad], x: [f64], r: u64, mut work: [Qua
     }
 }
 
+@inline(never)
 priv fn folded_forward(p: Opening, mut work: [Quad], x: [f64], mut z: [Complex])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
@@ -201,17 +202,22 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
     if (r * n) % 2 == 0 { z[z.len() - 1].im = 0.0 }
 }
 
+@inline(never)
 priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f64])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
     requires work.len() >= 4 && x.len() == p.first * work.len() && z.len() == x.len() / 2 + 1 {
     read_folded(p.first, mut work, [], z)
     reverse_packets(p.stages, mut work)
-    match p.first {
+    // A loop for each radix is faster until a long f64 row leaves the
+    // first-level cache on x86. From there one loop for all of them wins.
+    let long = std.mem.size_of<Complex>() == 16 && !fft.plain_loads() && x.len() >= 1536
+    match if long { 0u64 } else { p.first } {
         3 => close_folded(p.order, 3, work, mut x)
         5 => close_folded(p.order, 5, work, mut x)
         6 => close_folded(p.order, 6, work, mut x)
-        _ => close_folded(p.order, 7, work, mut x)
+        7 => close_folded(p.order, 7, work, mut x)
+        _ => close_folded(p.order, p.first, work, mut x)
     }
 }
 
@@ -235,14 +241,15 @@ priv fn read_folded(r: u64, mut work: [Quad], slots: [u64], z: [Complex])
     requires slots.is_empty() || slots.len() == work.len()
     requires z.len() == r * work.len() / 2 + 1 {
     let n = work.len()
-    let by = std.simd.f64x4.splat(1.0 / (r * n).to_f64())
+    let scale = 1.0 / (r * n).to_f64()
+    let by = std.simd.f64x4.splat(scale)
     // Load both halves of each run. Extra lanes for openings smaller
     // than radix six stay independent and are discarded by the closing butterfly.
     let half = n / 2
     for j in 0..half {
         let at = j * r
-        work[folded_index(slots, j)] = conjugated(Quad.gather(z, at)).scaled(by)
-        work[folded_index(slots, n - 1 - j)] = Quad.gather(z, at + r - 3).reversed().scaled(by)
+        work[folded_index(slots, j)] = scaled_load(z, at, scale, false)
+        work[folded_index(slots, n - 1 - j)] = scaled_load(z, at + r - 3, scale, true)
     }
     if n % 2 == 1 {
         let at = r * half
@@ -266,6 +273,7 @@ priv fn cyclic_row(r: u64, n: u64) -> CyclicRow requires n > 31 {
     CyclicRow { first: r, turns: move turns, cycle: make_cycle(n, 1, true) }
 }
 
+@inline(never)
 priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f64], mut z: [Complex])
     requires p.first >= 3 && p.first <= 7
     requires work.len() > 31 && work.len() <= 8192
@@ -279,6 +287,7 @@ priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f64], mut z: [Complex
     emit_known(p.first, work, p.cycle.slot, mut z)
 }
 
+@inline(never)
 priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f64])
     requires p.first >= 3 && p.first <= 7
     requires work.len() > 31 && work.len() <= 8192
@@ -303,8 +312,9 @@ priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f64
 /// and addition, respectively.
 priv struct RealPairs { opening: Opening, roots: Vec<Complex> }
 
-/// Five pairs fit beside the caller's values. On x86 a longer product needs
-/// all sixteen vector registers, so it gets a frame of its own.
+/// Five pairs fit beside the caller's values when the caller is small. On x86
+/// a longer product needs all sixteen vector registers, so it gets a frame of
+/// its own.
 @inline(always)
 priv fn real_products(first: simd<f64, 4>, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64, framed: bool)
     requires h == pairs.len() && h >= 5 && h <= 15 && roots.len() == h * h && y.len() == h + 1 {
@@ -317,7 +327,13 @@ priv fn framed_products(first: simd<f64, 4>, pairs: [Quad], roots: [Complex], mu
     requires pairs.len() >= 5 && pairs.len() <= 15 && roots.len() == pairs.len() * pairs.len()
     requires y.len() == pairs.len() + 1 {
     let h = pairs.len()
-    if h == 6 { real_dot(first, pairs, roots, mut y, 6) } else { real_dot(first, pairs, roots, mut y, h) }
+    match h {
+        5 => real_dot(first, pairs, roots, mut y, 5)
+        6 => real_dot(first, pairs, roots, mut y, 6)
+        8 => real_dot(first, pairs, roots, mut y, 8)
+        9 => real_dot(first, pairs, roots, mut y, 9)
+        _ => real_dot(first, pairs, roots, mut y, h)
+    }
 }
 
 @inline(always)
@@ -328,9 +344,11 @@ priv fn real_dot(first: simd<f64, 4>, pairs: [Quad], roots: [Complex], mut y: [Q
     for j in 5..h { dc = dc + pairs[j].re }
     y[0] = Quad { re: dc, im: a.im }
     // Written out, a known length leaves no outer loop whose sums could spill.
-    if h == 6 {
+    if h == 6 || h == 9 {
         dot_three(a, pairs, roots, mut y, h, 0)
-        return dot_three(a, pairs, roots, mut y, h, 3)
+        dot_three(a, pairs, roots, mut y, h, 3)
+        if h == 9 { dot_three(a, pairs, roots, mut y, h, 6) }
+        return
     }
     let k = 0u64
     while k + 4 <= h {
@@ -428,15 +446,18 @@ priv fn open_pair_group(order: [u64], x: [f64], r: u64, framed: bool, roots: [Co
 }
 
 /// Open every column of a paired row. Two-packet openings get fixed loop
-/// bounds. Longer factors stay in a loop to bound code growth.
+/// bounds. Longer factors stay in a loop to bound code growth. So does thirteen
+/// in f32 on x86, where one product routine for both directions leaves more of
+/// the micro-op cache to the other passes.
 @inline(always)
 priv fn open_pairs(order: [u64], x: [f64], r: u64, roots: [Complex], mut work: [Quad])
     requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
     requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
     requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    let shared = std.mem.size_of<Complex>() == 8 && !fft.plain_loads()
     match r {
         11 => open_known_pairs(order, x, 11, false, roots, mut work)
-        13 => open_known_pairs(order, x, 13, !fft.plain_loads(), roots, mut work)
+        13 => open_known_pairs(order, x, if shared { r } else { 13 }, shared, roots, mut work)
         _ => open_known_pairs(order, x, r, !fft.plain_loads(), roots, mut work)
     }
 }
@@ -490,9 +511,14 @@ priv fn close_pairs(order: [u64], r: u64, roots: [Complex], work: [Quad], mut x:
     requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
     requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
     requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+    // Inlined here, five f64 pairs spill most of their sums in some builds.
+    if std.mem.size_of<Complex>() == 16 && !fft.plain_loads() {
+        close_known_pairs(order, r, true, roots, work, mut x)
+        return
+    }
     match r {
         11 => close_known_pairs(order, 11, false, roots, work, mut x)
-        13 => close_known_pairs(order, 13, !fft.plain_loads(), roots, work, mut x)
+        13 => close_known_pairs(order, if fft.plain_loads() { 13 } else { r }, !fft.plain_loads(), roots, work, mut x)
         _ => close_known_pairs(order, r, !fft.plain_loads(), roots, work, mut x)
     }
 }
@@ -511,20 +537,24 @@ priv fn close_known_pairs(order: [u64], r: u64, framed: bool, roots: [Complex], 
     }
 }
 
-/// Store a folded group in consecutive packets. When the final packet
-/// is partial, repeat the preceding lanes with exactly the same phases.
-priv fn pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f64], mut z: [Complex])
-    requires p.first >= 11 && p.first <= 31 && p.first % 2 == 1
-    requires p.order.len() >= 4 && x.len() <= 1073741824
-    requires x.len() == p.first * p.order.len() && z.len() == x.len() / 2 + 1 {
-    let n = p.order.len()
-    let order = p.order[..n]
-    let r = p.first
+/// Write the bins of a paired row, two groups of residues per step. A known
+/// number of packets per group leaves no inner loop.
+@inline(never)
+priv fn pairs_output(work: [Quad], r: u64, n: u64, mut z: [Complex])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && n >= 4 && n <= 1073741824
+    requires z.len() == r * n / 2 + 1 && work.len() == n * ((r / 2 + 4) / 4) {
+    match (r / 2 + 4) / 4 {
+        2 => pairs_output_blocks(work, r, n, 2, mut z)
+        3 => pairs_output_blocks(work, r, n, 3, mut z)
+        _ => pairs_output_blocks(work, r, n, 4, mut z)
+    }
+}
+
+@inline(always)
+priv fn pairs_output_blocks(work: [Quad], r: u64, n: u64, blocks: u64, mut z: [Complex])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && n >= 4 && n <= 1073741824
+    requires z.len() == r * n / 2 + 1 && work.len() == n * ((r / 2 + 4) / 4) && blocks == (r / 2 + 4) / 4 {
     let h = r / 2
-    let blocks = (h + 4) / 4
-    assert work.len() == n * blocks
-    open_pairs(order, x, r, roots, mut work)
-    packet_passes(p.stages, mut work)
     let half = n / 2
     for j in 0..half {
         let at = r * j
@@ -544,10 +574,63 @@ priv fn pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f64], 
             work[half * blocks + b].scatter(mut z, r * half + i)
         }
     }
+}
+
+/// Read the bins of a paired row back, scaled for the inverse.
+@inline(never)
+priv fn pairs_input(z: [Complex], r: u64, n: u64, scale: f64, mut work: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && n >= 4 && n <= 1073741824
+    requires z.len() == r * n / 2 + 1 && work.len() == n * ((r / 2 + 4) / 4) {
+    match (r / 2 + 4) / 4 {
+        2 => pairs_input_blocks(z, r, n, 2, scale, mut work)
+        3 => pairs_input_blocks(z, r, n, 3, scale, mut work)
+        _ => pairs_input_blocks(z, r, n, 4, scale, mut work)
+    }
+}
+
+@inline(always)
+priv fn pairs_input_blocks(z: [Complex], r: u64, n: u64, blocks: u64, scale: f64, mut work: [Quad])
+    requires r >= 11 && r <= 31 && r % 2 == 1 && n >= 4 && n <= 1073741824
+    requires z.len() == r * n / 2 + 1 && work.len() == n * ((r / 2 + 4) / 4) && blocks == (r / 2 + 4) / 4 {
+    let h = r / 2
+    let half = n / 2
+    for j in 0..half {
+        let at = j * r
+        for b in 0..blocks {
+            let i = std.num.min(b * 4, h - 3)
+            work[j * blocks + b] = scaled_load(z, at + i, scale, false)
+            work[(n - 1 - j) * blocks + b] = scaled_load(z, at + r - 3 - i, scale, true)
+        }
+    }
+    if n % 2 == 1 {
+        for b in 0..blocks {
+            let i = std.num.min(b * 4, h - 3)
+            work[half * blocks + b] = scaled_load(z, r * half + i, scale, false)
+        }
+    }
+}
+
+/// Store a folded group in consecutive packets. When the final packet
+/// is partial, repeat the preceding lanes with exactly the same phases.
+@inline(never)
+priv fn pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f64], mut z: [Complex])
+    requires p.first >= 11 && p.first <= 31 && p.first % 2 == 1
+    requires p.order.len() >= 4 && x.len() <= 1073741824
+    requires x.len() == p.first * p.order.len() && z.len() == x.len() / 2 + 1 {
+    let n = p.order.len()
+    let order = p.order[..n]
+    let r = p.first
+    let h = r / 2
+    let blocks = (h + 4) / 4
+    assert work.len() == n * blocks
+    open_pairs(order, x, r, roots, mut work)
+    packet_passes(p.stages, mut work)
+    pairs_output(work, r, n, mut z)
     z[0].im = 0.0
     if x.len() % 2 == 0 { z[z.len() - 1].im = 0.0 }
 }
 
+@inline(never)
 priv fn pairs_inverse(p: Opening, roots: [Complex], mut work: [Quad], z: [Complex], mut x: [f64])
     requires p.first >= 11 && p.first <= 31 && p.first % 2 == 1
     requires p.order.len() >= 4 && x.len() <= 1073741824
@@ -558,22 +641,7 @@ priv fn pairs_inverse(p: Opening, roots: [Complex], mut work: [Quad], z: [Comple
     let h = r / 2
     let blocks = (h + 4) / 4
     assert work.len() == n * blocks
-    let by = std.simd.f64x4.splat(1.0 / x.len().to_f64())
-    let half = n / 2
-    for j in 0..half {
-        let at = j * r
-        for b in 0..blocks {
-            let i = std.num.min(b * 4, h - 3)
-            work[j * blocks + b] = conjugated(Quad.gather(z, at + i)).scaled(by)
-            work[(n - 1 - j) * blocks + b] = Quad.gather(z, at + r - 3 - i).reversed().scaled(by)
-        }
-    }
-    if n % 2 == 1 {
-        for b in 0..blocks {
-            let i = std.num.min(b * 4, h - 3)
-            work[half * blocks + b] = conjugated(Quad.gather(z, r * half + i)).scaled(by)
-        }
-    }
+    pairs_input(z, r, n, 1.0 / x.len().to_f64(), mut work)
     reverse_packets(p.stages, mut work)
     close_pairs(order, r, roots, work, mut x)
 }

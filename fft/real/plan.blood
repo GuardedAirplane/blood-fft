@@ -214,9 +214,9 @@ priv fn direct_forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Com
             .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
             .Smooth(p) => framed_smooth_forward(p, mut w.quads, input, mut bins)
             .Short(table) => short_forward(table, input, mut bins)
-            .Folded(p) => framed_folded_forward(p, mut w.quads, input, mut bins)
-            .Cyclic(p) => framed_cyclic_forward(p, mut w.quads, input, mut bins)
-            .Paired(p) => framed_pairs_forward(p, mut w.quads, input, mut bins)
+            .Folded(p) => folded_forward(p, mut w.quads, input, mut bins)
+            .Cyclic(p) => cyclic_forward(p, mut w.quads, input, mut bins)
+            .Paired(p) => pairs_forward(p.opening, p.roots, mut w.quads, input, mut bins)
         }
         .Prime(p) => framed_prime_forward(p, mut w, input, mut bins)
         .General(p) => framed_general_forward(p, mut w, input, mut bins)
@@ -235,9 +235,9 @@ priv fn direct_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
             }
             .Smooth(p) => framed_smooth_inverse(p, mut w.quads, bins, mut output)
             .Short(table) => short_inverse(table, bins, mut output)
-            .Folded(p) => framed_folded_inverse(p, mut w.quads, bins, mut output)
-            .Cyclic(p) => framed_cyclic_inverse(p, mut w.quads, bins, mut output)
-            .Paired(p) => framed_pairs_inverse(p, mut w.quads, bins, mut output)
+            .Folded(p) => folded_inverse(p, mut w.quads, bins, mut output)
+            .Cyclic(p) => cyclic_inverse(p, mut w.quads, bins, mut output)
+            .Paired(p) => pairs_inverse(p.opening, p.roots, mut w.quads, bins, mut output)
         }
         .Prime(p) => framed_prime_inverse(p, mut w, bins, mut output)
         .General(p) => framed_general_inverse(p, mut w, bins, mut output)
@@ -253,21 +253,6 @@ priv fn framed_stockham_forward(p: Stockham, mut w: Workspace, input: [f64], mut
 priv fn framed_smooth_forward(p: SmoothPlan, mut work: [Quad], input: [f64], mut bins: [Complex]) {
     smooth_transform(p, input, mut work)
     separate(work, p.turns, mut bins)
-}
-
-@inline(never)
-priv fn framed_folded_forward(p: Opening, mut work: [Quad], input: [f64], mut bins: [Complex]) {
-    folded_forward(p, mut work, input, mut bins)
-}
-
-@inline(never)
-priv fn framed_cyclic_forward(p: CyclicRow, mut work: [Quad], input: [f64], mut bins: [Complex]) {
-    cyclic_forward(p, mut work, input, mut bins)
-}
-
-@inline(never)
-priv fn framed_pairs_forward(p: RealPairs, mut work: [Quad], input: [f64], mut bins: [Complex]) {
-    pairs_forward(p.opening, p.roots, mut work, input, mut bins)
 }
 
 @inline(never)
@@ -288,21 +273,6 @@ priv fn framed_stockham_inverse(p: Stockham, mut w: Workspace, bins: [Complex], 
 @inline(never)
 priv fn framed_smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f64]) {
     smooth_inverse(p, mut work, bins, mut output)
-}
-
-@inline(never)
-priv fn framed_folded_inverse(p: Opening, mut work: [Quad], bins: [Complex], mut output: [f64]) {
-    folded_inverse(p, mut work, bins, mut output)
-}
-
-@inline(never)
-priv fn framed_cyclic_inverse(p: CyclicRow, mut work: [Quad], bins: [Complex], mut output: [f64]) {
-    cyclic_inverse(p, mut work, bins, mut output)
-}
-
-@inline(never)
-priv fn framed_pairs_inverse(p: RealPairs, mut work: [Quad], bins: [Complex], mut output: [f64]) {
-    pairs_inverse(p.opening, p.roots, mut work, bins, mut output)
 }
 
 @inline(never)

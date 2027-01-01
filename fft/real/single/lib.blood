@@ -983,10 +983,15 @@ priv fn forward_sixteen(x: [f32], mut z: [Complex], size: u64) requires x.len() 
     let (b2, b6) = join_pair(a - b, d - c, h, h)
     let (b3, b5) = join_pair(re - u, v - im, sin, cos)
     z[0] = Complex { re: dc.lane(0) + dc.lane(1), im: 0.0 }
-    z[1] = b1
-    z[2] = b2
-    z[3] = b3
-    z[4] = lane_bin(mid * duo(1.0, -1.0))
+    let b4 = lane_bin(mid * duo(1.0, -1.0))
+    if std.mem.size_of<f32>() == 4 {
+        store_halves(Quad { re: pick(b1.re, b2.re, b3.re, b4.re), im: pick(b1.im, b2.im, b3.im, b4.im) }, mut z[1..5])
+    } else {
+        z[1] = b1
+        z[2] = b2
+        z[3] = b3
+        z[4] = b4
+    }
     z[5] = b5
     z[6] = b6
     z[7] = b7

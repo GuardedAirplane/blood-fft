@@ -83,6 +83,22 @@ priv fn Correlation.correlate(mut p: Correlation, x: [f32], y: [f32], mut out: [
     conjugate_product(mut p.left, p.right, same)
     p.plan.inverse(p.left, mut p.time) ?? { fail .Endpoint }
     let before = y.len() - 1
-    let _ = std.slice.copy_from(mut out[..before], p.time[n - before..])
-    let _ = std.slice.copy_from(mut out[before..], p.time[..x.len()])
+    take_lags(p.time[n - before..], mut out[..before])
+    take_lags(p.time[..x.len()], mut out[before..])
+}
+
+/// The inverse has just written these samples, in pairs if the row is short.
+/// A wider load would have to wait for all of its stores.
+@inline(always)
+priv fn take_lags(x: [f32], mut out: [f32]) requires x.len() == out.len() {
+    if x.len() > 16 {
+        let _ = std.slice.copy_from(mut out, x)
+        return
+    }
+    let k = 0u64
+    while k + 2 <= x.len() {
+        std.simd.f32x2.store_slice(std.simd.f32x2.load_slice(x, k), mut out, k)
+        k += 2
+    }
+    if k < x.len() { out[k] = x[k] }
 }

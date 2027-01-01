@@ -18,12 +18,23 @@ pub fn PowerOfTwoPlan.new(n: u64, cpu: fft.Cpu = .Portable) -> PowerOfTwoPlan fa
 pub fn PowerOfTwoPlan.len(p: PowerOfTwoPlan) -> u64 { 2 * p.table.size }
 pub fn PowerOfTwoPlan.bins(p: PowerOfTwoPlan) -> u64 { p.table.size + 1 }
 
+/// Eight samples in a small frame of their own, like `tiny_forward`.
+@inline(never)
+priv fn eight_forward(x: [f64], mut z: [Complex]) requires x.len() == 8 && z.len() == 5 { forward_small(x, mut z) }
+
+@inline(never)
+priv fn eight_inverse(z: [Complex], mut x: [f64]) requires x.len() == 8 && z.len() == 5 { inverse_small(z, mut x) }
+
 pub fn PowerOfTwoPlan.forward(mut p: PowerOfTwoPlan, input: [f64], mut bins: [Complex]) fails { Error } {
     if input.len() != p.len() || bins.len() != p.bins() { fail .WrongBufferLength }
+    if input.len() <= 4 { return forward_small(input, mut bins) }
+    if input.len() == 8 { return eight_forward(input, mut bins) }
     packed_forward(p.table, mut p.work, input, mut bins)
 }
 
 pub fn PowerOfTwoPlan.inverse(mut p: PowerOfTwoPlan, bins: [Complex], mut output: [f64]) fails { Error } {
     validate_inverse(p.len(), bins, output.len())?
+    if output.len() <= 4 { return inverse_small(bins, mut output) }
+    if output.len() == 8 { return eight_inverse(bins, mut output) }
     packed_inverse(p.table, mut p.work, bins, mut output)
 }

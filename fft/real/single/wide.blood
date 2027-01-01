@@ -3584,17 +3584,19 @@ priv fn woven_conj(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> {
 }
 
 /// Multiply by the kernel and conjugate, before the product for the adjoint.
+/// The signs go on the whole kernel vector, which keeps its load in one piece.
 priv fn wide_kernel_product(kernel: [Complex], mut line: [Complex], adjoint: bool) requires line.len() == kernel.len() {
-    let turn = std.simd.f32x8.splat(if adjoint { 1.0 } else { -1.0 })
+    let turn = if adjoint { 1.0f32 } else { -1.0f32 }
+    let signs = pick8(1.0, turn, 1.0, turn, 1.0, turn, 1.0, turn)
+    let flip = pick8(1.0, -1.0, 1.0, -1.0, 1.0, -1.0, 1.0, -1.0)
     let blocks = line.len() / 4
     for block in 0..blocks {
         let v = woven(line, 4 * block)
-        let w = woven(kernel, 4 * block)
+        let w = woven(kernel, 4 * block) * signs
         let re = pick8(w.lane(0), w.lane(0), w.lane(2), w.lane(2), w.lane(4), w.lane(4), w.lane(6), w.lane(6))
         let im = pick8(w.lane(1), w.lane(1), w.lane(3), w.lane(3), w.lane(5), w.lane(5), w.lane(7), w.lane(7))
-        let flipped = pick8(v.lane(0), -v.lane(1), v.lane(2), -v.lane(3), v.lane(4), -v.lane(5), v.lane(6), -v.lane(7))
         let swapped = pick8(v.lane(1), v.lane(0), v.lane(3), v.lane(2), v.lane(5), v.lane(4), v.lane(7), v.lane(6))
-        store_woven(std.simd.f32x8.fma(im * turn, swapped, flipped * re), mut line, 4 * block)
+        store_woven(std.simd.f32x8.fma(im, swapped, v * (re * flip)), mut line, 4 * block)
     }
     for k in 4 * blocks..line.len() {
         let v = line[k]

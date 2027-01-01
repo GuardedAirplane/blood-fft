@@ -514,7 +514,8 @@ priv fn tiny_inverse(z: [Complex], mut x: [f32]) requires z.len() == x.len() / 2
 
 /// Transform N real values into N/2 + 1 bins from DC through Nyquist.
 priv fn packed_forward(p: Packed, mut work: [Quad], input: [f32], mut bins: [Complex]) {
-    if p.size <= 8 { return tiny_forward(input, mut bins) }
+    if p.size < 8 { return forward_small(input, mut bins) }
+    if p.size == 8 { return forward_sixteen(input, mut bins) }
     if p.size == 16 { return forward_registers(input, mut bins, p.turns, p.twiddles) }
     if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }
@@ -530,7 +531,9 @@ priv fn packed_forward(p: Packed, mut work: [Quad], input: [f32], mut bins: [Com
 
 /// The caller has already validated the endpoints.
 priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f32]) {
-    if p.size <= 8 { return tiny_inverse(bins, mut output) }
+    if p.size < 8 { return inverse_small(bins, mut output) }
+    if p.size == 8 && fft.eight_lanes() { return packet_sixteen_inverse(bins, mut output) }
+    if p.size == 8 { return inverse_sixteen(bins, mut output) }
     if p.size == 16 { return inverse_registers(bins, mut output, p.turns, p.twiddles) }
     if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }
@@ -653,13 +656,16 @@ priv fn store_middle(mut output: [f32], k: u64, z: Complex) requires k + 1 < out
 }
 
 /// Three pairs complete the high end. Lane zero is the redundant mirror of DC.
+/// Named lanes stay in registers, where a loop can go through the stack.
 @inline(always)
 priv fn store_tail(r: Quad, mut to: [f32]) requires to.len() >= 6 {
-    for lane in 1..4u64 {
-        let at = to.len() - 2 * lane
-        to[at] = r.im.lane(lane)
-        to[at + 1] = r.re.lane(lane)
-    }
+    let at = to.len() - 6
+    to[at] = r.im.lane(3)
+    to[at + 1] = r.re.lane(3)
+    to[at + 2] = r.im.lane(2)
+    to[at + 3] = r.re.lane(2)
+    to[at + 4] = r.im.lane(1)
+    to[at + 5] = r.re.lane(1)
 }
 
 /// Undo `separate`, with the scale included and the parts exchanged.

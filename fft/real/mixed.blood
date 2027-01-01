@@ -946,7 +946,6 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
     for k in 4 * samples..x.len() { x[k] = line[k].times(a.chirp[k]).re }
 }
 
-@inline(always)
 priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f64], mut z: [Complex]) {
     if p.phases.is_empty() {
         if p.axis.fused && !p.axis.chirp.is_empty() {
@@ -1022,7 +1021,12 @@ priv fn unpack_even_inverse(line: [Complex], mut x: [f64])
     }
 }
 
+/// `general_inverse` in a frame of its own, for a plan's own calls.
 @inline(never)
+priv fn long_general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f64]) {
+    general_inverse(p, mut line, mut scratch, z, mut x)
+}
+
 priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f64]) {
     if p.phases.is_empty() {
         if p.axis.fused && !p.axis.chirp.is_empty() {

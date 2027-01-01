@@ -78,6 +78,8 @@ priv fn transform_complex(axes: [GridAxis], mut line: [Complex], mut work: Scrat
 /// A dense leading axis can feed the packet workspace straight from
 /// the caller. Read the whole row before writing any result, including
 /// in-place execution. Conjugation and inverse scaling ride on the I/O.
+/// Its loops need the registers that the caller's layouts would hold.
+@inline(never)
 priv fn complex_packets(fft: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f32)
     requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
     if fft is .Binary(p) {

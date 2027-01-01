@@ -118,12 +118,28 @@ priv fn folded_forward(p: Opening, mut work: [Quad], x: [f32], mut z: [Complex])
         work[p.order[k + 3]] = d
     }
     packet_passes(p.stages, mut work)
-    emit_folded(r, work, [], mut z)
+    emit_known(r, work, [], mut z)
 }
 
 @inline(always)
 priv fn folded_index(slots: [u64], k: u64) -> u64 {
     if slots.is_empty() { k } else { slots[k] }
+}
+
+/// A known radix leaves no lane counts to test for every packet.
+@inline(always)
+priv fn emit_known(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
+    requires r >= 3 && r <= 7
+    requires work.len() >= 4 && work.len() <= 1073741824
+    requires slots.is_empty() || slots.len() == work.len()
+    requires z.len() == r * work.len() / 2 + 1 {
+    match r {
+        3 => emit_folded(3, work, slots, mut z)
+        4 => emit_folded(4, work, slots, mut z)
+        5 => emit_folded(5, work, slots, mut z)
+        6 => emit_folded(6, work, slots, mut z)
+        _ => emit_folded(7, work, slots, mut z)
+    }
 }
 
 @inline(always)
@@ -143,23 +159,26 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
             conjugated(t.reversed()).scatter(mut z, at + r - 3)
             q.scatter(mut z, at)
         } else {
-            for i in 0..=r / 2 { z[at + i] = Complex { re: q.re.lane(i), im: q.im.lane(i) } }
-            for i in 1..=r / 2 { z[at + r - i] = Complex { re: t.re.lane(i), im: -t.im.lane(i) } }
+            // Named lanes stay in registers, where a loop can go through the stack.
+            z[at] = Complex { re: q.re.lane(0), im: q.im.lane(0) }
+            z[at + 1] = Complex { re: q.re.lane(1), im: q.im.lane(1) }
+            if r >= 4 { z[at + 2] = Complex { re: q.re.lane(2), im: q.im.lane(2) } }
+            z[at + r - 1] = Complex { re: t.re.lane(1), im: -t.im.lane(1) }
+            if r >= 4 { z[at + r - 2] = Complex { re: t.re.lane(2), im: -t.im.lane(2) } }
         }
     }
     // An even group count leaves just Nyquist. An odd count leaves
     // one half-butterfly, even when the row itself is even.
     let last = work[folded_index(slots, half)]
     let start = r * half
-    let remaining = z.len() - start
-    assert remaining <= 4
-    for i in 0..remaining { z[start + i] = Complex { re: last.re.lane(i), im: last.im.lane(i) } }
+    short_bins(last, mut z, start)
     z[0].im = 0.0
     if (r * n) % 2 == 0 { z[z.len() - 1].im = 0.0 }
 }
 
-/// The same row in a frame of its own. Sharing one leaves the loops of a
-/// longer row short of registers, but a short row would notice the call.
+/// A plan runs rows from 160 samples in a frame of their own. In the
+/// dispatching frame their loops run short of registers, but a short row
+/// would notice the call.
 @inline(never)
 priv fn long_folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
@@ -168,7 +187,6 @@ priv fn long_folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [
     folded_inverse(p, mut work, z, mut x)
 }
 
-@inline(always)
 priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
@@ -249,11 +267,18 @@ priv fn cyclic_forward(p: CyclicRow, mut work: [Quad], x: [f32], mut z: [Complex
     }
     let dc = work[n - 1]
     cycle_product(p.cycle, dc, mut work)
-    emit_folded(p.first, work, p.cycle.slot, mut z)
+    emit_known(p.first, work, p.cycle.slot, mut z)
 }
 
-/// In the dispatching frame, its loops would reload slices from the stack.
+/// `cyclic_inverse` in a frame of its own, like `long_folded_inverse`.
 @inline(never)
+priv fn long_cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32])
+    requires p.first >= 3 && p.first <= 7
+    requires work.len() > 31 && work.len() <= 8192
+    requires x.len() == work.len() * p.first && z.len() == x.len() / 2 + 1 {
+    cyclic_inverse(p, mut work, z, mut x)
+}
+
 priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7
     requires work.len() > 31 && work.len() <= 8192
@@ -316,6 +341,15 @@ priv fn real_dot(a: Quad, pairs: [Quad], roots: [Complex], mut y: [Quad], h: u64
         for j in 0..h { v = accumulate_pair(v, pairs[j], w[j].re, w[j].im) }
         y[h] = v
     }
+}
+
+/// `pairs_forward` in a frame of its own, like `long_folded_inverse`.
+@inline(never)
+priv fn long_pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f32], mut z: [Complex])
+    requires p.first >= 11 && p.first <= 31 && p.first % 2 == 1
+    requires p.order.len() >= 4 && x.len() <= 1073741824
+    requires x.len() == p.first * p.order.len() && z.len() == x.len() / 2 + 1 {
+    pairs_forward(p, roots, mut work, x, mut z)
 }
 
 /// Store a folded group in consecutive packets. When the final packet

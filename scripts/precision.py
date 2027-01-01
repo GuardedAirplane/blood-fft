@@ -84,6 +84,13 @@ priv fn build_row(n: u64, pick: Row) -> Plan {""",
         .Packet(p) => p.forward""",
         "        .Packet(p) => p.inverse": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
         .Packet(p) => p.inverse""",
+        "        .Packet(row) => match row {\n            .Binary(p) => packed_forward": """        .Wide(p) => wide_forward(p, mut w.scratch.octs, input, mut bins)
+        .Packet(row) => match row {
+            .Binary(p) => packed_forward""",
+        "        .Packet(row) => match row {\n            .Binary(p) => {": """        .Wide(p) => wide_inverse(p, mut w.scratch.octs, bins, mut output)
+        .Packet(row) => match row {
+            .Binary(p) => {""",
+        "                smooth_transform(p, input, mut w.quads)": "                smooth_packets(p, input, mut w.quads)",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
     # buffers fit the same 64 KiB budget as two 512-packet buffers in f64.
@@ -239,6 +246,8 @@ def single_lib(source: str) -> str:
         "        size: m, tiled\n": "        size: m, tiled\n        blocks: if wide { wide_row_factors(m, twiddles) } else { Vec.new() }\n",
         "    if x.len() == 16 { inverse_sixteen(z, mut x) }": """    if x.len() == 16 && fft.eight_lanes() { packet_sixteen_inverse(z, mut x) }
     else if x.len() == 16 { inverse_sixteen(z, mut x) }""",
+        "    if p.size == 8 { return inverse_sixteen(bins, mut output) }": """    if p.size == 8 && fft.eight_lanes() { return packet_sixteen_inverse(bins, mut output) }
+    if p.size == 8 { return inverse_sixteen(bins, mut output) }""",
         "    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }": """    if p.size == 32 { return forward_sixty_four(input, mut bins, p.turns, p.twiddles) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }""",
         "    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }": """    if p.size == 32 { return inverse_sixty_four(bins, mut output, p.turns, p.twiddles) }

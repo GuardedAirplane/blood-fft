@@ -424,7 +424,11 @@ def main():
             rendered = single_lib(rendered)
         if src == real / "factor.blood":
             # Two unrolled bounds make the f32 version too long to copy into every caller.
-            rendered = insert_hooks(rendered, {"@inline(always)\npriv fn paired_sums(": "priv fn paired_sums("})
+            rendered = insert_hooks(rendered, {
+                "@inline(always)\npriv fn paired_sums(": "priv fn paired_sums(",
+                "    complex_dot(a, sums, diffs, roots, mut y, h)\n":
+                    "    if fft.eight_lanes() { return whole_dot(a, sums, diffs, roots, mut y) }\n"
+                    "    complex_dot(a, sums, diffs, roots, mut y, h)\n"})
         if src == real / "folded.blood":
             rendered = single_folded(rendered)
         if src == real / "stockham.blood":

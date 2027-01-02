@@ -149,6 +149,7 @@ priv fn paired_sums(a: Quad, dc: Quad, sums: [Quad], diffs: [Quad], roots: [Comp
         if h == 5 { return complex_dot(a, sums, diffs, roots, mut y, 5) }
         if h == 6 { return complex_dot(a, sums, diffs, roots, mut y, 6) }
     }
+    if fft.eight_lanes() { return whole_dot(a, sums, diffs, roots, mut y) }
     complex_dot(a, sums, diffs, roots, mut y, h)
 }
 

@@ -24,6 +24,26 @@ priv fn both(a: Quad) -> simd<f32, 8> {
                               a.im.lane(0), a.im.lane(1), a.im.lane(2), a.im.lane(3)])
 }
 
+/// `complex_dot` with both halves of each sum in one register. LLVM joins the
+/// halves anyway, but splits them again on every step.
+@inline(always)
+priv fn whole_dot(a: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut y: [Quad])
+    requires sums.len() == diffs.len() && roots.len() == sums.len() * sums.len() && y.len() >= 2 * sums.len() + 1 {
+    let h = sums.len()
+    for k in 0..h {
+        let w = roots[k * h..k * h + h]
+        let even = both(a)
+        let odd = std.simd.f32x8.splat(0.0)
+        for j in 0..h {
+            even = std.simd.f32x8.fma(both(sums[j]), std.simd.f32x8.splat(w[j].re), even)
+            odd = std.simd.f32x8.fma(both(diffs[j]), std.simd.f32x8.splat(w[j].im), odd)
+        }
+        let (e, o) = (halves(even), halves(odd))
+        y[k + 1] = e.plus_i(o)
+        y[2 * h - k] = e.minus_i(o)
+    }
+}
+
 /// View neighbouring lanes as one wider lane. The buffer never reaches memory:
 /// LLVM turns the store and load into a change of type.
 @inline

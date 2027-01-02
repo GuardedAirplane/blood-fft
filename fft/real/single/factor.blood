@@ -99,7 +99,7 @@ priv fn make_cycle(first: u64, groups: u64, folded: bool = false) -> ColumnCycle
 /// lanes never enter the transpose stores and need no row padding.
 @inline(always)
 priv fn partial_group(x: [Complex], offset: u64) -> Quad {
-    if offset + 4 <= x.len() { return if fft.plain_loads() { Quad.gather(x, offset) } else { lane_load(x, offset) } }
+    if offset + 4 <= x.len() { return Quad.gather(x, offset) }
     let a = x[offset]
     let b = x[offset + 1]
     let c = x[x.len() - 1]
@@ -161,8 +161,8 @@ priv fn complex_dot(a: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut 
         let even = a
         let odd = quad_zero()
         for j in 0..h {
-            even = even.plus_scaled(sums[j], w[j].re)
-            odd = odd.plus_scaled(diffs[j], w[j].im)
+            even = even.plus_scaled(sums[j], w[j].re) {}
+            odd = odd.plus_scaled(diffs[j], w[j].im) {}
         }
         y[k + 1] = even.plus_i(odd)
         y[2 * h - k] = even.minus_i(odd)
@@ -280,9 +280,9 @@ priv fn odd_transform(plan: Composite, mut x: [Complex], mut work: [Quad])
         for i in 0..packets {
             let j = std.num.min(4 * i, p.first - 4)
             let (a, b, c, d) = match plan.base {
-                .Direct(_) => rows(y[j], y[j + 1], y[j + 2], y[j + 3])
+                .Direct(_) => rows(y[j], y[j + 1], y[j + 2], y[j + 3]) {}
                 .Rader(c) => rows(work[total + c.slot[j]], work[total + c.slot[j + 1]],
-                                  work[total + c.slot[j + 2]], work[total + c.slot[j + 3]])
+                                  work[total + c.slot[j + 2]], work[total + c.slot[j + 3]]) {}
             }
             work[at0 + i] = a
             work[at1 + i] = b

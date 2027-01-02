@@ -129,14 +129,16 @@ priv fn oct_lane_close(src: [Oct], mut out: [f32], first: u64)
     }
 }
 
-@inline(always)
-priv fn oct_lane_butterfly(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct) -> (Oct, Oct, Oct, Oct) {
-    oct_radix4(a, Packet.times(b, wb), Packet.times(c, wc), Packet.times(d, wd))
+@inline
+priv fn oct_lane_butterfly(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct, here: () -> ()) -> (Oct, Oct, Oct, Oct) {
+    here()
+    oct_radix4(a, Packet.times(b, wb), Packet.times(c, wc), Packet.times(d, wd)) {}
 }
 
-@inline(always)
-priv fn oct_lane_reverse(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct) -> (Oct, Oct, Oct, Oct) {
-    let (p, q, r, s) = oct_radix4(a, oct_flip_phase(d), oct_flip_phase(c), b)
+@inline
+priv fn oct_lane_reverse(a: Oct, b: Oct, c: Oct, d: Oct, wb: Oct, wc: Oct, wd: Oct, here: () -> ()) -> (Oct, Oct, Oct, Oct) {
+    here()
+    let (p, q, r, s) = oct_radix4(a, oct_flip_phase(d), oct_flip_phase(c), b) {}
     (p, Packet.times(q, oct_flip_phase(wb)), Packet.times(r, oct_flip_phase(wc)), Packet.times(s, oct_flip_phase(wd)))
 }
 
@@ -156,7 +158,7 @@ priv fn oct_lane_merge(src: [Oct], mut dst: [Oct], w: [Triplet], h: u64, q: u64)
     for k in 1..q {
         let t = w[k]
         let (x, y, z, u) = oct_lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k],
-                                              oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+                                              oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d)) {}
         dst[k] = x
         dst[mid + k] = y
         dst[dst.len() - k] = oct_flip_phase(z)
@@ -180,7 +182,7 @@ priv fn oct_lane_split(src: [Oct], mut dst: [Oct], w: [Triplet], h: u64, q: u64)
     for k in 1..q {
         let t = w[k]
         let (x, y, z, u) = oct_lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)],
-                                            oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d))
+                                            oct_splat_complex(t.b), oct_splat_complex(t.c), oct_splat_complex(t.d)) {}
         dst[k] = x
         dst[b0 + k] = y
         dst[c0 + k] = z
@@ -226,8 +228,8 @@ priv fn oct_lane_finish(src: [Oct], w: [Factors], mut out: [Complex])
         let k = 4 * i
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
-        let (a, b, c, d) = oct_rows(src[k], src[k + 1], src[k + 2], src[k + 3])
-        let (x, y, z, t) = oct_lane_butterfly(a, b, c, d, oct_dup(w[i].b), oct_dup(w[i].c), oct_dup(w[i].d))
+        let (a, b, c, d) = oct_rows(src[k], src[k + 1], src[k + 2], src[k + 3]) {}
+        let (x, y, z, t) = oct_lane_butterfly(a, b, c, d, oct_dup(w[i].b), oct_dup(w[i].c), oct_dup(w[i].d)) {}
         let (x0, x1) = unpair_rows(x)
         let (y0, y1) = unpair_rows(y)
         let (z_0, z_1) = unpair_rows(oct_flip_phase(oct_reversed_halves(z)))
@@ -273,17 +275,17 @@ priv fn oct_lane_start(z0: [Complex], z1: [Complex], w: [Factors], mut dst: [Oct
         let k = 4 * i
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
-        let a0 = oct(lane_load(z0, k), lane_load(z1, k))
-        let b0 = oct(lane_load(z0, 2 * q + k), lane_load(z1, 2 * q + k))
-        let c0 = oct_reversed_halves(oct(lane_load(z0, 3 * q + other), lane_load(z1, 3 * q + other)))
-        let d0 = oct_reversed_halves(oct(lane_load(z0, q + other), lane_load(z1, q + other)))
+        let a0 = oct(lane_load(z0, k) {}, lane_load(z1, k) {})
+        let b0 = oct(lane_load(z0, 2 * q + k) {}, lane_load(z1, 2 * q + k) {})
+        let c0 = oct_reversed_halves(oct(lane_load(z0, 3 * q + other) {}, lane_load(z1, 3 * q + other) {}))
+        let d0 = oct_reversed_halves(oct(lane_load(z0, q + other) {}, lane_load(z1, q + other) {}))
         let (a, b, c, d) = oct_lane_reverse(
             Oct { re: a0.re * by, im: a0.im * by },
             Oct { re: b0.re * by, im: b0.im * by },
             Oct { re: c0.re * by, im: c0.im * by },
             Oct { re: d0.re * by, im: d0.im * by },
-            oct_dup(w[i].b), oct_dup(w[i].c), oct_dup(w[i].d))
-        let (x, y, z, t) = oct_rows(a, b, c, d)
+            oct_dup(w[i].b), oct_dup(w[i].c), oct_dup(w[i].d)) {}
+        let (x, y, z, t) = oct_rows(a, b, c, d) {}
         dst[k] = x
         dst[k + 1] = y
         dst[k + 2] = z

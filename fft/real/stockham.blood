@@ -7,8 +7,9 @@ namespace fft.real
 @derive(Copy)
 priv struct Triplet { b: Complex, c: Complex, d: Complex }
 
-@inline(always)
-priv fn Triplet.broadcast(t: Triplet) -> Factors {
+@inline
+priv fn Triplet.broadcast(t: Triplet, here: () -> ()) -> Factors {
+    here()
     Factors { b: quad_splat(t.b), c: quad_splat(t.c), d: quad_splat(t.d) }
 }
 
@@ -174,13 +175,15 @@ priv fn lane_close(src: [Quad], mut out: [f64], first: u64)
     }
 }
 
-@inline(always)
-priv fn lane_butterfly(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
+@inline
+priv fn lane_butterfly(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, here: () -> ()) -> (Quad, Quad, Quad, Quad) {
+    here()
     four(a, b.times(w.b), c.times(w.c), d.times(w.d))
 }
 
-@inline(always)
-priv fn lane_reverse(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
+@inline
+priv fn lane_reverse(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, here: () -> ()) -> (Quad, Quad, Quad, Quad) {
+    here()
     let (p, q, r, s) = four(a, flip_phase(d), flip_phase(c), b)
     (p, q.times(flip_phase(w.b)), r.times(flip_phase(w.c)), s.times(flip_phase(w.d)))
 }
@@ -202,7 +205,7 @@ priv fn lane_merge(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
     dst[mid] = c
     dst[high] = d
     for k in 1..q {
-        let (x, y, z, u) = lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k], w[k].broadcast())
+        let (x, y, z, u) = lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k], w[k].broadcast() {}) {}
         dst[k] = x
         dst[mid + k] = y
         dst[dst.len() - k] = flip_phase(z)
@@ -224,7 +227,7 @@ priv fn lane_split(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
     dst[c0] = c
     dst[d0] = d
     for k in 1..q {
-        let (x, y, z, u) = lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)], w[k].broadcast())
+        let (x, y, z, u) = lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)], w[k].broadcast() {}) {}
         dst[k] = x
         dst[b0 + k] = y
         dst[c0 + k] = z
@@ -259,7 +262,7 @@ priv fn lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
         let (a, b, c, d) = rows(src[k], src[k + 1], src[k + 2], src[k + 3])
-        let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i])
+        let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i]) {}
         lane_store(x, mut bins, k)
         lane_store(y, mut bins, 2 * q + k)
         lane_store(flip_phase(z.reversed()), mut bins, 3 * q + other)
@@ -293,7 +296,7 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
         let (a, b, c, d) = lane_reverse(
             lane_load(bins, k).scaled(by), lane_load(bins, 2 * q + k).scaled(by),
             lane_load(bins, 3 * q + other).reversed().scaled(by),
-            lane_load(bins, q + other).reversed().scaled(by), w[i])
+            lane_load(bins, q + other).reversed().scaled(by), w[i]) {}
         let (x, y, z, t) = rows(a, b, c, d)
         dst[k] = x
         dst[k + 1] = y

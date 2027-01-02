@@ -11,7 +11,11 @@ pub struct Convolver {
     priv tail: u64
     priv save: bool
     priv plan: fft.real.single.Plan
+    /// Input frame. Everything past the block's samples stays zero.
     priv time: Vec<f32>
+    /// Output of the inverse. Separate buffers let the processor start on the
+    /// next block before it has finished this one.
+    priv result: Vec<f32>
     priv overlap: Vec<f32>
     priv kernels: Vec<fft.real.single.Complex>
     priv history: Vec<fft.real.single.Complex>
@@ -40,7 +44,7 @@ pub fn Convolver.new(taps: [f32], block: u64, method: Method = .OverlapAdd, cpu:
     std.slice.fill(mut time, 0.0)
     Convolver {
         block, tail: taps.len() - 1, save: method is .OverlapSave, plan: move plan
-        time: move time, overlap: Vec.filled(width - 1, 0.0f32)
+        time: move time, result: Vec.filled(n, 0.0f32), overlap: Vec.filled(width - 1, 0.0f32)
         kernels: move kernels, history: Vec.filled(parts * m, zero()), sum: Vec.filled(m, zero())
         head: 0, filled: 0, pending: 0, draining: false
     }
@@ -85,24 +89,23 @@ priv fn Convolver.run(mut p: Convolver, mut output: [f32]) -> u64 fails { Error 
         at -= m
     }
     p.head = (p.head + m) % width
-    p.plan.inverse(p.sum, mut p.time) ?? { fail .Endpoint }
+    p.plan.inverse(p.sum, mut p.result) ?? { fail .Endpoint }
     let count = std.num.min(b, p.pending)
     if p.save {
-        let _ = std.slice.copy_from(mut output[..count], p.time[keep..keep + count])
+        let _ = std.slice.copy_from(mut output[..count], p.result[keep..keep + count])
     } else if keep <= b {
         // Write the sums to the output alone. A copy of the frame would have to
         // wait for samples that were just stored in it.
         let head = std.num.min(keep, count)
-        add_into(p.time[..head], p.overlap[..head], mut output[..head])
-        let _ = std.slice.copy_from(mut output[head..count], p.time[head..count])
-        let _ = std.slice.copy_from(mut p.overlap, p.time[b..b + keep])
+        add_into(p.result[..head], p.overlap[..head], mut output[..head])
+        let _ = std.slice.copy_from(mut output[head..count], p.result[head..count])
+        let _ = std.slice.copy_from(mut p.overlap, p.result[b..b + keep])
     } else {
         // Add the complete tail before shifting, even if it spans several blocks.
-        add_tail(mut p.time, p.overlap)
-        let _ = std.slice.copy_from(mut output[..count], p.time[..count])
-        let _ = std.slice.copy_from(mut p.overlap, p.time[b..b + keep])
+        add_tail(mut p.result, p.overlap)
+        let _ = std.slice.copy_from(mut output[..count], p.result[..count])
+        let _ = std.slice.copy_from(mut p.overlap, p.result[b..b + keep])
     }
-    std.slice.fill(mut p.time, 0.0)
     p.filled = 0
     p.pending -= count
     count
@@ -126,5 +129,8 @@ pub fn Convolver.drain(mut p: Convolver, mut output: [f32]) -> u64 fails { Error
     if output.len() != p.block { fail .Length }
     p.draining = true
     if p.pending == 0 { return 0 }
+    // The rest of the block still holds samples of the last one.
+    let start = if p.save { p.overlap.len() } else { 0u64 }
+    std.slice.fill(mut p.time[start + p.filled..start + p.block], 0.0)
     p.run(mut output)?
 }

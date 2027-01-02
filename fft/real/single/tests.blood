@@ -28,7 +28,7 @@ test "two four-lane transposes preserve signs and lane order" {
     data[30] = -0.0
     let (a, b, c, d) = transpose_halves(
         std.simd.f32x8.load_slice(data, 0), std.simd.f32x8.load_slice(data, 8),
-        std.simd.f32x8.load_slice(data, 16), std.simd.f32x8.load_slice(data, 24))
+        std.simd.f32x8.load_slice(data, 16), std.simd.f32x8.load_slice(data, 24)) {}
     let out = [a, b, c, d]
     for col in 0..4u64 {
         let row = std.simd.f32x8.to_array(out[col])

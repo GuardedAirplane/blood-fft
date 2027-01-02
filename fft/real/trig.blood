@@ -242,7 +242,20 @@ priv fn reverse_run(src: [f64], mut dst: [f64], sign: f64) requires src.len() ==
 priv fn take_parts(bins: [Complex], mut x: [f64], sine: bool, scale: f64) requires bins.len() == x.len() {
     let gain = if sine { -scale } else { scale }
     let by = std.simd.f64x4.splat(gain)
-    let whole = x.len() / 4 * 4
+    // A row of 16 samples stores its bins one at a time. A load of two bins
+    // would have to wait for both stores.
+    if !sine && x.len() == 9 {
+        for g in 0..2u64 {
+            let (a, b) = (bins[4 * g], bins[4 * g + 1])
+            let (c, d) = (bins[4 * g + 2], bins[4 * g + 3])
+            std.simd.f64x4.store_slice(pick(a.re, b.re, c.re, d.re) * by, mut x, 4 * g)
+        }
+        x[8] = gain * bins[8].re
+        return
+    }
+    // A sine skips the first bin, so each load spans two stores of the row that
+    // just wrote the bins. One or two such loads cost more than they save.
+    let whole = if sine && x.len() < 8 { 0u64 } else { x.len() / 4 * 4 }
     let k = 0u64
     while k < whole {
         let z = lane_load(bins, k)

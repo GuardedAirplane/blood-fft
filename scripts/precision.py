@@ -281,10 +281,14 @@ def single_lib(source: str) -> str:
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
     if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()""",
-        "    let n = order.len()\n    for block in 0..(n + 3) / 4 {\n": """    if fft.eight_lanes() { return whole_spread(order, input, bins, mut work, inverse) }
-    let n = order.len()
-    for block in 0..(n + 3) / 4 {
+        "    spread_groups(order, mut work) { k => open_samples(input, k, order.len()) {} }\n": """    if fft.eight_lanes() { return whole_spread(order, input, [], mut work, false) }
+    spread_groups(order, mut work) { k => open_samples(input, k, order.len()) {} }
 """,
+        "    if inverse { spread_groups(": """    if fft.eight_lanes() {
+        return if inverse { whole_spread(order, [], bins, mut work, true) }
+               else { whole_spread(order, [], bins, mut work, false) }
+    }
+    if inverse { spread_groups(""",
         "    let low = middle - stride\n    let (p, q, r, s) = rows(a, b, c, d)\n    to[at] = p\n": """    let low = middle - stride
     if fft.eight_lanes() {
         let (p, q, r, s) = whole_rows(a, b, c, d)
@@ -297,17 +301,49 @@ def single_lib(source: str) -> str:
     let (p, q, r, s) = rows(a, b, c, d)
     to[at] = p
 """,
-        "    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))\n": """    if fft.plain_loads() { return paired_transpose(a, b, c, d) }
+        "    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))\n": """    match std.os.target() {
+        .MacOs | .Wasm => { return paired_transpose(a, b, c, d) {} }
+        _ => {}
+    }
     let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+""",
+        "    let (a, b, c, d) = (z[k], z[k + width], z[k + 2 * width], z[k + 3 * width])\n":
+            "    if width == 1 { return Quad.gather(z, k) }\n"
+            "    let (a, b, c, d) = (z[k], z[k + width], z[k + 2 * width], z[k + 3 * width])\n",
+        "fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {\n":
+            "fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {\n"
+            "    match std.os.target() {\n"
+            "        .MacOs | .Wasm => {}\n"
+            "        _ => { return negated_load(z, k) }\n"
+            "    }\n",
+        "requires k + 4 <= z.len() {\n    Quad.gather(z, k)\n": """requires k + 4 <= z.len() {
+    match std.os.target() {
+        .MacOs | .Wasm => {
+            let tmp = [zero(); 4]
+            copy_bins(mut tmp, z[k..k + 4]) {}
+            Quad.gather(tmp, 0)
+        }
+        _ => Quad.gather(z, k)
+    }
+""",
+        "requires k + 4 <= z.len() {\n    t.scatter(mut z, k)\n": """requires k + 4 <= z.len() {
+    match std.os.target() {
+        .MacOs | .Wasm => store_halves(t, mut z[k..k + 4]) {}
+        _ => {
+            let tmp = [zero(); 4]
+            t.scatter(mut tmp, 0)
+            copy_bins(mut z[k..k + 4], tmp) {}
+        }
+    }
 """,
         "    let v = Quad.gather(z, k)\n    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f32x4.splat(scale))\n":
             "    pair_load(z, k, scale, reverse)\n",
         """    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
     let by = std.simd.f32x4.splat(scale)
     let phase = Quad { re: w.im, im: w.re }
-    mix(a.scaled(by), b.scaled(by), phase)
+    mix(a.scaled(by), b.scaled(by), phase) {}
 """: """    let b = scaled_load(bins, bins.len() - (at + 4), scale, true)
-    mix(a.scaled(std.simd.f32x4.splat(scale)), b, Quad { re: w.im, im: w.re })
+    mix(a.scaled(std.simd.f32x4.splat(scale)), b, Quad { re: w.im, im: w.re }) {}
 """,
         "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
             """@inline(always)
@@ -337,15 +373,22 @@ priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
 
 def single_folded(source: str) -> str:
     """Open the columns of folded rows, prime cycles and paired rows eight at a time."""
-    sizes = "    requires order.len() == work.len() && x.len() == r * work.len() {\n"
-    turned = "    requires order.len() == work.len() && turns.len() == work.len() && x.len() == r * work.len() {\n"
     return insert_hooks(source, {
-        sizes: sizes + "    if fft.eight_lanes() && work.len() >= 8 { return oct_open_folded(order, x, r, mut work) }\n",
-        turned: turned + "    if fft.eight_lanes() { return oct_open_cycle(order, turns, x, r, mut work) }\n",
         "conjugated(t.reversed()).scatter(": "mirror_scatter(t, ",
         "conjugated(high.reversed()).scatter(": "mirror_scatter(high, ",
-        "    match r {\n        11 => open_known_pairs(": "    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_open_pairs(order, x, r, roots, mut work) }\n    match r {\n        11 => open_known_pairs(",
-        "    match r {\n        11 => close_known_pairs(": "    if fft.eight_lanes() && order.len() > 4 && r > 13 { return oct_close_pairs(order, r, roots, work, mut x) }\n    match r {\n        11 => close_known_pairs(",
+        "    // Open every column. The last four can overlap the group before them.\n    for j in 0..(n + 3) / 4 {": """    // Open every column. The last four can overlap the group before them.
+    let whole = fft.eight_lanes() && n >= 8
+    if whole { oct_open_folded(order, x, p.first, mut work) }
+    for j in 0..(if whole { 0 } else { (n + 3) / 4 }) {""",
+        "    let turns = p.turns[..n]\n    for j in 0..(n + 3) / 4 {\n        let k = std.num.min(4 * j, n - 4)\n        let (a, b, c, d) = real_open(": """    let turns = p.turns[..n]
+    if fft.eight_lanes() { oct_open_cycle(order, turns, x, p.first, mut work) }
+    for j in 0..(if fft.eight_lanes() { 0 } else { (n + 3) / 4 }) {
+        let k = std.num.min(4 * j, n - 4)
+        let (a, b, c, d) = real_open(""",
+        "    else { open_pairs(order, x, r, roots, mut work) }": """    else if fft.eight_lanes() && n > 4 && r > 13 { oct_open_pairs(order, x, r, roots, mut work) }
+    else { open_pairs(order, x, r, roots, mut work) }""",
+        "    else { close_pairs(order, r, roots, work, mut x) }": """    else if fft.eight_lanes() && n > 4 && r > 13 { oct_close_pairs(order, r, roots, work, mut x) }
+    else { close_pairs(order, r, roots, work, mut x) }""",
     })
 
 
@@ -368,6 +411,48 @@ def single_stockham(source: str) -> str:
             raise ValueError(f"Update the single-precision hook for stockham_{direction}")
         hooks[signatures[0]] = f"{signatures[0]}if fft.eight_lanes() && p.wide {{ return wide_stockham_{direction}(p, mut a, mut b, {args}) }}\n    "
     return insert_hooks(source, hooks)
+
+
+# Without link-time optimization, LLVM copies only so many nested always-inline
+# helpers into each object file and calls the rest. Blood itself expands an
+# ordinary inline function that takes a block, in every build. Some helpers take
+# an empty block in the source. These take one only in f32, where whole-register
+# kernels nest deeply. In the hand-written f32 files it is part of the source.
+EXPANDED = ("rows", "store_rows", "three", "four", "Quad.plus_scaled", "Quad.scaled_minus",
+            "transform_thirty_two", "transform_sixteen", "butterflies", "scaled_load", "lane_load",
+            "lane_store", "mirror_store", "mirror_scatter", "negated_load", "pair_load", "whole_rows",
+            "col_two", "col_three", "col_five", "col_seven", "join_strip", "combine_strip")
+
+
+def closing(source: str, start: int) -> int:
+    """The bracket that closes the one at start."""
+    depth = 0
+    for at in range(start, len(source)):
+        depth += (source[at] in "([{") - (source[at] in ")]}")
+        if depth == 0:
+            return at
+    raise ValueError("Unbalanced brackets")
+
+
+def expand_early(source: str) -> str:
+    """Give each EXPANDED helper a block to run, and each of its calls an empty block."""
+    names = "|".join(re.escape(name) for name in EXPANDED)
+    while found := re.search(rf"@inline\(always\)\n((?:priv )?fn (?:{names})(?:<[^>]*>)?\()", source):
+        end = closing(source, found.end() - 1)
+        body = source.index("{\n", end)
+        result, *contract = re.split(r"\s*\brequires\s+", source[end + 1:body].rstrip())
+        parameters = source[found.end():end].rstrip().rstrip(",")
+        last = ",\n" if source[end - 1] == "\n" else ""
+        checks = "".join(f"    assert {' '.join(rule.split())}\n" for rule in contract)
+        source = (f"{source[:found.start()]}@inline\n{found[1]}{parameters}, here: () -> (){last}){result} {{\n"
+                  f"    here()\n{checks}{source[body + 2:]}")
+    called = "|".join(rf"(?<=\w|\)|\}})\.{name[5:]}" if "." in name else rf"(?<![\w.]){name}" for name in EXPANDED)
+    calls = [closing(source, call.end() - 1) + 1 for call in re.finditer(rf"(?<!fn )(?:{called})\(", source)
+             if not source.startswith("fn Quad", call.start() - 7)]
+    for at in sorted(calls, reverse=True):
+        if not source.startswith(" {}", at):
+            source = source[:at] + " {}" + source[at:]
+    return source
 
 
 def insert_hooks(source: str, hooks: dict[str, str], count: int = 1) -> str:
@@ -419,6 +504,8 @@ def main():
                 "priv fn empty_band() -> Quad { quad_zero() }": "priv fn empty_band() -> Oct { oct(quad_zero(), quad_zero()) }"})
         if src == real / "trig.blood":
             rendered = insert_hooks(rendered, {"make_axis(n / 2, .Chirp)": "make_axis(n / 2, .Chirp, cpu)"})
+        if src.parent == real:
+            rendered = expand_early(rendered)
         if args.check:
             if not dest.exists() or dest.read_text() != rendered:
                 raise SystemExit(f"Stale {dest.relative_to(ROOT)}. Run python3 scripts/precision.py")

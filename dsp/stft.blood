@@ -52,7 +52,10 @@ pub fn Stft.reset(mut p: Stft) {
 
 priv fn shift(mut frame: [f64], hop: u64) requires hop <= frame.len() {
     let keep = frame.len() - hop
-    std.slice.copy_within(mut frame, 0, hop, keep)
+    // A plain loop overlaps its moves and need not wait for the last samples to
+    // arrive. Only the shortest frames are faster to move at once.
+    if keep < 24 { std.slice.copy_within(mut frame, 0, hop, keep) }
+    else { for i in 0..keep { frame[i] = frame[hop + i] } }
     std.slice.fill(mut frame[keep..], 0.0)
 }
 

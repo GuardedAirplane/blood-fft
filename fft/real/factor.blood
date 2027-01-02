@@ -98,7 +98,7 @@ priv fn make_cycle(first: u64, groups: u64, folded: bool = false) -> ColumnCycle
 /// lanes never enter the transpose stores and need no row padding.
 @inline(always)
 priv fn partial_group(x: [Complex], offset: u64) -> Quad {
-    if offset + 4 <= x.len() { return if fft.plain_loads() { Quad.gather(x, offset) } else { lane_load(x, offset) } }
+    if offset + 4 <= x.len() { return Quad.gather(x, offset) }
     let a = x[offset]
     let b = x[offset + 1]
     let c = x[x.len() - 1]

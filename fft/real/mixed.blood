@@ -37,6 +37,7 @@ priv fn Complex.conj(a: Complex) -> Complex { Complex { re: a.re, im: -a.im } }
 @inline(always)
 priv fn Complex.minus_i(a: Complex) -> Complex { Complex { re: a.im, im: -a.re } }
 
+@inline(always)
 priv fn quad_splat(z: Complex) -> Quad {
     Quad { re: std.simd.f64x4.splat(z.re), im: std.simd.f64x4.splat(z.im) }
 }
@@ -404,20 +405,11 @@ priv fn Mixed.run(p: Mixed, input: [Complex], mut out: [Complex]) requires input
     for stage in p.stages {
         let width = stage.span * stage.radix
         let tail = stage.span - stage.span % 4
-        if tail > 0 {
-            let start = 0u64
-            while start < out.len() {
-                vector_stage(mut out[start..start + width], stage.radix, stage.span, stage.vectors)
-                start += width
-            }
-        }
+        if tail > 0 { vector_stage(mut out, stage.radix, stage.span, stage.vectors) }
         if tail == stage.span { continue }
         // Fill the lanes from four groups. Fewer than four can remain.
         let start = 0u64
-        while start + 4 * width <= out.len() {
-            vector_tails(mut out[start..start + 4 * width], stage.radix, stage.span, stage.tails)
-            start += 4 * width
-        }
+        if 4 * width <= out.len() { start = vector_tails(mut out, stage.radix, stage.span, stage.tails) }
         while start < out.len() {
             for k in tail..stage.span { stage.butterfly(mut out[start..start + width], k) }
             start += width
@@ -502,7 +494,7 @@ priv fn short_table(n: u64, real: bool = false) -> Vec<Quad> requires n > 0 && n
 priv fn accumulate_pair(q: Quad, w: Quad, a: f64, b: f64) -> Quad {
     let u = std.simd.f64x4.splat(a)
     let v = std.simd.f64x4.splat(b)
-    if fft.split_products() { return Quad { re: q.re + u * w.re, im: q.im + v * w.im } }
+    if fft.SPLIT_PRODUCTS { return Quad { re: q.re + u * w.re, im: q.im + v * w.im } }
     Quad { re: std.simd.f64x4.fma(u, w.re, q.re), im: std.simd.f64x4.fma(v, w.im, q.im) }
 }
 
@@ -764,7 +756,7 @@ priv fn short_complex(table: [Quad], mut x: [Complex]) requires x.len() > 0 && x
     }
     for i in 0..blocks {
         let (re, im) = (res[i], ims[i])
-        let (lo, hi) = sum_diff(Quad { re: re.re, im: im.re }, Quad { re: -im.im, im: re.im })
+        let (lo, hi) = sum_diff(Quad { re: re.re, im: im.re }, Quad { re: -im.im, im: re.im }) {}
         let k = 4 * i
         let top = x.len() - k
         short_bins(lo, mut x[..h + 1], k)
@@ -854,11 +846,11 @@ priv fn packet_width(required: u64, packed_real: bool = false) -> u64 {
 
 priv fn packet_transform(p: SmoothPlan, line: [Complex], mut work: [Quad], inverse: bool = false) {
     if p.final.is_empty() {
-        spread_four(p.order, [], line, mut work, inverse)
+        spread_complex(p.order, line, mut work, inverse)
         packet_passes(p.stages, mut work)
         return
     }
-    visit_groups(p.order, mut work, [], line, false, inverse)
+    open_complex(p.order, line, mut work, inverse)
     packet_passes(p.stages, mut work)
     join(mut work, p.final)
 }
@@ -1000,10 +992,11 @@ priv fn pad_chirp(mut line: [Complex], inputs: u64) -> bool requires inputs <= l
     padded
 }
 
+@inline(never)
 priv fn chirp_open(order: [u64], mut work: [Quad], mut line: [Complex], inputs: u64)
     requires inputs <= line.len() && line.len() == 4 * work.len() {
-    if pad_chirp(mut line, inputs) { visit_groups(order, mut work, [], line, false, false, true) }
-    else { visit_groups(order, mut work, [], line, false) }
+    if pad_chirp(mut line, inputs) { open_padded(order, [], line, mut work) }
+    else { open_complex(order, line, mut work, false) }
 }
 
 /// A rectangular transform and its adjoint exchange the two live
@@ -1167,7 +1160,7 @@ priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [C
         let k = 4 * j + 1
         let a = Quad.scaled(Quad.gather(line, k), half)
         let b = Quad.scaled(Quad.reversed(Quad.gather(line, m - k - 3)), half)
-        let (low, high) = mix(a, b, lanes[j])
+        let (low, high) = mix(a, b, lanes[j]) {}
         Quad.scatter(low, mut z, k)
         Quad.scatter(Quad.reversed(high), mut z, m - k - 3)
     }
@@ -1294,7 +1287,7 @@ priv fn pack_even_inverse(z: [Complex], phases: [Complex], lanes: [Quad], mut li
         let a = Quad.scaled(Quad.gather(z, k), by)
         let b = Quad.scaled(Quad.reversed(Quad.gather(z, m - k - 3)), by)
         let w = lanes[j]
-        let (low, high) = mix(a, b, Quad { re: w.re, im: -w.im })
+        let (low, high) = mix(a, b, Quad { re: w.re, im: -w.im }) {}
         Quad.scatter(Quad { re: low.re, im: -low.im }, mut line, k)
         Quad.scatter(Quad.reversed(Quad { re: high.re, im: -high.im }), mut line, m - k - 3)
     }

@@ -8,20 +8,30 @@ pub enum Cpu { Portable, Neon, Avx2, Avx512 }
 // avoid scalar libm calls. Blood has no FMA feature query.
 const NATIVE_FMA: bool = true
 
+/// Without a hardware FMA, products and sums round separately. The smallest
+/// arithmetic helpers read this constant: a build without link-time
+/// optimization can leave a call to split_products inside them.
+const SPLIT_PRODUCTS: bool = std.os.target() is .Wasm || !NATIVE_FMA
+
 @inline(always)
-fn split_products() -> bool { std.os.target() is .Wasm || !NATIVE_FMA }
+fn split_products() -> bool { SPLIT_PRODUCTS }
 
 /// Single-precision kernels that pair four-lane packets into eight lanes.
 /// They were tuned with AVX2. macOS keeps the four-lane kernels tuned there.
 /// Packages cannot query the architecture, so other Arm builds get them too.
 @inline(always)
-fn eight_lanes() -> bool { !split_products() && !(std.os.target() is .MacOs) }
+fn eight_lanes() -> bool { !SPLIT_PRODUCTS && !(std.os.target() is .MacOs) }
 
 /// On x86, a pair of negations keeps LLVM from splitting a contiguous load of
 /// complex values into scalar reads. Apple silicon and WebAssembly are faster
 /// without it.
 @inline(always)
-fn plain_loads() -> bool { std.os.target() is .MacOs || std.os.target() is .Wasm }
+fn plain_loads() -> bool {
+    match std.os.target() {
+        .MacOs | .Wasm => true
+        _ => false
+    }
+}
 
 /// Pass std.os.host_arch_raw() and set x86_v3 only for a guaranteed v3
 /// baseline. The architecture alone says nothing about AVX2 or OS state.

@@ -161,7 +161,7 @@ priv fn strip(data: [Complex], at: u64, inverse: bool) -> Quad {
         return strip_pairs(data, at, inverse)
     }
     // Contiguous four-bin transfers help the Apple f32 column pass.
-    let q = lane_load(data, at)
+    let q = lane_load(data, at) {}
     if inverse { q.im = -q.im }
     q
 }
@@ -185,33 +185,45 @@ priv trait ColumnBlock {
 }
 
 impl ColumnBlock for Quad {
+    @inline(always)
     fn load(data: [Complex], at: u64, inverse: bool) -> Quad { strip(data, at, inverse) }
+    @inline(always)
     fn first(data: [Complex], at: u64, inverse: bool) -> Quad {
         if std.mem.size_of<Complex>() != 16 { return strip(data, at, inverse) }
         let q = Quad.gather(data, at)
         if inverse { q.im = -q.im }
         q
     }
+    @inline(always)
     fn rotate(v: Quad, w: Quad) -> Quad { v.times(w) }
+    @inline(always)
     fn radix2(a: Quad, b: Quad) -> (Quad, Quad) { (a.plus(b), a.minus(b)) }
-    fn radix3(a: Quad, b: Quad, c: Quad) -> (Quad, Quad, Quad) { three(a, b, c) }
-    fn radix4(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) { four(a, b, c, d) }
+    @inline(always)
+    fn radix3(a: Quad, b: Quad, c: Quad) -> (Quad, Quad, Quad) { three(a, b, c) {} }
+    @inline(always)
+    fn radix4(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) { four(a, b, c, d) {} }
+    @inline(always)
     fn radix5(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad)
-        -> (Quad, Quad, Quad, Quad, Quad) { five(a, b, c, d, e) }
+        -> (Quad, Quad, Quad, Quad, Quad) { five(a, b, c, d, e) {} }
+    @inline(always)
     fn radix7(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad)
-        -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad) { seven(a, b, c, d, e, f, g) }
+        -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad) { seven(a, b, c, d, e, f, g) {} }
+    @inline(always)
     fn radix8(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad)
-        -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) { eight(a, b, c, d, e, f, g, h) }
+        -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad) { eight(a, b, c, d, e, f, g, h) {} }
+    @inline(always)
     fn scatter(z: Quad, mut out: [Complex], at: u64, gain: f32, inverse: bool) {
         let scale = std.simd.f32x4.splat(gain)
         let q = if inverse { Quad { re: z.re * scale, im: -z.im * scale } } else { z }
-        if std.os.target() is .MacOs { lane_store(q, mut out, at) }
+        if std.os.target() is .MacOs { lane_store(q, mut out, at) {} }
         else { q.scatter(mut out, at) }
     }
 }
 
-@inline(always)
-priv fn col_two<T: ColumnBlock + std.Copy>(mut x: [T], w: [Quad]) requires x.len() == 2 * w.len() {
+@inline
+priv fn col_two<T: ColumnBlock + std.Copy>(mut x: [T], w: [Quad], here: () -> ()) {
+    here()
+    assert x.len() == 2 * w.len()
     let right = x.len() - w.len()
     for k in 0..w.len() {
         let (a, b) = ColumnBlock.radix2(x[k], ColumnBlock.rotate(x[k + right], w[k]))
@@ -220,8 +232,10 @@ priv fn col_two<T: ColumnBlock + std.Copy>(mut x: [T], w: [Quad]) requires x.len
     }
 }
 
-@inline(always)
-priv fn col_three<T: ColumnBlock + std.Copy>(mut x: [T], w: [ThreeFactors]) requires x.len() == 3 * w.len() {
+@inline
+priv fn col_three<T: ColumnBlock + std.Copy>(mut x: [T], w: [ThreeFactors], here: () -> ()) {
+    here()
+    assert x.len() == 3 * w.len()
     let n = w.len()
     let at2 = x.len() - n
     let at1 = at2 - n
@@ -234,8 +248,10 @@ priv fn col_three<T: ColumnBlock + std.Copy>(mut x: [T], w: [ThreeFactors]) requ
     }
 }
 
-@inline(always)
-priv fn col_five<T: ColumnBlock + std.Copy>(mut x: [T], w: [FiveFactors]) requires x.len() == 5 * w.len() {
+@inline
+priv fn col_five<T: ColumnBlock + std.Copy>(mut x: [T], w: [FiveFactors], here: () -> ()) {
+    here()
+    assert x.len() == 5 * w.len()
     let n = w.len()
     let at4 = x.len() - n
     let at3 = at4 - n
@@ -253,8 +269,10 @@ priv fn col_five<T: ColumnBlock + std.Copy>(mut x: [T], w: [FiveFactors]) requir
     }
 }
 
-@inline(always)
-priv fn col_seven<T: ColumnBlock + std.Copy>(mut x: [T], w: [SevenFactors]) requires x.len() == 7 * w.len() {
+@inline
+priv fn col_seven<T: ColumnBlock + std.Copy>(mut x: [T], w: [SevenFactors], here: () -> ()) {
+    here()
+    assert x.len() == 7 * w.len()
     let n = w.len()
     let at6 = x.len() - n
     let at5 = at6 - n
@@ -285,7 +303,7 @@ priv fn column_passes<T: ColumnBlock + std.Copy>(stages: [PacketStage], mut work
                 let width = 2 * w.len()
                 let start = 0u64
                 while start < work.len() {
-                    col_two(mut work[start..start + width], w)
+                    col_two(mut work[start..start + width], w) {}
                     start += width
                 }
             }
@@ -293,7 +311,7 @@ priv fn column_passes<T: ColumnBlock + std.Copy>(stages: [PacketStage], mut work
                 let width = 3 * w.len()
                 let start = 0u64
                 while start < work.len() {
-                    col_three(mut work[start..start + width], w)
+                    col_three(mut work[start..start + width], w) {}
                     start += width
                 }
             }
@@ -301,7 +319,7 @@ priv fn column_passes<T: ColumnBlock + std.Copy>(stages: [PacketStage], mut work
                 let width = 4 * w.len()
                 let start = 0u64
                 while start < work.len() {
-                    combine_strip(mut work[start..start + width], w)
+                    combine_strip(mut work[start..start + width], w) {}
                     start += width
                 }
             }
@@ -309,7 +327,7 @@ priv fn column_passes<T: ColumnBlock + std.Copy>(stages: [PacketStage], mut work
                 let width = 5 * w.len()
                 let start = 0u64
                 while start < work.len() {
-                    col_five(mut work[start..start + width], w)
+                    col_five(mut work[start..start + width], w) {}
                     start += width
                 }
             }
@@ -317,7 +335,7 @@ priv fn column_passes<T: ColumnBlock + std.Copy>(stages: [PacketStage], mut work
                 let width = 7 * w.len()
                 let start = 0u64
                 while start < work.len() {
-                    col_seven(mut work[start..start + width], w)
+                    col_seven(mut work[start..start + width], w) {}
                     start += width
                 }
             }
@@ -326,7 +344,6 @@ priv fn column_passes<T: ColumnBlock + std.Copy>(stages: [PacketStage], mut work
     }
 }
 
-@inline(always)
 priv fn transform_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex], stride: u64, inverse: bool, mut work: [T])
     requires !t.stages.is_empty() || (work.len() >= 32 && (work.len() == 4 * t.order.len() || work.len() == 8 * t.order.len()))
     requires t.stages.is_empty() || work.len() == t.order.len() {
@@ -428,9 +445,10 @@ priv fn start_columns<T: ColumnBlock + std.Copy>(t: Columns, data: [Complex], st
     }
 }
 
-@inline(always)
-priv fn join_strip<T: ColumnBlock + std.Copy>(x: [T], w: [Factors], k: u64) -> (T, T, T, T)
-    requires x.len() == 4 * w.len() && k < w.len() {
+@inline
+priv fn join_strip<T: ColumnBlock + std.Copy>(x: [T], w: [Factors], k: u64, here: () -> ()) -> (T, T, T, T) {
+    here()
+    assert x.len() == 4 * w.len() && k < w.len()
     let n = w.len()
     let b = ColumnBlock.rotate(x[n..2 * n][k], w[k].b)
     let c = ColumnBlock.rotate(x[2 * n..3 * n][k], w[k].c)
@@ -438,14 +456,15 @@ priv fn join_strip<T: ColumnBlock + std.Copy>(x: [T], w: [Factors], k: u64) -> (
     ColumnBlock.radix4(x[k], b, c, d)
 }
 
-@inline(always)
-priv fn combine_strip<T: ColumnBlock + std.Copy>(mut x: [T], w: [Factors])
-    requires x.len() == 4 * w.len() {
+@inline
+priv fn combine_strip<T: ColumnBlock + std.Copy>(mut x: [T], w: [Factors], here: () -> ()) {
+    here()
+    assert x.len() == 4 * w.len()
     let high = x.len() - w.len()
     let middle = high - w.len()
     let low = middle - w.len()
     for k in 0..w.len() {
-        let (a, b, c, d) = join_strip(x, w, k)
+        let (a, b, c, d) = join_strip(x, w, k) {}
         x[k] = a
         x[k + low] = b
         x[k + middle] = c
@@ -465,7 +484,7 @@ priv fn strip_passes<T: ColumnBlock + std.Copy>(mut work: [T], factors: [Factors
         let start = 0u64
         let w = factors[at..at + span]
         while start < work.len() {
-            combine_strip(mut work[start..start + 4 * span], w)
+            combine_strip(mut work[start..start + 4 * span], w) {}
             start += 4 * span
         }
         at += span
@@ -502,7 +521,6 @@ priv fn stores_last(stages: [PacketStage]) -> bool requires !stages.is_empty() {
                            stages[end] is .Five(_) || stages[end] is .Seven(_))
 }
 
-@inline(always)
 priv fn scatter_columns<T: ColumnBlock + std.Copy>(t: Columns, work: [T], mut out: [Complex], stride: u64, inverse: bool)
     requires !work.is_empty() && stride > 0 {
     if t.factors.is_empty() {
@@ -532,7 +550,7 @@ priv fn scatter_columns<T: ColumnBlock + std.Copy>(t: Columns, work: [T], mut ou
             assert work.len() == 4 * span
             let jump = span * stride
             for k in 0..span {
-                let (a, b, c, d) = join_strip(work, w, k)
+                let (a, b, c, d) = join_strip(work, w, k) {}
                 let at = k * stride
                 ColumnBlock.scatter(a, mut out, at, gain, inverse)
                 ColumnBlock.scatter(b, mut out, at + jump, gain, inverse)
@@ -597,7 +615,7 @@ priv fn finish_columns<T: ColumnBlock + std.Copy>(t: Columns, work: [T], mut out
     let last = t.factors[t.factors.len() - span..]
     let jump = span * stride
     for k in 0..span {
-        let (a, b, c, d) = join_strip(work, last, k)
+        let (a, b, c, d) = join_strip(work, last, k) {}
         let at = k * stride
         ColumnBlock.scatter(a, mut out, at, gain, inverse)
         ColumnBlock.scatter(b, mut out, at + jump, gain, inverse)
@@ -1227,7 +1245,7 @@ priv fn transform_plane(d: GridAxis, mut plane: [Complex], inverse: bool, projec
             first_column(mut plane[i..], d.stride, inverse, work[..n])
         } else {
             for k in 0..n { line[k] = plane[i + k * d.stride] }
-            complex_packets(d.axis.fft, [], mut line[..n], mut work[..n / 4], inverse, 1.0)
+            framed_complex_row(d.axis.fft, [], mut line[..n], mut work[..n / 4], inverse, 1.0)
             for k in 0..n { plane[i + k * d.stride] = line[k] }
         }
     }

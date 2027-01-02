@@ -82,8 +82,7 @@ priv fn transform_complex(axes: [GridAxis], mut line: [Complex], mut work: Scrat
 priv fn complex_row(net: Network, src: [Complex], mut dst: [Complex], mut w: [Quad], inverse: bool, gain: f32)
     requires dst.len() == w.len() * 4 && (src.is_empty() || src.len() == dst.len()) {
     if net is .Binary(p) {
-        if src.is_empty() { visit_groups(p.order, mut w, [], dst, false, inverse) }
-        else { visit_groups(p.order, mut w, [], src, false, inverse) }
+        open_complex(p.order, if src.is_empty() { dst } else { src }, mut w, inverse)
         finish_packed(mut w, p.twiddles)
     } else if net is .Packets(p) {
         if src.is_empty() { packet_transform(p, dst, mut w, inverse) }

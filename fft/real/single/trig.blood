@@ -123,8 +123,8 @@ priv fn hartley(bins: [Complex], mut x: [f32], scale: f32) requires x.len() > 0 
     if n % 8 == 0 && (std.mem.size_of<f32>() == 8 || n > 16) {
         let k = 0u64
         while k < n / 2 {
-            let a = lane_load(bins, k)
-            let b = lane_load(bins, k + 1)
+            let a = lane_load(bins, k) {}
+            let b = lane_load(bins, k + 1) {}
             let v = (b.re + b.im) * by
             std.simd.f32x4.store_slice((a.re - a.im) * by, mut x, k)
             std.simd.f32x4.store_slice(pick(v.lane(3), v.lane(2), v.lane(1), v.lane(0)), mut x, n - 4 - k)
@@ -135,7 +135,7 @@ priv fn hartley(bins: [Complex], mut x: [f32], scale: f32) requires x.len() > 0 
     x[0] = scale * bins[0].re
     let k = 1u64
     while (n >= 64 || std.mem.size_of<f32>() == 4) && k + 4 <= (n + 1) / 2 {
-        let a = lane_load(bins, k)
+        let a = lane_load(bins, k) {}
         let v = (a.re + a.im) * by
         std.simd.f32x4.store_slice((a.re - a.im) * by, mut x, k)
         std.simd.f32x4.store_slice(pick(v.lane(3), v.lane(2), v.lane(1), v.lane(0)), mut x, n - 3 - k)
@@ -243,10 +243,23 @@ priv fn reverse_run(src: [f32], mut dst: [f32], sign: f32) requires src.len() ==
 priv fn take_parts(bins: [Complex], mut x: [f32], sine: bool, scale: f32) requires bins.len() == x.len() {
     let gain = if sine { -scale } else { scale }
     let by = std.simd.f32x4.splat(gain)
-    let whole = x.len() / 4 * 4
+    // A row of 16 samples stores its bins one at a time. A load of two bins
+    // would have to wait for both stores.
+    if !sine && x.len() == 9 {
+        for g in 0..2u64 {
+            let (a, b) = (bins[4 * g], bins[4 * g + 1])
+            let (c, d) = (bins[4 * g + 2], bins[4 * g + 3])
+            std.simd.f32x4.store_slice(pick(a.re, b.re, c.re, d.re) * by, mut x, 4 * g)
+        }
+        x[8] = gain * bins[8].re
+        return
+    }
+    // A sine skips the first bin, so each load spans two stores of the row that
+    // just wrote the bins. One or two such loads cost more than they save.
+    let whole = if sine && x.len() < 8 { 0u64 } else { x.len() / 4 * 4 }
     let k = 0u64
     while k < whole {
-        let z = lane_load(bins, k)
+        let z = lane_load(bins, k) {}
         std.simd.f32x4.store_slice((if sine { z.im } else { z.re }) * by, mut x, k)
         k += 4
     }
@@ -324,7 +337,7 @@ priv fn cosine_close(turns: [Complex], bins: [Complex], mut x: [f32], sine: bool
     let by = std.simd.f32x4.splat(gain)
     let j = 1u64
     while j + 4 <= (n + 1) / 2 {
-        let z = lane_load(bins, j).times(lane_load(turns, j))
+        let z = lane_load(bins, j) {}.times(lane_load(turns, j) {})
         let (u, v) = (z.re * by, -(z.im * by))
         let (up, down) = if sine { (v, u) } else { (u, v) }
         let back = pick(down.lane(3), down.lane(2), down.lane(1), down.lane(0))
@@ -459,7 +472,7 @@ priv fn near_order(v: simd<f32, 4>) -> simd<f32, 4> {
 
 @inline(always)
 priv fn near_load(z: [Complex], k: u64) -> Quad requires k + 4 <= z.len() {
-    if std.mem.size_of<f32>() == 4 || fft.plain_loads() { return lane_load(z, k) }
+    if std.mem.size_of<f32>() == 4 || fft.plain_loads() { return lane_load(z, k) {} }
     let u = -pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
     let v = -pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
     Quad { re: pick(u.lane(0), v.lane(0), u.lane(2), v.lane(2)), im: pick(u.lane(1), v.lane(1), u.lane(3), v.lane(3)) }

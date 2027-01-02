@@ -2,6 +2,76 @@
 /// halves independent for arithmetic with real coefficients.
 namespace fft.real
 
+/// View each lane as two narrower ones, and back. The buffer never reaches
+/// memory: LLVM turns the store and load into a change of type.
+@inline
+priv fn split_lanes(v: simd<f64, 4>, here: () -> ()) -> simd<f32, 8> {
+    here()
+    let raw = [0u8; 32]
+    std.simd.f64x4.store(v, mut raw, 0)
+    std.simd.f32x8.load(raw, 0)
+}
+
+@inline
+priv fn whole_lanes(v: simd<f32, 8>, here: () -> ()) -> simd<f64, 4> {
+    here()
+    let raw = [0u8; 32]
+    std.simd.f32x8.store(v, mut raw, 0)
+    std.simd.f64x4.load(raw, 0)
+}
+
+/// The lower halves of two vectors, then the upper halves. Moving whole lanes
+/// would let LLVM for x86 merge this with the step before or after it into
+/// shuffles that take a lane from any place, which cost more and come in pairs.
+@inline
+priv fn low_halves(a: simd<f64, 4>, b: simd<f64, 4>, here: () -> ()) -> simd<f64, 4> {
+    here()
+    let (p, q) = (split_lanes(a) {}, split_lanes(b) {})
+    whole_lanes(std.simd.f32x8.from_array([p.lane(0), p.lane(1), p.lane(2), p.lane(3),
+                                           q.lane(0), q.lane(1), q.lane(2), q.lane(3)])) {}
+}
+
+@inline
+priv fn high_halves(a: simd<f64, 4>, b: simd<f64, 4>, here: () -> ()) -> simd<f64, 4> {
+    here()
+    let (p, q) = (split_lanes(a) {}, split_lanes(b) {})
+    whole_lanes(std.simd.f32x8.from_array([p.lane(4), p.lane(5), p.lane(6), p.lane(7),
+                                           q.lane(4), q.lane(5), q.lane(6), q.lane(7)])) {}
+}
+
+/// Exchange lanes and rows. On x86, halves move first, which can happen while
+/// they load.
+@inline
+priv fn transpose(
+    a: simd<f64, 4>, b: simd<f64, 4>, c: simd<f64, 4>, d: simd<f64, 4>, here: () -> (),
+) -> (simd<f64, 4>, simd<f64, 4>, simd<f64, 4>, simd<f64, 4>) {
+    here()
+    if !fft.PLAIN_LOADS {
+        let (p, q) = (low_halves(a, c) {}, low_halves(b, d) {})
+        let (r, s) = (high_halves(a, c) {}, high_halves(b, d) {})
+        return (pick(p.lane(0), q.lane(0), p.lane(2), q.lane(2)), pick(p.lane(1), q.lane(1), p.lane(3), q.lane(3)),
+                pick(r.lane(0), s.lane(0), r.lane(2), s.lane(2)), pick(r.lane(1), s.lane(1), r.lane(3), s.lane(3)))
+    }
+    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+    let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
+    let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
+    let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
+    (pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)), pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
+     pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)), pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)))
+}
+
+/// Lanes of `a` and `b` in turn.
+@inline
+priv fn interleaved(a: simd<f64, 4>, b: simd<f64, 4>, here: () -> ()) -> (simd<f64, 4>, simd<f64, 4>) {
+    here()
+    if fft.PLAIN_LOADS {
+        return (pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1)), pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3)))
+    }
+    let even = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+    let odd = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
+    (low_halves(even, odd) {}, high_halves(even, odd) {})
+}
+
 /// Four bins times `scale`, conjugated or in reverse. Without arithmetic before
 /// the parts are separated, LLVM for x86 loads every number alone. In reverse,
 /// pairing each bin with the next but one keeps every lane in its half of the
@@ -58,4 +128,18 @@ fn conjugates(a: Quad, b: Quad, scale: f64, here: () -> ()) -> (Quad, Quad) {
 @inline(always)
 fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
     Quad.plus(Quad.plus(Quad.plus(a, b), c), d)
+}
+
+/// `scatter` for loops over whole packets. LLVM for x86 makes the direct form
+/// out of four `vpermpd`, which stall Intel's efficiency cores. Short rows keep
+/// the direct form, because default builds join it with the steps before it.
+@inline
+fn Quad.store_pairs(q: Quad, mut z: [Complex], k: u64, here: () -> ()) {
+    here()
+    assert k + 3 < z.len()
+    let (u, v) = interleaved(q.re, q.im) {}
+    z[k] = Complex { re: u.lane(0), im: u.lane(1) }
+    z[k + 1] = Complex { re: u.lane(2), im: u.lane(3) }
+    z[k + 2] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[k + 3] = Complex { re: v.lane(2), im: v.lane(3) }
 }

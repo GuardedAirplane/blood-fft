@@ -43,9 +43,10 @@ priv fn pair_lanes(low: f64, high: f64, here: () -> ()) -> simd<f32, 4> {
 }
 
 /// Exchange lanes and rows. The second step moves whole pairs. Written with
-/// single lanes, LLVM for Arm merges both steps into inserts of one lane each.
+/// single lanes, LLVM merges both steps into inserts of one lane each on Arm,
+/// and into inserts and blends on x86.
 @inline
-fn paired_transpose(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, here: () -> ())
+priv fn transpose(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, here: () -> ())
     -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
     here()
     let p = lane_pairs(pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1))) {}
@@ -54,6 +55,13 @@ fn paired_transpose(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f
     let s = lane_pairs(pick(c.lane(2), d.lane(2), c.lane(3), d.lane(3))) {}
     (pair_lanes(p.lane(0), r.lane(0)) {}, pair_lanes(p.lane(1), r.lane(1)) {},
      pair_lanes(q.lane(0), s.lane(0)) {}, pair_lanes(q.lane(1), s.lane(1)) {})
+}
+
+/// Lanes of `a` and `b` in turn.
+@inline
+priv fn interleaved(a: simd<f32, 4>, b: simd<f32, 4>, here: () -> ()) -> (simd<f32, 4>, simd<f32, 4>) {
+    here()
+    (pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1)), pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3)))
 }
 
 /// Four bins times `scale`, conjugated or in reverse. Arithmetic before the
@@ -262,4 +270,12 @@ priv fn copy_bins(mut to: [Complex], from: [Complex], here: () -> ()) {
     to[1] = from[1]
     to[2] = from[2]
     to[3] = from[3]
+}
+
+/// Store four bins, as `scatter` does.
+@inline
+fn Quad.store_pairs(q: Quad, mut z: [Complex], k: u64, here: () -> ()) {
+    here()
+    assert k + 3 < z.len()
+    q.scatter(mut z, k)
 }

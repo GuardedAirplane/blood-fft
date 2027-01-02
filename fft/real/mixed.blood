@@ -986,7 +986,7 @@ priv fn multiply_kernel(kernel: [Complex], mut work: [Quad], adjoint: bool, mut 
                     let u = v.times(w)
                     Quad { re: u.re, im: -u.im }
                 }
-        if to.is_empty() { work[j] = z } else { z.scatter(mut to, 4 * j) }
+        if to.is_empty() { work[j] = z } else { z.store_pairs(mut to, 4 * j) {} }
     }
 }
 
@@ -1108,7 +1108,7 @@ priv fn rotate_chirp(mut line: [Complex], w: [Complex], input: [f64], after: boo
         let j = 4 * block
         let z = read_group(input, line, j)
         if after { z.im = -z.im }
-        z.times(Quad.gather(w, j)).scatter(mut line, j)
+        z.times(Quad.gather(w, j)).store_pairs(mut line, j) {}
     }
     for j in w.len() - w.len() % 4..w.len() {
         let z = if input.is_empty() { line[j] } else { Complex { re: input[2 * j], im: input[2 * j + 1] } }
@@ -1219,8 +1219,8 @@ priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [C
         let a = Quad.scaled(Quad.gather(line, k), half)
         let b = Quad.scaled(Quad.reversed(Quad.gather(line, m - k - 3)), half)
         let (low, high) = mix(a, b, lanes[j]) {}
-        Quad.scatter(low, mut z, k)
-        Quad.scatter(Quad.reversed(high), mut z, m - k - 3)
+        Quad.store_pairs(low, mut z, k) {}
+        Quad.store_pairs(Quad.reversed(high), mut z, m - k - 3) {}
     }
     let done = 4 * lanes.len()
     for k in done + 1..m - done { z[k] = recover(line[k], line[m - k], phases[k]) }
@@ -1371,16 +1371,16 @@ priv fn pack_even_inverse(z: [Complex], phases: [Complex], lanes: [Quad], mut li
     requires lanes.len() == phases.len() / 8 {
     let m = phases.len()
     let scale = 1.0 / m.to_f64()
-    let by = std.simd.f64x4.splat(0.5 * scale)
     line[0] = recover(z[0], z[m], phases[0].conj()).conj().scaled(scale)
     for j in 0..lanes.len() {
         let k = 4 * j + 1
-        let a = Quad.scaled(Quad.gather(z, k), by)
-        let b = Quad.scaled(Quad.reversed(Quad.gather(z, m - k - 3)), by)
-        let w = lanes[j]
-        let (low, high) = mix(a, b, Quad { re: w.re, im: -w.im }) {}
-        Quad.scatter(Quad { re: low.re, im: -low.im }, mut line, k)
-        Quad.scatter(Quad.reversed(Quad { re: high.re, im: -high.im }), mut line, m - k - 3)
+        // `mix` on the conjugates: every sign of the formula cancels.
+        let a = scaled_load(z, k, 0.5 * scale, false)
+        let b = scaled_load(z, m - k - 3, 0.5 * scale, true)
+        let mean = a.plus(b)
+        let d = a.minus(b).times(lanes[j])
+        mean.plus(d).store_pairs(mut line, k) {}
+        Quad { re: mean.re - d.re, im: d.im - mean.im }.reversed().store_pairs(mut line, m - k - 3) {}
     }
     let done = 4 * lanes.len()
     for k in done + 1..m - done { line[k] = recover(z[k], z[m - k], phases[k].conj()).conj().scaled(scale) }

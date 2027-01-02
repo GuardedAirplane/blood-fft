@@ -211,7 +211,7 @@ impl ColumnBlock for Quad {
         let scale = std.simd.f64x4.splat(gain)
         let q = if inverse { Quad { re: z.re * scale, im: -z.im * scale } } else { z }
         if std.os.target() is .MacOs { lane_store(q, mut out, at) }
-        else { q.scatter(mut out, at) }
+        else { q.store_pairs(mut out, at) {} }
     }
 }
 

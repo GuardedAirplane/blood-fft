@@ -699,7 +699,6 @@ priv fn pairs_forward(p: Opening, roots: [Complex], mut work: [Quad], x: [f32], 
     // of the micro-op cache to the other passes.
     if r == 11 { open_eleven(order, x, roots, mut work) }
     else if r == 13 && (std.mem.size_of<Complex>() == 16 || fft.plain_loads()) { open_thirteen(order, x, roots, mut work) }
-    else if fft.eight_lanes() && n > 4 && r > 13 { oct_open_pairs(order, x, r, roots, mut work) }
     else { open_pairs(order, x, r, roots, mut work) }
     packet_passes(p.stages, mut work)
     pairs_output(work, r, n, mut z)
@@ -724,6 +723,5 @@ priv fn pairs_inverse(p: Opening, roots: [Complex], mut work: [Quad], z: [Comple
     // builds.
     if r == 11 && (std.mem.size_of<Complex>() == 8 || fft.plain_loads()) { close_eleven(order, roots, work, mut x) }
     else if r == 13 && fft.plain_loads() { close_thirteen(order, roots, work, mut x) }
-    else if fft.eight_lanes() && n > 4 && r > 13 { oct_close_pairs(order, r, roots, work, mut x) }
     else { close_pairs(order, r, roots, work, mut x) }
 }

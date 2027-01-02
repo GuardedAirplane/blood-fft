@@ -63,7 +63,7 @@ priv fn folded_row(n: u64, r: u64) -> Plan
 priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
-        row.work.paired = row.engine is .Stockham(_) && row.work.quads.len() <= 64
+        row.work.paired = row.engine is .Stockham(_)
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
         }
@@ -72,7 +72,7 @@ priv fn make_plan(n: u64, pick: Row) -> Plan {
 }
 
 priv fn build_row(n: u64, pick: Row) -> Plan {
-    if pick.kernel is .Binary && prefer_stockham(n, pick.cpu) { return stockham_plan(n, pick.cpu.vector_bytes() >= 32) }
+    if pick.kernel is .Binary && prefer_stockham(n, pick.cpu) { return stockham_plan(n) }
     if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
     }
@@ -175,7 +175,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins
     match e {
         .Binary(p) => packed_forward(p, mut work, input, mut bins)
         .Smooth(p) => {
-            smooth_packets(p, input, mut work)
+            smooth_transform(p, input, mut work)
             separate(work, p.turns, mut bins) {}
         }
         .Short(w) => short_forward(w, input, mut bins)
@@ -283,7 +283,7 @@ priv fn framed_stockham_forward(p: Stockham, mut w: Workspace, input: [f32], mut
 
 @inline(never)
 priv fn framed_smooth_forward(p: SmoothPlan, mut work: [Quad], input: [f32], mut bins: [Complex]) {
-    smooth_packets(p, input, mut work)
+    smooth_transform(p, input, mut work)
     separate(work, p.turns, mut bins) {}
 }
 
@@ -391,7 +391,7 @@ priv fn packet_forward_tile(p: PacketRow, n: u64, mut tmp: [Quad], input: [f32],
         }
         .Smooth(s) => {
             for j in 0..rows {
-                smooth_packets(s, input[j * n..(j + 1) * n], mut tmp)
+                smooth_transform(s, input[j * n..(j + 1) * n], mut tmp)
                 separate(tmp, s.turns, mut out[j * m..(j + 1) * m]) {}
             }
         }

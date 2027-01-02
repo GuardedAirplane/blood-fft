@@ -15,7 +15,6 @@ priv fn Triplet.broadcast(t: Triplet, here: () -> ()) -> Factors {
 }
 
 priv struct Stockham {
-    wide: bool
     first: u64
     factors: Vec<Triplet>
     final_pass: Vec<Factors>
@@ -30,12 +29,12 @@ priv fn prefer_stockham(n: u64, cpu: fft.Cpu) -> bool {
     if n < 128 || fft.split_products() { return false }
     if cpu is .Neon { return n * std.mem.size_of<f32>() <= 32768 }
     if cpu.vector_bytes() >= 32 {
-        return n <= (if fft.eight_lanes() { 2048u64 } else { 512u64 })
+        return n <= (if std.mem.size_of<f32>() == 4 { 512u64 } else { 1024u64 })
     }
     false
 }
 
-priv fn stockham_plan(n: u64, wide: bool) -> Plan
+priv fn stockham_plan(n: u64) -> Plan
     requires n >= 128 && n <= 8192 && (n & (n - 1)) == 0 {
     let work = Workspace.new(n / 8, 0)
     work.scratch.packets = Vec.filled(n / 8, quad_zero())
@@ -62,7 +61,7 @@ priv fn stockham_plan(n: u64, wide: bool) -> Plan
             d: Quad.powers(12 * i, 3, n)
         })
     }
-    Plan { n, engine: .Stockham(Stockham { wide, first, factors: move factors, final_pass: move final_pass }), work: move work }
+    Plan { n, engine: .Stockham(Stockham { first, factors: move factors, final_pass: move final_pass }), work: move work }
 }
 
 @inline(always)
@@ -324,7 +323,6 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
 @inline(always)
 priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && p.wide { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
     if a.len() == 16 && p.factors.len() == 4 { return lanes_128_forward(p, mut a, mut b, input, mut bins) }
     if a.len() == 32 && p.factors.len() == 10 { return lanes_256_forward(p, mut a, mut b, input, mut bins) }
     long_stockham_forward(p, mut a, mut b, input, mut bins)
@@ -333,7 +331,6 @@ priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32]
 @inline(always)
 priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && p.wide { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
     if a.len() == 16 && p.factors.len() == 4 { return lanes_128_inverse(p, mut a, mut b, bins, mut output) }
     if a.len() == 32 && p.factors.len() == 10 { return lanes_256_inverse(p, mut a, mut b, bins, mut output) }
     long_stockham_inverse(p, mut a, mut b, bins, mut output)

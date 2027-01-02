@@ -62,7 +62,7 @@ def single_plan(source: str) -> str:
         "priv fn make_plan(n: u64, pick: Row) -> Plan {": """priv fn make_plan(n: u64, pick: Row) -> Plan {
     let row = build_row(n, pick)
     if !fft.split_products() && pick.cpu.vector_bytes() >= 32 {
-        row.work.paired = row.engine is .Stockham(_) && row.work.quads.len() <= 64
+        row.work.paired = row.engine is .Stockham(_)
         if row.engine is .Packet(.Smooth(q)) {
             row.work.paired = can_smooth_pair(q, row.work.quads.len())
         }
@@ -71,10 +71,7 @@ def single_plan(source: str) -> str:
 }
 
 priv fn build_row(n: u64, pick: Row) -> Plan {""",
-        "            smooth_transform(p, input, mut work)": "            smooth_packets(p, input, mut work)",
-        "smooth_transform(s, input[j * n..(j + 1) * n], mut tmp)": "smooth_packets(s, input[j * n..(j + 1) * n], mut tmp)",
         "make_packed(n / 2, true, pick.tiled)": "make_packed(n / 2, true, pick.tiled, wide_rows(n, pick.cpu))",
-        "return stockham_plan(n)": "return stockham_plan(n, pick.cpu.vector_bytes() >= 32)",
         "make_real_rader(n, pick.generator)": "make_real_rader(n, pick.generator, pick.cpu)",
         "    if pick.kernel is .Binary {": """    if (pick.kernel is .Binary || pick.kernel is .Packets) && n < 65536 && use_wide(n / 2, pick.cpu) {
         return wide_plan(n)
@@ -100,7 +97,6 @@ priv fn framed_wide_inverse(p: Wide, mut w: Workspace, bins: [Complex], mut outp
 
 @inline(never)
 priv fn framed_stockham_forward(""",
-        "    smooth_transform(p, input, mut work)\n    separate(work, p.turns, mut bins) {}\n}\n\n@inline": "    smooth_packets(p, input, mut work)\n    separate(work, p.turns, mut bins) {}\n}\n\n@inline",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
     # buffers fit the same 64 KiB budget as two 512-packet buffers in f64.
@@ -145,23 +141,6 @@ def single_mixed(source: str) -> str:
         "let fft: Network = if short {": """let fft: Network = if m > n && !(method is .General) && use_wide(m, cpu) {
         .Wide(make_wide(m, false))
     } else if short {""",
-        "    for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() }":
-            """    if fft.eight_lanes() { wide_kernel_product(kernel, mut line, false) }
-    else { for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() } }""",
-        "    for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) }":
-            """    if fft.eight_lanes() { wide_kernel_product(a.kernel, mut line, true) }
-    else { for k in 0..line.len() { line[k] = line[k].conj().times(a.kernel[k]) } }""",
-        "    let samples = chirp_blocks(x.len())\n    assert samples <= x.len() / 4\n    for block in 0..samples {\n        let j = block * 4\n        let t =":
-            """    if fft.eight_lanes() { return wide_half_forward(a, x, mut line, mut scratch, mut z) }
-    let samples = chirp_blocks(x.len())
-    assert samples <= x.len() / 4
-    for block in 0..samples {
-        let j = block * 4
-        let t =""",
-        "    let scale = 1.0 / x.len().to_f32()\n    line[0] = z[0].scaled(scale)":
-            """    if fft.eight_lanes() { return wide_half_inverse(a, z, mut line, mut scratch, mut x) }
-    let scale = 1.0 / x.len().to_f32()
-    line[0] = z[0].scaled(scale)""",
         "        let q = line.len() / 4": """        if a.fft is .Wide(p) {
             return wide_product(p, a.kernel, mut scratch.octs[..line.len() / 8], mut line, adjoint, inputs, outputs)
         }
@@ -245,10 +224,8 @@ def single_grid(source: str) -> str:
 
 
 def single_lib(source: str) -> str:
-    """Run whole rows in eight lanes on targets that use them. Inner passes of
-    folded rows, prime cycles and convolutions do so from 24 packets up. Shorter
-    ones are as fast in four lanes and leave more of the micro-op cache to the
-    code around them."""
+    """Open smooth rows eight points at a time, and run long binary rows in
+    eight-lane blocks, on targets that use them."""
     return insert_hooks(source, {
         "    priv tiled: bool\n": """    priv tiled: bool
     /// Inner rotations of a row that runs in eight-lane blocks.
@@ -256,31 +233,10 @@ def single_lib(source: str) -> str:
 """,
         "real: bool, tiled: bool = false) -> Packed {": "real: bool, tiled: bool = false, wide: bool = false) -> Packed {",
         "        size: m, tiled\n": "        size: m, tiled\n        blocks: if wide { wide_row_factors(m, twiddles) } else { Vec.new() }\n",
-        "    if x.len() == 16 { inverse_sixteen(z, mut x) }": """    if x.len() == 16 && fft.eight_lanes() { packet_sixteen_inverse(z, mut x) }
-    else if x.len() == 16 { inverse_sixteen(z, mut x) }""",
         "    if p.size == 32 { return sixty_four_forward(p, input, mut bins) }": """    if p.size == 32 { return sixty_four_forward(p, input, mut bins) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }""",
         "    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }": """    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }""",
-        "    assert x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1\n    let m = 4 * x.len()": """    assert x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1
-    // Rows beyond 65,536 points leave the caches, where four lanes keep up.
-    if fft.eight_lanes() && x.len() >= 24 && x.len() < 8192 { return oct_separate(x, turns, mut bins) }
-    let m = 4 * x.len()""",
-        "    assert bins.len() == to.len() / 2 + 1\n    let m = to.len() / 2": """    assert bins.len() == to.len() / 2 + 1
-    if fft.eight_lanes() && to.len() >= 192 { return oct_merge(bins, turns, mut to) }
-    let m = to.len() / 2""",
-        "    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {\n    let scale = 1.0 / (8 * work.len()).to_f32()": """    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
-    if fft.eight_lanes() && work.len() >= 24 { return oct_inverse_packets(bins, turns, mut work) }
-    let scale = 1.0 / (8 * work.len()).to_f32()""",
-        "priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])\n    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0\n    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {\n    let n = w.len()": """priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
-    requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
-    requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
-    if fft.eight_lanes() { return oct_join_spectrum(x, w, turns, mut bins) }
-    let n = w.len()""",
-        "priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])\n    requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {\n    let high = x.len() - w.len()": """priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])
-    requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
-    if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
-    let high = x.len() - w.len()""",
         "    spread_groups(order, mut work) { k => open_samples(input, k, order.len()) {} }\n": """    if fft.eight_lanes() { return whole_spread(order, input, [], mut work, false) }
     spread_groups(order, mut work) { k => open_samples(input, k, order.len()) {} }
 """,
@@ -289,23 +245,11 @@ def single_lib(source: str) -> str:
                else { whole_spread(order, [], bins, mut work, false) }
     }
     if inverse { spread_groups(""",
-        "    let low = middle - stride\n    let (p, q, r, s) = rows(a, b, c, d)\n    to[at] = p\n": """    let low = middle - stride
-    if fft.eight_lanes() {
-        let (p, q, r, s) = whole_rows(a, b, c, d)
-        to[at] = halves(p)
-        to[at + low] = halves(q)
-        to[at + middle] = halves(r)
-        to[at + high] = halves(s)
-        return
-    }
-    let (p, q, r, s) = rows(a, b, c, d)
-    to[at] = p
-""",
-        "    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))\n": """    match std.os.target() {
-        .MacOs | .Wasm => { return paired_transpose(a, b, c, d) {} }
-        _ => {}
-    }
-    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
+        "    open(input, p.order, mut work)\n    packet_passes(p.stages, mut work)\n    join(mut work, p.final)\n":
+            """    if fft.eight_lanes() && work.len() >= 24 && work.len() <= 2048 { oct_visit_groups(p.order, mut work, input) }
+    else { open(input, p.order, mut work) }
+    packet_passes(p.stages, mut work)
+    join(mut work, p.final)
 """,
         "    let (a, b, c, d) = (z[k], z[k + width], z[k + 2 * width], z[k + 3 * width])\n":
             "    if width == 1 { return Quad.gather(z, k) }\n"
@@ -355,29 +299,6 @@ def single_lib(source: str) -> str:
     let by = std.simd.f32x4.splat(scale)
     mix(Quad { re: a.re * by, im: a.im * by }, b, Quad { re: w.im, im: w.re }) {}
 """,
-        "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
-            """@inline(always)
-priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && work.len() >= 24 { oct_forward_passes(stages, mut work) }
-    else { plain_forward_passes(stages, mut work) }
-}
-
-@inline(never)
-priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
-""",
-        "@inline(never)\npriv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {\n":
-            """@inline(always)
-priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && work.len() >= 24 { oct_reverse_passes(stages, mut work) }
-    else { plain_reverse_passes(stages, mut work) }
-}
-
-@inline(never)
-priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
-""",
-        "priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {\n": """priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
-    if fft.eight_lanes() && work.len() >= 24 { return oct_smooth_inverse(p, mut work, bins, mut output) }
-""",
     })
 
 
@@ -407,32 +328,17 @@ def single_folded(source: str) -> str:
     for j in 0..(if fft.eight_lanes() { 0 } else { (n + 3) / 4 }) {
         let k = std.num.min(4 * j, n - 4)
         let (a, b, c, d) = real_open(""",
-        "    else { open_pairs(order, x, r, roots, mut work) }": """    else if fft.eight_lanes() && n > 4 && r > 13 { oct_open_pairs(order, x, r, roots, mut work) }
-    else { open_pairs(order, x, r, roots, mut work) }""",
-        "    else { close_pairs(order, r, roots, work, mut x) }": """    else if fft.eight_lanes() && n > 4 && r > 13 { oct_close_pairs(order, r, roots, work, mut x) }
-    else { close_pairs(order, r, roots, work, mut x) }""",
     })
 
 
 def single_stockham(source: str) -> str:
-    """On wide x86 profiles, run single f32 rows of 128 to 2,048 points in eight lanes."""
-    hooks = {
-        "        return n <= (if std.mem.size_of<f32>() == 4 { 512u64 } else { 1024u64 })":
-        "        return n <= (if fft.eight_lanes() { 2048u64 } else { 512u64 })",
-        "priv struct Stockham {\n": "priv struct Stockham {\n    wide: bool\n",
-        "priv fn stockham_plan(n: u64) -> Plan": "priv fn stockham_plan(n: u64, wide: bool) -> Plan",
-        ".Stockham(Stockham { first,": ".Stockham(Stockham { wide, first,",
+    """Load and store mirrored bins with the helpers in vectors.blood."""
+    return insert_hooks(source, {
         "        lane_store(flip_phase(z.reversed()), ": "        mirror_store(z, ",
         "        lane_store(flip_phase(t.reversed()), ": "        mirror_store(t, ",
         "            lane_load(bins, 3 * q + other).reversed().scaled(by),\n            lane_load(bins, q + other).reversed().scaled(by), w[i])":
         "            scaled_load(bins, 3 * q + other, scale, true), scaled_load(bins, q + other, scale, true), w[i])",
-    }
-    for direction, args in (("forward", "input, mut bins"), ("inverse", "bins, mut output")):
-        signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?=if a\.len\(\) == 16)", source)
-        if len(signatures) != 1:
-            raise ValueError(f"Update the single-precision hook for stockham_{direction}")
-        hooks[signatures[0]] = f"{signatures[0]}if fft.eight_lanes() && p.wide {{ return wide_stockham_{direction}(p, mut a, mut b, {args}) }}\n    "
-    return insert_hooks(source, hooks)
+    })
 
 
 # Without link-time optimization, LLVM copies only so many nested always-inline

@@ -144,8 +144,7 @@ priv fn load_points(x: [f32], at: u64) -> Quad requires at + 7 < x.len() {
 /// after a forward transform gives the inverse.
 @inline(always)
 fn Quad.store_exchanged(z: Quad, mut x: [f32], at: u64) requires at + 7 < x.len() {
-    let u = pick(z.im.lane(0), z.re.lane(0), z.im.lane(1), z.re.lane(1))
-    let v = pick(z.im.lane(2), z.re.lane(2), z.im.lane(3), z.re.lane(3))
+    let (u, v) = interleaved(z.im, z.re) {}
     std.simd.f32x4.store_slice(u, mut x, at)
     std.simd.f32x4.store_slice(v, mut x, at + 4)
 }
@@ -237,28 +236,6 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) -> (Quad, Quad,
      Quad { re: even.re - sum.re, im: even.im - sum.im }, Quad { re: odd.re - diff.im, im: odd.im + diff.re })
 }
 
-/// Exchange lanes and rows in two steps of pairs.
-@inline
-priv fn transpose(
-    a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, here: () -> (),
-) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
-    here()
-    match std.os.target() {
-        .MacOs | .Wasm => { return paired_transpose(a, b, c, d) {} }
-        _ => {}
-    }
-    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
-    let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
-    let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
-    let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
-    (
-        pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
-        pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
-        pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
-        pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
-    )
-}
-
 /// Store lane k of the four values as block at + k * stride.
 @inline
 priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, stride: u64, here: () -> ()) {
@@ -267,14 +244,6 @@ priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, 
     let high = to.len() - stride
     let middle = high - stride
     let low = middle - stride
-    if fft.eight_lanes() {
-        let (p, q, r, s) = whole_rows(a, b, c, d) {}
-        to[at] = halves(p)
-        to[at + low] = halves(q)
-        to[at + middle] = halves(r)
-        to[at + high] = halves(s)
-        return
-    }
     let (p, q, r, s) = rows(a, b, c, d) {}
     to[at] = p
     to[at + low] = q
@@ -566,7 +535,7 @@ priv fn packed_complex(p: Packed, mut line: [Complex], mut work: [Quad])
     requires work.len() >= 8 && line.len() == 4 * work.len() {
     open_complex(p.order, line, mut work, false)
     finish_packed(mut work, p.twiddles)
-    for j in 0..work.len() { work[j].scatter(mut line, 4 * j) }
+    for j in 0..work.len() { work[j].store_pairs(mut line, 4 * j) {} }
 }
 
 @inline(always)
@@ -676,8 +645,7 @@ priv fn tiny_forward(x: [f32], mut z: [Complex], size: u64) requires z.len() == 
 
 @inline(never)
 priv fn tiny_inverse(z: [Complex], mut x: [f32]) requires z.len() == x.len() / 2 + 1 {
-    if x.len() == 16 && fft.eight_lanes() { packet_sixteen_inverse(z, mut x) }
-    else if x.len() == 16 { inverse_sixteen(z, mut x) } else { inverse_small(z, mut x) }
+    if x.len() == 16 { inverse_sixteen(z, mut x) } else { inverse_small(z, mut x) }
 }
 
 @inline(never)
@@ -758,7 +726,6 @@ priv fn joined(x: [Quad], w: [Factors], k: u64) -> (Quad, Quad, Quad, Quad)
 priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex])
     requires x.len() == 4 * w.len() && w.len() > 0 && w.len() % 2 == 0
     requires turns.len() == 2 * w.len() && bins.len() == 4 * x.len() + 1 {
-    if fft.eight_lanes() { return oct_join_spectrum(x, w, turns, mut bins) }
     let n = w.len()
     let (a, b, c, d) = joined(x, w, 0)
     let middle = low_bin(c)
@@ -786,7 +753,6 @@ priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex
 /// avoids writing a full transform back to scratch and reading it again.
 priv fn join_output(x: [Quad], w: [Factors], mut output: [f32])
     requires x.len() == 4 * w.len() && output.len() == 8 * x.len() {
-    if fft.eight_lanes() { return oct_join_output(x, w, mut output) }
     let high = x.len() - w.len()
     let mid = high - w.len()
     let low = mid - w.len()
@@ -810,8 +776,6 @@ priv fn unpack(x: [Quad], mut output: [f32]) requires output.len() == 8 * x.len(
 priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex], here: () -> ()) {
     here()
     assert x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1
-    // Rows beyond 65,536 points leave the caches, where four lanes keep up.
-    if fft.eight_lanes() && x.len() >= 24 && x.len() < 8192 { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()
     // Halve whole packets before their lanes move, or LLVM loads them in parts.
     let half = std.simd.f32x4.splat(0.5)
@@ -868,7 +832,6 @@ priv fn merge(bins: [Complex], turns: [Quad], mut to: [f32], here: () -> ()) {
     here()
     assert to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
     assert bins.len() == to.len() / 2 + 1
-    if fft.eight_lanes() && to.len() >= 192 { return oct_merge(bins, turns, mut to) }
     let m = to.len() / 2
     let scale = 0.5 / m.to_f32()
     for j in 0..turns.len() {
@@ -1797,7 +1760,8 @@ priv fn smooth_transform(p: SmoothPlan, input: [f32], mut work: [Quad]) {
         packet_passes(p.stages, mut work)
         return
     }
-    open(input, p.order, mut work)
+    if fft.eight_lanes() && work.len() >= 24 && work.len() <= 2048 { oct_visit_groups(p.order, mut work, input) }
+    else { open(input, p.order, mut work) }
     packet_passes(p.stages, mut work)
     join(mut work, p.final)
 }
@@ -1814,14 +1778,8 @@ priv fn each_group(mut work: [Quad], width: u64, pass: (mut [Quad]) -> ()) {
 
 /// Specialize each direction. The larger paired butterfly stays out of
 /// line and takes the direction at runtime to limit code and stack size.
-@inline(always)
-priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && work.len() >= 24 { oct_forward_passes(stages, mut work) }
-    else { plain_forward_passes(stages, mut work) }
-}
-
 @inline(never)
-priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
+priv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {
     for stage in stages {
         match stage {
             .Bare(r, roots) => bare_pass(r, roots, mut work)
@@ -1835,14 +1793,8 @@ priv fn plain_forward_passes(stages: [PacketStage], mut work: [Quad]) {
     }
 }
 
-@inline(always)
-priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
-    if fft.eight_lanes() && work.len() >= 24 { oct_reverse_passes(stages, mut work) }
-    else { plain_reverse_passes(stages, mut work) }
-}
-
 @inline(never)
-priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
+priv fn reverse_packets(stages: [PacketStage], mut work: [Quad]) {
     for i in 0..stages.len() {
         match stages[stages.len() - 1 - i] {
             .Bare(r, roots) => bare_pass(r, roots, mut work)
@@ -1908,7 +1860,6 @@ priv fn seven_result(work: [Quad], mut x: [Complex])
 /// The upper packet starts at lane zero of the following mirrored pair.
 priv fn inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
     requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
-    if fft.eight_lanes() && work.len() >= 24 { return oct_inverse_packets(bins, turns, mut work) }
     let scale = 1.0 / (8 * work.len()).to_f32()
     let last = quad_zero()
     for j in 0..turns.len() {
@@ -2025,7 +1976,6 @@ priv fn reverse_passes(p: Packed, mut work: [Quad]) {
 priv fn reverse_in_cache(packets: u64) -> bool { packets < 2048 }
 
 priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f32]) {
-    if fft.eight_lanes() && work.len() >= 24 { return oct_smooth_inverse(p, mut work, bins, mut output) }
     if p.final.is_empty() || !reverse_in_cache(work.len()) {
         merge(bins, p.turns, mut output) {}
         smooth_transform(p, output, mut work)

@@ -293,8 +293,8 @@ priv fn odd_transform(plan: Composite, mut x: [Complex], mut work: [Quad])
     packet_passes(p.stages, mut work[..total])
     for j in 0..n {
         let start = j * p.first
-        for i in 0..packets - 1 { work[j * packets + i].scatter(mut x, start + 4 * i) }
+        for i in 0..packets - 1 { work[j * packets + i].store_pairs(mut x, start + 4 * i) {} }
         let last = work[j * packets + packets - 1]
-        last.scatter(mut x, start + p.first - 4)
+        last.store_pairs(mut x, start + p.first - 4) {}
     }
 }

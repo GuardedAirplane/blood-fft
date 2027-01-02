@@ -141,8 +141,7 @@ priv fn load_points(x: [f64], at: u64) -> Quad requires at + 7 < x.len() {
 /// after a forward transform gives the inverse.
 @inline(always)
 fn Quad.store_exchanged(z: Quad, mut x: [f64], at: u64) requires at + 7 < x.len() {
-    let u = pick(z.im.lane(0), z.re.lane(0), z.im.lane(1), z.re.lane(1))
-    let v = pick(z.im.lane(2), z.re.lane(2), z.im.lane(3), z.re.lane(3))
+    let (u, v) = interleaved(z.im, z.re) {}
     std.simd.f64x4.store_slice(u, mut x, at)
     std.simd.f64x4.store_slice(v, mut x, at + 4)
 }
@@ -209,24 +208,6 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
     let diff = Quad { re: b.re - d.re, im: b.im - d.im }
     (Quad { re: even.re + sum.re, im: even.im + sum.im }, Quad { re: odd.re + diff.im, im: odd.im - diff.re },
      Quad { re: even.re - sum.re, im: even.im - sum.im }, Quad { re: odd.re - diff.im, im: odd.im + diff.re })
-}
-
-/// Exchange lanes and rows in two steps of pairs.
-@inline
-priv fn transpose(
-    a: simd<f64, 4>, b: simd<f64, 4>, c: simd<f64, 4>, d: simd<f64, 4>, here: () -> (),
-) -> (simd<f64, 4>, simd<f64, 4>, simd<f64, 4>, simd<f64, 4>) {
-    here()
-    let ab = pick(a.lane(0), b.lane(0), a.lane(2), b.lane(2))
-    let ab1 = pick(a.lane(1), b.lane(1), a.lane(3), b.lane(3))
-    let cd = pick(c.lane(0), d.lane(0), c.lane(2), d.lane(2))
-    let cd1 = pick(c.lane(1), d.lane(1), c.lane(3), d.lane(3))
-    (
-        pick(ab.lane(0), ab.lane(1), cd.lane(0), cd.lane(1)),
-        pick(ab1.lane(0), ab1.lane(1), cd1.lane(0), cd1.lane(1)),
-        pick(ab.lane(2), ab.lane(3), cd.lane(2), cd.lane(3)),
-        pick(ab1.lane(2), ab1.lane(3), cd1.lane(2), cd1.lane(3)),
-    )
 }
 
 /// Store lane k of the four values as block at + k * stride.
@@ -525,7 +506,7 @@ priv fn packed_complex(p: Packed, mut line: [Complex], mut work: [Quad])
     requires work.len() >= 8 && line.len() == 4 * work.len() {
     open_complex(p.order, line, mut work, false)
     finish_packed(mut work, p.twiddles)
-    for j in 0..work.len() { work[j].scatter(mut line, 4 * j) }
+    for j in 0..work.len() { work[j].store_pairs(mut line, 4 * j) {} }
 }
 
 @inline(always)

@@ -137,7 +137,8 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
             // The shared endpoint is overwritten by the next group.
             mirror_scatter(t, mut z, at + r - 3) {}
             q.scatter(mut z, at)
-        } else if fft.plain_loads() {
+        } else if fft.plain_loads() && n <= 8 {
+            // Longer rows are faster with every lane written out.
             for i in 0..=r / 2 { z[at + i] = Complex { re: q.re.lane(i), im: q.im.lane(i) } }
             for i in 1..=r / 2 { z[at + r - i] = Complex { re: t.re.lane(i), im: -t.im.lane(i) } }
         } else {
@@ -158,7 +159,7 @@ priv fn emit_folded(r: u64, work: [Quad], slots: [u64], mut z: [Complex])
     if (r * n) % 2 == 0 { z[z.len() - 1].im = 0.0 }
 }
 
-@inline(always)
+@inline(never)
 priv fn folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824
@@ -189,7 +190,7 @@ priv fn four_unfolded_row(r: u64, w: Factors, z: [Complex], mut x: [f32])
     real_close(mut x, 0, 4, r, a, b, c, d) {}
 }
 
-@inline(never)
+@inline(always)
 priv fn long_folded_inverse(p: Opening, mut work: [Quad], z: [Complex], mut x: [f32])
     requires p.first >= 3 && p.first <= 7 && p.first != 4
     requires p.order.len() == work.len() && work.len() <= 1073741824

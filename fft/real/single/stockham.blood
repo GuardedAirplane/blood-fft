@@ -319,21 +319,62 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
     }
 }
 
-/// Known lengths leave the two shortest rows no loops to set up.
+/// The two shortest rows have kernels of their own, where a known length leaves
+/// no loops to set up.
+@inline(always)
 priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     if fft.eight_lanes() && p.wide { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
-    if a.len() == 16 && p.factors.len() == 4 {
-        lane_open(input[..128], mut a[..16], 8)
-        lane_merge(a[..16], mut b[..16], p.factors[..4], 4, 4)
-        return lane_finish(b, p.final_pass, mut bins)
-    }
-    if a.len() == 32 && p.factors.len() == 10 {
-        lane_open(input[..256], mut a[..32], 4)
-        for i in 0..4 { lane_merge(a[2 * i..2 * i + 26], mut b[8 * i..8 * i + 8], p.factors[..2], 8, 2) }
-        lane_merge(b[..32], mut a[..32], p.factors[2..10], 8, 8)
-        return lane_finish(a, p.final_pass, mut bins)
-    }
+    if a.len() == 16 && p.factors.len() == 4 { return lanes_128_forward(p, mut a, mut b, input, mut bins) }
+    if a.len() == 32 && p.factors.len() == 10 { return lanes_256_forward(p, mut a, mut b, input, mut bins) }
+    long_stockham_forward(p, mut a, mut b, input, mut bins)
+}
+
+@inline(always)
+priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    if fft.eight_lanes() && p.wide { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
+    if a.len() == 16 && p.factors.len() == 4 { return lanes_128_inverse(p, mut a, mut b, bins, mut output) }
+    if a.len() == 32 && p.factors.len() == 10 { return lanes_256_inverse(p, mut a, mut b, bins, mut output) }
+    long_stockham_inverse(p, mut a, mut b, bins, mut output)
+}
+
+@inline(never)
+priv fn lanes_128_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 16 && b.len() == 16 && p.factors.len() == 4 && input.len() == 128 && bins.len() == 65 {
+    lane_open(input[..128], mut a[..16], 8)
+    lane_merge(a[..16], mut b[..16], p.factors[..4], 4, 4)
+    lane_finish(b, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn lanes_256_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 32 && b.len() == 32 && p.factors.len() == 10 && input.len() == 256 && bins.len() == 129 {
+    lane_open(input[..256], mut a[..32], 4)
+    for i in 0..4 { lane_merge(a[2 * i..2 * i + 26], mut b[8 * i..8 * i + 8], p.factors[..2], 8, 2) }
+    lane_merge(b[..32], mut a[..32], p.factors[2..10], 8, 8)
+    lane_finish(a, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn lanes_128_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 16 && b.len() == 16 && p.factors.len() == 4 && output.len() == 128 && bins.len() == 65 {
+    lane_start(bins, p.final_pass, mut a)
+    lane_split(a[..16], mut b[..16], p.factors[..4], 4, 4)
+    lane_close(b[..16], mut output[..128], 8)
+}
+
+@inline(never)
+priv fn lanes_256_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 32 && b.len() == 32 && p.factors.len() == 10 && output.len() == 256 && bins.len() == 129 {
+    lane_start(bins, p.final_pass, mut a)
+    lane_split(a[..32], mut b[..32], p.factors[2..10], 8, 8)
+    for i in 0..4 { lane_split(b[8 * i..8 * i + 8], mut a[2 * i..2 * i + 26], p.factors[..2], 8, 2) }
+    lane_close(a[..32], mut output[..256], 4)
+}
+
+priv fn long_stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     lane_open(input, mut a, p.first)
     assert p.first == 4 || p.first == 8
     let q = p.first / 2
@@ -349,19 +390,9 @@ priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32]
     if in_a { lane_finish(a, p.final_pass, mut bins) } else { lane_finish(b, p.final_pass, mut bins) }
 }
 
-priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+priv fn long_stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
-    if fft.eight_lanes() && p.wide { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
     lane_start(bins, p.final_pass, mut a)
-    if a.len() == 16 && p.factors.len() == 4 {
-        lane_split(a[..16], mut b[..16], p.factors[..4], 4, 4)
-        return lane_close(b[..16], mut output[..128], 8)
-    }
-    if a.len() == 32 && p.factors.len() == 10 {
-        lane_split(a[..32], mut b[..32], p.factors[2..10], 8, 8)
-        for i in 0..4 { lane_split(b[8 * i..8 * i + 8], mut a[2 * i..2 * i + 26], p.factors[..2], 8, 2) }
-        return lane_close(a[..32], mut output[..256], 4)
-    }
     let q = a.len() / 4
     let offset = p.factors.len()
     let in_a = true

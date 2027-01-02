@@ -163,21 +163,22 @@ priv fn Correlation.correlate(mut p: Correlation, x: [f64], y: [f64], mut out: [
     conjugate_product(mut p.left, p.right, same)
     p.plan.inverse(p.left, mut p.time) ?? { fail .Endpoint }
     let before = y.len() - 1
-    take_lags(p.time, n - before, mut out[..before])
-    take_lags(p.time, 0, mut out[before..])
+    if out.len() <= 32 {
+        few_lags(p.time, n - before, mut out[..before])
+        few_lags(p.time, 0, mut out[before..])
+        return
+    }
+    let _ = std.slice.copy_from(mut out[..before], p.time[n - before..])
+    let _ = std.slice.copy_from(mut out[before..], p.time[..x.len()])
 }
 
 /// Copy the samples from at on. The inverse has just written them, in pairs if
 /// the row is short, and a load that spans two stores has to wait for both. So
 /// keep to the same pairs.
 @inline(always)
-priv fn take_lags(time: [f64], at: u64, mut out: [f64]) requires at <= time.len() && out.len() <= time.len() - at {
+priv fn few_lags(time: [f64], at: u64, mut out: [f64]) requires at <= time.len() && out.len() <= time.len() - at {
     if out.is_empty() { return }
     let x = time[at..at + out.len()]
-    if x.len() > 16 {
-        let _ = std.slice.copy_from(mut out, x)
-        return
-    }
     if at % 2 == 1 { out[0] = x[0] }
     copy_pairs(x, mut out, at % 2)
 }

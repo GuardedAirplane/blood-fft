@@ -384,6 +384,9 @@ def single_folded(source: str) -> str:
         return rows(dc, u, u, u)""",
         "= four(a, b, c, d)\n        return rows(dc, u, v, quad_zero())": "= four(a, b, c, d)\n        return rows(dc, u, v, v)",
         "= five(a, b, c, d, e) {}\n        return rows(dc, u, v, quad_zero())": "= five(a, b, c, d, e) {}\n        return rows(dc, u, v, v)",
+        "        } else if fft.plain_loads() {\n": """        } else if fft.plain_loads() && n <= 8 {
+            // Longer rows are faster with every lane written out.
+""",
         "conjugated(t.reversed()).scatter(": "mirror_scatter(t, ",
         "conjugated(high.reversed()).scatter(": "mirror_scatter(high, ",
         "    // Open every column. The last four can overlap the group before them.\n    for j in 0..(n + 3) / 4 {": """    // Open every column. The last four can overlap the group before them.
@@ -415,8 +418,8 @@ def single_stockham(source: str) -> str:
         "            lane_load(bins, 3 * q + other).reversed().scaled(by),\n            lane_load(bins, q + other).reversed().scaled(by), w[i])":
         "            scaled_load(bins, 3 * q + other, scale, true), scaled_load(bins, q + other, scale, true), w[i])",
     }
-    for direction, opening, args in (("forward", r"if a\.len\(\)", "input, mut bins"), ("inverse", "lane_start", "bins, mut output")):
-        signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)
+    for direction, args in (("forward", "input, mut bins"), ("inverse", "bins, mut output")):
+        signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?=if a\.len\(\) == 16)", source)
         if len(signatures) != 1:
             raise ValueError(f"Update the single-precision hook for stockham_{direction}")
         hooks[signatures[0]] = f"{signatures[0]}if fft.eight_lanes() && p.wide {{ return wide_stockham_{direction}(p, mut a, mut b, {args}) }}\n    "
@@ -494,6 +497,9 @@ def main():
                 raise ValueError(f"Update the single-precision names for {src.name}")
         if src == real / "lib.blood":
             rendered = single_lib(rendered)
+        if src == real / "factor.blood":
+            # Two unrolled bounds make the f32 version too long to copy into every caller.
+            rendered = insert_hooks(rendered, {"@inline(always)\npriv fn paired_sums(": "priv fn paired_sums("})
         if src == real / "folded.blood":
             rendered = single_folded(rendered)
         if src == real / "stockham.blood":

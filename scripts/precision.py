@@ -341,9 +341,10 @@ def single_lib(source: str) -> str:
         """    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
     let by = std.simd.f32x4.splat(scale)
     let phase = Quad { re: w.im, im: w.re }
-    mix(a.scaled(by), b.scaled(by), phase) {}
+    mix(Quad { re: a.re * by, im: a.im * by }, Quad { re: b.re * by, im: b.im * by }, phase) {}
 """: """    let b = scaled_load(bins, bins.len() - (at + 4), scale, true)
-    mix(a.scaled(std.simd.f32x4.splat(scale)), b, Quad { re: w.im, im: w.re }) {}
+    let by = std.simd.f32x4.splat(scale)
+    mix(Quad { re: a.re * by, im: a.im * by }, b, Quad { re: w.im, im: w.re }) {}
 """,
         "@inline(never)\npriv fn packet_passes(stages: [PacketStage], mut work: [Quad]) {\n":
             """@inline(always)
@@ -419,7 +420,7 @@ def single_stockham(source: str) -> str:
 # an empty block in the source. These take one only in f32, where whole-register
 # kernels nest deeply. In the hand-written f32 files it is part of the source.
 EXPANDED = ("rows", "store_rows", "three", "four", "Quad.plus_scaled", "Quad.scaled_minus",
-            "transform_thirty_two", "transform_sixteen", "butterflies", "scaled_load", "lane_load",
+            "transform_thirty_two", "transform_sixteen", "real_close", "butterflies", "scaled_load", "lane_load",
             "lane_store", "mirror_store", "mirror_scatter", "negated_load", "pair_load", "whole_rows",
             "col_two", "col_three", "col_five", "col_seven", "join_strip", "combine_strip")
 

@@ -114,7 +114,7 @@ priv fn columns(axis: Axis, stride: u64, mut needs: Requirements) -> Columns {
         factors.reserve(n / 3)
         while span < n {
             for k in 0..span {
-                let b = quad_splat(root_of_unity(k, 4 * span))
+                let b = quad_splat(root_of_unity(k, 4 * span)) {}
                 let c = b.times(b)
                 factors.push(Factors { b, c, d: c.times(b) })
             }
@@ -487,7 +487,7 @@ priv fn single_column(d: GridAxis, input: [Complex], inverse: bool, mut work: [Q
     requires d.strips.order.len() == work.len() {
     for j in 0..work.len() {
         let z = input[d.strips.order[j] * d.stride]
-        work[j] = quad_splat(if inverse { Complex { re: z.re, im: -z.im } } else { z })
+        work[j] = quad_splat(if inverse { Complex { re: z.re, im: -z.im } } else { z }) {}
     }
     packet_passes(d.strips.stages, mut work)
 }

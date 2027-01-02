@@ -11,7 +11,7 @@ priv struct Triplet { b: Complex, c: Complex, d: Complex }
 @inline
 priv fn Triplet.broadcast(t: Triplet, here: () -> ()) -> Factors {
     here()
-    Factors { b: quad_splat(t.b), c: quad_splat(t.c), d: quad_splat(t.d) }
+    Factors { b: quad_splat(t.b) {}, c: quad_splat(t.c) {}, d: quad_splat(t.d) {} }
 }
 
 priv struct Stockham {

@@ -102,16 +102,47 @@ priv fn copy_pairs(x: [f32], mut out: [f32], from: u64) requires x.len() == out.
     if k < x.len() { out[k] = x[k] }
 }
 
-/// Copy x and clear the rest. Long transforms read groups of 32 bytes, and a
-/// group that spans two writes has to wait for both. Clear whole groups, so
-/// that only the one where x ends is written twice.
+/// Clear x. LLVM turns one loop over every group into a call of memset, whose
+/// stores keep to the alignment of the address instead of the groups.
+@inline(always)
+priv fn clear(mut x: [f32]) {
+    if x.len() > 64 {
+        std.slice.fill(mut x, 0.0)
+        return
+    }
+    let none = std.simd.f32x4.splat(0.0)
+    let k = 0u64
+    while k + 4 <= x.len() {
+        std.simd.f32x4.store_slice(none, mut x, k)
+        k += 8
+    }
+    k = 4
+    while k + 4 <= x.len() {
+        std.simd.f32x4.store_slice(none, mut x, k)
+        k += 8
+    }
+    for j in x.len() / 4 * 4..x.len() { x[j] = 0.0 }
+}
+
+/// Copy x and clear the rest. Transforms read groups of 32 bytes, and a group
+/// that spans two writes has to wait for both. So write each group whole and
+/// once. In f32 the one where x ends still takes several writes.
 @inline(always)
 priv fn pad(x: [f32], mut time: [f32]) requires x.len() <= time.len() {
     let whole = x.len()
-    if whole >= 16 && whole % 4 != 0 { whole -= whole % (32 / std.mem.size_of<f32>()) }
+    if time.len() >= 32 && whole % 4 != 0 { whole -= whole % (32 / std.mem.size_of<f32>()) }
     let _ = std.slice.copy_from(mut time[..whole], x[..whole])
-    std.slice.fill(mut time[whole..], 0.0)
-    if whole < x.len() { copy_pairs(x[whole..], mut time[whole..x.len()], 0) }
+    let rest = x.len() - whole
+    if std.mem.size_of<f32>() == 8 && rest > 0 && whole + 4 <= time.len() && time.len() >= 32 {
+        let b = if rest > 1 { x[whole + 1] } else { 0.0 }
+        let c = if rest > 2 { x[whole + 2] } else { 0.0 }
+        std.simd.f32x4.store_slice(std.simd.f32x4.from_array([x[whole], b, c, 0.0]), mut time, whole)
+        clear(mut time[whole + 4..])
+        return
+    }
+    clear(mut time[whole..])
+    if rest == 0 { return }
+    copy_pairs(x[whole..], mut time[whole..x.len()], 0)
 }
 
 priv fn Correlation.correlate(mut p: Correlation, x: [f32], y: [f32], mut out: [f32], same: bool)
@@ -119,6 +150,10 @@ priv fn Correlation.correlate(mut p: Correlation, x: [f32], y: [f32], mut out: [
     let n = p.capacity()
     if x.is_empty() || y.is_empty() || x.len() > n || y.len() > n ||
         out.len() != x.len() + y.len() - 1 || out.len() > n { fail .Length }
+    if out.len() == 1 {
+        out[0] = x[0] * y[0]
+        return
+    }
     pad(x, mut p.time)
     p.plan.forward(p.time, mut p.left) ?? { fail .Length }
     if !same {

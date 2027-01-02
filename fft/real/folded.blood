@@ -52,10 +52,9 @@ priv fn store_real(v: simd<f64, 4>, mut x: [f64], i: u64) requires i < x.len() &
     std.simd.f64x4.store_slice(v, mut x, i)
 }
 
-@inline
-priv fn real_close(mut x: [f64], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) {
-    here()
-    assert r >= 3 && r <= 7
+@inline(always)
+priv fn real_close(mut x: [f64], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Quad, d: Quad)
+    requires r >= 3 && r <= 7 {
     assert n <= 1073741824 && k < n && k + 4 <= n && x.len() == n * r
     if r == 3 {
         let (u, v, w) = three(a, b, conjugated(b))
@@ -200,7 +199,7 @@ priv fn close_folded(order: [u64], r: u64, work: [Quad], mut x: [f64])
     for j in 0..(n + 3) / 4 {
         let k = std.num.min(4 * j, n - 4)
         let (a, b, c, d) = rows(work[order[k]], work[order[k + 1]], work[order[k + 2]], work[order[k + 3]])
-        real_close(mut x, k, n, r, a, b, c, d) {}
+        real_close(mut x, k, n, r, a, b, c, d)
     }
 }
 
@@ -294,7 +293,7 @@ priv fn cyclic_inverse(p: CyclicRow, mut work: [Quad], z: [Complex], mut x: [f64
         let k = std.num.min(4 * j, n - 4)
         let (a, b, c, d) = rows(work[slots[k]].times(turns[k]), work[slots[k + 1]].times(turns[k + 1]),
                                 work[slots[k + 2]].times(turns[k + 2]), work[slots[k + 3]].times(turns[k + 3]))
-        real_close(mut x, k, n, p.first, a, b, c, d) {}
+        real_close(mut x, k, n, p.first, a, b, c, d)
     }
 }
 

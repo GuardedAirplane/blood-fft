@@ -61,7 +61,11 @@ fn Quad.plus(a: Quad, b: Quad) -> Quad { Quad { re: a.re + b.re, im: a.im + b.im
 fn Quad.minus(a: Quad, b: Quad) -> Quad { Quad { re: a.re - b.re, im: a.im - b.im } }
 
 @inline(always)
-fn Quad.times(a: Quad, b: Quad) -> Quad {
+fn Quad.times(a: Quad, b: Quad) -> Quad { quad_product(a, b) {} }
+
+@inline
+priv fn quad_product(a: Quad, b: Quad, here: () -> ()) -> Quad {
+    here()
     // Use separate operations when exact fusion would require software.
     if fft.SPLIT_PRODUCTS {
         return Quad { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
@@ -93,8 +97,9 @@ fn Quad.reversed(z: Quad) -> Quad {
 
 /// A backward block begins at lane zero of the next block, then takes
 /// lanes three, two and one of the current block.
-@inline(always)
-fn Quad.mirrored(z: Quad, next: Quad) -> Quad {
+@inline
+fn Quad.mirrored(z: Quad, next: Quad, here: () -> ()) -> Quad {
+    here()
     Quad {
         re: pick(next.re.lane(0), z.re.lane(3), z.re.lane(2), z.re.lane(1))
         im: pick(next.im.lane(0), z.im.lane(3), z.im.lane(2), z.im.lane(1))
@@ -210,10 +215,11 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) -> (Quad, Quad,
 }
 
 /// Exchange lanes and rows in two steps of pairs.
-@inline(always)
+@inline
 priv fn transpose(
-    a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>,
+    a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, here: () -> (),
 ) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    here()
     match std.os.target() {
         .MacOs | .Wasm => { return paired_transpose(a, b, c, d) {} }
         _ => {}
@@ -256,8 +262,8 @@ priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, 
 @inline
 priv fn rows(a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) -> (Quad, Quad, Quad, Quad) {
     here()
-    let (r0, r1, r2, r3) = transpose(a.re, b.re, c.re, d.re)
-    let (i0, i1, i2, i3) = transpose(a.im, b.im, c.im, d.im)
+    let (r0, r1, r2, r3) = transpose(a.re, b.re, c.re, d.re) {}
+    let (i0, i1, i2, i3) = transpose(a.im, b.im, c.im, d.im) {}
     (Quad { re: r0, im: i0 }, Quad { re: r1, im: i1 },
      Quad { re: r2, im: i2 }, Quad { re: r3, im: i3 })
 }
@@ -330,8 +336,10 @@ priv fn read_group(samples: [f32], bins: [Complex], i: u64) -> Quad {
 @derive(Copy)
 priv struct BinPairs { low: simd<f32, 4>, high: simd<f32, 4> }
 
-@inline(always)
-priv fn BinPairs.load(z: [Complex], k: u64) -> BinPairs requires k + 3 < z.len() {
+@inline
+priv fn BinPairs.load(z: [Complex], k: u64, here: () -> ()) -> BinPairs {
+    here()
+    assert k + 3 < z.len()
     BinPairs {
         low: pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
         high: pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
@@ -339,8 +347,9 @@ priv fn BinPairs.load(z: [Complex], k: u64) -> BinPairs requires k + 3 < z.len()
 }
 
 /// Separate the parts, and conjugate the bins for an inverse transform.
-@inline(always)
-priv fn BinPairs.split(a: BinPairs, inverse: bool) -> Quad {
+@inline
+priv fn BinPairs.split(a: BinPairs, inverse: bool, here: () -> ()) -> Quad {
+    here()
     let im = pick(a.low.lane(1), a.low.lane(3), a.high.lane(1), a.high.lane(3))
     Quad {
         re: pick(a.low.lane(0), a.low.lane(2), a.high.lane(0), a.high.lane(2))
@@ -352,14 +361,14 @@ priv fn BinPairs.split(a: BinPairs, inverse: bool) -> Quad {
 /// loads whole vectors if arithmetic comes before the parts are separated.
 @inline(always)
 priv fn open_bins(z: [Complex], i: u64, step: u64, inverse: bool) -> (Quad, Quad, Quad, Quad) {
-    let a = BinPairs.load(z, i)
-    let b = BinPairs.load(z, i + step)
-    let c = BinPairs.load(z, i + 2 * step)
-    let d = BinPairs.load(z, i + 3 * step)
-    let even = BinPairs { low: a.low + c.low, high: a.high + c.high }.split(inverse)
-    let odd = BinPairs { low: a.low - c.low, high: a.high - c.high }.split(inverse)
-    let sum = BinPairs { low: b.low + d.low, high: b.high + d.high }.split(inverse)
-    let diff = BinPairs { low: b.low - d.low, high: b.high - d.high }.split(inverse)
+    let a = BinPairs.load(z, i) {}
+    let b = BinPairs.load(z, i + step) {}
+    let c = BinPairs.load(z, i + 2 * step) {}
+    let d = BinPairs.load(z, i + 3 * step) {}
+    let even = BinPairs { low: a.low + c.low, high: a.high + c.high }.split(inverse) {}
+    let odd = BinPairs { low: a.low - c.low, high: a.high - c.high }.split(inverse) {}
+    let sum = BinPairs { low: b.low + d.low, high: b.high + d.high }.split(inverse) {}
+    let diff = BinPairs { low: b.low - d.low, high: b.high - d.high }.split(inverse) {}
     (even.plus(sum), odd.minus_i(diff), even.minus(sum), odd.plus_i(diff))
 }
 
@@ -377,20 +386,37 @@ priv fn open_complex(order: [u64], bins: [Complex], mut to: [Quad], inverse: boo
     }
 }
 
-/// The second half of a padded convolution input is implicitly zero.
-priv fn open_padded(order: [u64], samples: [f32], bins: [Complex], mut to: [Quad]) {
+/// `open` and `open_complex` for a padded convolution input, whose second half
+/// is implicitly zero.
+priv fn open_padded(samples: [f32], order: [u64], mut to: [Quad])
+    requires samples.len() == 8 * to.len() {
     let n = to.len()
     if n == 4 * order.len() {
-        four_groups(order, mut to, false) { i => open_half(samples, bins, i, n) }
+        four_groups(order, mut to, false) { i => open_half(Quad.load(samples, 2 * i), Quad.load(samples, 2 * (i + n))) }
     } else {
-        eight_groups(order, mut to, false) { i => (open_half(samples, bins, i, n), open_half(samples, bins, i + n / 2, n)) }
+        eight_groups(order, mut to, false) { i => (
+            open_half(Quad.load(samples, 2 * i), Quad.load(samples, 2 * (i + n))),
+            open_half(Quad.load(samples, 2 * i + n), Quad.load(samples, 2 * (i + n) + n)),
+        ) }
+    }
+}
+
+priv fn open_padded_complex(order: [u64], bins: [Complex], mut to: [Quad])
+    requires bins.len() == 4 * to.len() {
+    let n = to.len()
+    if n == 4 * order.len() {
+        four_groups(order, mut to, false) { i => open_half(Quad.gather(bins, i), Quad.gather(bins, i + n)) }
+    } else {
+        let half = n / 2
+        eight_groups(order, mut to, false) { i => (
+            open_half(Quad.gather(bins, i), Quad.gather(bins, i + n)),
+            open_half(Quad.gather(bins, i + half), Quad.gather(bins, i + half + n)),
+        ) }
     }
 }
 
 @inline(always)
-priv fn open_half(samples: [f32], bins: [Complex], i: u64, step: u64) -> (Quad, Quad, Quad, Quad) {
-    four(read_group(samples, bins, i), read_group(samples, bins, i + step), quad_zero(), quad_zero()) {}
-}
+priv fn open_half(a: Quad, b: Quad) -> (Quad, Quad, Quad, Quad) { four(a, b, quad_zero(), quad_zero()) {} }
 
 /// Opening passes. Each entry selects four consecutive inputs from each quarter
 /// of the line, and `load` returns their four-point transform.
@@ -564,8 +590,8 @@ priv fn passes(mut work: [Quad], twiddles: [Factors], first: u64) {
 priv fn mix(a: Quad, mirror: Quad, phase: Quad, here: () -> ()) -> (Quad, Quad) {
     here()
     let mean = Quad { re: a.re + mirror.re, im: a.im - mirror.im }
-    let d = Quad { re: a.re - mirror.re, im: a.im + mirror.im }.times(phase)
-    (mean.plus(d), Quad { re: mean.re - d.re, im: d.im - mean.im })
+    let d = quad_product(Quad { re: a.re - mirror.re, im: a.im + mirror.im }, phase) {}
+    (Quad { re: mean.re + d.re, im: mean.im + d.im }, Quad { re: mean.re - d.re, im: d.im - mean.im })
 }
 
 /// Eight packets of four complex samples hold the 32-point packed transform.
@@ -588,10 +614,10 @@ priv fn forward_sixty_four(x: [f32], mut z: [Complex], turns: [Quad], twiddles: 
     let (a, b, c, d, e, f, g, h) = transform_thirty_two(
         Quad.load(x, 0), Quad.load(x, 8), Quad.load(x, 16), Quad.load(x, 24),
         Quad.load(x, 32), Quad.load(x, 40), Quad.load(x, 48), Quad.load(x, 56), twiddles()) {}
-    forward_group(a, h.mirrored(a), turns[0], mut z, 0)
-    forward_group(b, g.mirrored(h), turns[1], mut z, 4)
-    forward_group(c, f.mirrored(g), turns[2], mut z, 8)
-    forward_group(d, e.mirrored(f), turns[3], mut z, 12)
+    forward_group(a, h.mirrored(a) {}, turns[0], mut z, 0)
+    forward_group(b, g.mirrored(h) {}, turns[1], mut z, 4)
+    forward_group(c, f.mirrored(g) {}, turns[2], mut z, 8)
+    forward_group(d, e.mirrored(f) {}, turns[3], mut z, 12)
     store_center(mut z, 16, low_bin(e))
 }
 
@@ -604,8 +630,8 @@ priv fn inverse_sixty_four(z: [Complex], mut x: [f32], turns: [Quad], w: [Factor
     let (d, e) = inverse_group(z, 12, turns[3], 0.015625)
     let mid = reflected(z[16], 0.03125)
     let (p, q, r, s, t, u, v, y) = transform_thirty_two(
-        swap(a), swap(b), swap(c), swap(d), swap(e.mirrored(mid)),
-        swap(f.mirrored(e)), swap(g.mirrored(f)), swap(h.mirrored(g)), w) {}
+        swap(a), swap(b), swap(c), swap(d), swap(e.mirrored(mid) {}),
+        swap(f.mirrored(e) {}), swap(g.mirrored(f) {}), swap(h.mirrored(g) {}), w) {}
     p.store_exchanged(mut x, 0)
     q.store_exchanged(mut x, 8)
     r.store_exchanged(mut x, 16)
@@ -717,10 +743,10 @@ priv fn join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Complex
         let j = n - 1 - k
         let (p, q, r, s) = joined(x, w, j)
         let (na, nb, nc, nd) = joined(x, w, k + 1)
-        forward_group(a, s.mirrored(wrap), turns[k], mut bins, 4 * k)
-        forward_group(b, r.mirrored(third_end), turns[n + k], mut bins, 4 * (n + k))
-        forward_group(p, d.mirrored(nd), turns[j], mut bins, 4 * j)
-        forward_group(q, c.mirrored(nc), turns[n + j], mut bins, 4 * (n + j))
+        forward_group(a, s.mirrored(wrap) {}, turns[k], mut bins, 4 * k)
+        forward_group(b, r.mirrored(third_end) {}, turns[n + k], mut bins, 4 * (n + k))
+        forward_group(p, d.mirrored(nd) {}, turns[j], mut bins, 4 * j)
+        forward_group(q, c.mirrored(nc) {}, turns[n + j], mut bins, 4 * (n + j))
         wrap = s
         third_end = r
         a = na
@@ -761,15 +787,18 @@ priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     // Rows beyond 65,536 points leave the caches, where four lanes keep up.
     if fft.eight_lanes() && x.len() >= 24 && x.len() < 8192 { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()
-    let next = x[0]
+    // Halve whole packets before their lanes move, or LLVM loads them in parts.
+    let half = std.simd.f32x4.splat(0.5)
+    let next = Quad { re: x[0].re * half, im: x[0].im * half }
     for j in 0..turns.len() {
-        let above = x[x.len() - 1 - j]
-        forward_group(x[j], above.mirrored(next), turns[j], mut bins, 4 * j)
-        next = above
+        let (a, above) = (x[j], x[x.len() - 1 - j])
+        let b = Quad { re: above.re * half, im: above.im * half }
+        forward_group(Quad { re: a.re * half, im: a.im * half }, b.mirrored(next) {}, turns[j], mut bins, 4 * j, 1.0)
+        next = b
     }
     // An odd packet count puts the center in lane two of the final
     // overlapping pair. Compute that self-mirror directly in either case.
-    store_center(mut bins, m / 2, packed_center(next, x.len()))
+    store_center(mut bins, m / 2, packed_center(x[x.len() - turns.len()], x.len()))
 }
 
 @inline(always)
@@ -873,12 +902,12 @@ priv fn apply_filter(mut x: [Quad], turns: [Quad], filter: RealFilter, mut to: [
     for j in 0..turns.len() {
         let above = x[x.len() - 1 - j]
         let w = turns[j]
-        let (l, r) = mix(x[j], above.mirrored(next), Quad { re: w.im, im: -w.re }) {}
+        let (l, r) = mix(x[j], above.mirrored(next) {}, Quad { re: w.im, im: -w.re }) {}
         let (left, right) = mix(l.times(filter.low[j]), r.times(filter.high[j]), Quad { re: w.im, im: w.re }) {}
         if to.is_empty() {
             x[j] = Quad { re: left.im, im: left.re }
             let high = Quad { re: right.im, im: right.re }
-            if j > 0 { x[x.len() - j] = last.mirrored(high) }
+            if j > 0 { x[x.len() - j] = last.mirrored(high) {} }
             last = high
         } else {
             left.store_exchanged(mut to, 8 * j)
@@ -890,7 +919,7 @@ priv fn apply_filter(mut x: [Quad], turns: [Quad], filter: RealFilter, mut to: [
     let a = packed_center(next, x.len())
     let b = filter.middle
     let mid = Complex { re: -(a.re * b.im + a.im * b.re), im: a.re * b.re - a.im * b.im }
-    if to.is_empty() { x[turns.len()] = last.mirrored(quad_splat(mid)) }
+    if to.is_empty() { x[turns.len()] = last.mirrored(quad_splat(mid) {}) {} }
     else { store_middle(mut to, to.len() / 2, mid) }
     sum
 }
@@ -1154,14 +1183,21 @@ priv fn transform_sixteen(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, here: 
 }
 
 @inline(always)
-priv fn forward_group(a: Quad, b: Quad, w: Quad, mut bins: [Complex], at: u64)
+priv fn forward_group(a: Quad, b: Quad, w: Quad, mut bins: [Complex], at: u64, scale: f32 = 0.5)
     requires bins.len() >= 4 && at <= bins.len() - 4 {
     let phase = Quad { re: w.im, im: -w.re }
-    let half = std.simd.f32x4.splat(0.5)
-    let (l, r) = mix(a.scaled(half), b.scaled(half), phase) {}
-    l.scatter(mut bins, at)
+    let by = std.simd.f32x4.splat(scale)
+    // Written out, because this closes every row: see `four`.
+    let (l, r) = mix(Quad { re: a.re * by, im: a.im * by }, Quad { re: b.re * by, im: b.im * by }, phase) {}
+    bins[at] = Complex { re: l.re.lane(0), im: l.im.lane(0) }
+    bins[at + 1] = Complex { re: l.re.lane(1), im: l.im.lane(1) }
+    bins[at + 2] = Complex { re: l.re.lane(2), im: l.im.lane(2) }
+    bins[at + 3] = Complex { re: l.re.lane(3), im: l.im.lane(3) }
     let end = bins.len() - (at + 4)
-    r.reversed().scatter(mut bins, end)
+    bins[end] = Complex { re: r.re.lane(3), im: r.im.lane(3) }
+    bins[end + 1] = Complex { re: r.re.lane(2), im: r.im.lane(2) }
+    bins[end + 2] = Complex { re: r.re.lane(1), im: r.im.lane(1) }
+    bins[end + 3] = Complex { re: r.re.lane(0), im: r.im.lane(0) }
 }
 
 @inline(always)
@@ -1169,7 +1205,8 @@ priv fn inverse_group(bins: [Complex], at: u64, w: Quad, scale: f32) -> (Quad, Q
     requires bins.len() >= 4 && at <= bins.len() - 4 {
     let a = Quad.gather(bins, at)
     let b = scaled_load(bins, bins.len() - (at + 4), scale, true) {}
-    mix(a.scaled(std.simd.f32x4.splat(scale)), b, Quad { re: w.im, im: w.re }) {}
+    let by = std.simd.f32x4.splat(scale)
+    mix(Quad { re: a.re * by, im: a.im * by }, b, Quad { re: w.im, im: w.re }) {}
 }
 
 @inline(always)
@@ -1186,8 +1223,8 @@ priv fn reflected(center: Complex, scale: f32) -> Quad {
 priv fn forward_registers(x: [f32], mut bins: [Complex], turns: [Quad], twiddles: () -> [Factors]) {
     assert x.len() == 32 && turns.len() == 2 && bins.len() == 17
     let (u, v, s, t) = transform_sixteen(Quad.load(x, 0), Quad.load(x, 8), Quad.load(x, 16), Quad.load(x, 24), twiddles()[0]) {}
-    forward_group(u, t.mirrored(u), turns[0], mut bins, 0)
-    forward_group(v, s.mirrored(t), turns[1], mut bins, 4)
+    forward_group(u, t.mirrored(u) {}, turns[0], mut bins, 0)
+    forward_group(v, s.mirrored(t) {}, turns[1], mut bins, 4)
     store_center(mut bins, 8, low_bin(s))
 }
 
@@ -1197,7 +1234,7 @@ priv fn inverse_registers(bins: [Complex], mut x: [f32], turns: [Quad], twiddles
     let (a, b) = inverse_group(bins, 0, turns[0], 0.03125)
     let (c, d) = inverse_group(bins, 4, turns[1], 0.03125)
     let e = reflected(bins[8], 0.0625)
-    let (u, v, s, t) = transform_sixteen(swap(a), swap(c), swap(d.mirrored(e)), swap(b.mirrored(d)), twiddles()[0]) {}
+    let (u, v, s, t) = transform_sixteen(swap(a), swap(c), swap(d.mirrored(e) {}), swap(b.mirrored(d) {}), twiddles()[0]) {}
     u.store_exchanged(mut x, 0)
     v.store_exchanged(mut x, 8)
     s.store_exchanged(mut x, 16)
@@ -1848,11 +1885,11 @@ priv fn inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
     for j in 0..turns.len() {
         let (l, r) = inverse_group(bins, 4 * j, turns[j], scale)
         work[j] = Quad { re: l.im, im: l.re }
-        if j > 0 { work[work.len() - j] = last.mirrored(Quad { re: r.im, im: r.re }) }
+        if j > 0 { work[work.len() - j] = last.mirrored(Quad { re: r.im, im: r.re }) {} }
         last = Quad { re: r.im, im: r.re }
     }
     let mid = center(bins)
-    work[turns.len()] = last.mirrored(quad_splat(Complex { re: -mid.im * (2.0 * scale), im: mid.re * (2.0 * scale) }))
+    work[turns.len()] = last.mirrored(quad_splat(Complex { re: -mid.im * (2.0 * scale), im: mid.re * (2.0 * scale) }) {}) {}
 }
 
 @inline(always)

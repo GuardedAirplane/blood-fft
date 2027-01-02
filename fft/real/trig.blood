@@ -157,8 +157,15 @@ priv fn trig_reflection(row: Engine, mut w: Workspace, mut x: [f64], mut samples
         x[1] = scale * (a - b)
         return
     }
-    if !sine && x.len() == 3 {
+    if x.len() == 3 {
         let (a, b, c) = (x[0], x[1], x[2])
+        if sine {
+            let sum = 0.5f64.sqrt() * (a + c)
+            x[0] = 2.0 * scale * (sum + b)
+            x[1] = 2.0 * scale * (a - c)
+            x[2] = 2.0 * scale * (sum - b)
+            return
+        }
         x[0] = scale * (a + c + 2.0 * b)
         x[1] = scale * (a - c)
         x[2] = scale * (a + c - 2.0 * b)
@@ -279,6 +286,12 @@ priv fn cosine(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f64], mu
     requires samples.len() == x.len() && x.len() > 0 && x.len() <= 1073741824
     requires bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 {
     let n = x.len()
+    if n == 2 {
+        let (sum, diff) = (2.0 * scale * (x[0] + x[1]), 2.0 * scale * (x[0] - x[1]))
+        x[0] = if sine { 0.5f64.sqrt() * sum } else { sum }
+        x[1] = if sine { diff } else { 0.5f64.sqrt() * diff }
+        return
+    }
     let packed = cosine_packets(n)
     if packed { cosine_open(x, mut samples, sine) }
     else {
@@ -355,6 +368,12 @@ priv fn cosine_three(turns: [Complex], row: Engine, mut w: Workspace, mut x: [f6
     requires x.len() > 0 && x.len() <= 1073741824 && samples.len() == x.len()
     requires bins.len() == turns.len() && bins.len() == x.len() / 2 + 1 {
     let n = x.len()
+    if n == 2 {
+        let (u, v) = if sine { (2.0f64.sqrt() * x[0], x[1]) } else { (x[0], 2.0f64.sqrt() * x[1]) }
+        x[0] = gain * (u + v)
+        x[1] = gain * (u - v)
+        return
+    }
     bins[0] = Complex { re: x[if sine { n - 1 } else { 0u64 }], im: 0.0 }
     for k in 1..bins.len() {
         let a = x[if sine { n - 1 - k } else { k }]

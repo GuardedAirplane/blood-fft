@@ -123,7 +123,7 @@ priv fn real_convolve(p: RealRader, mut x: [f32], mut work: [Quad]) -> f32
         .Wide(q) => wide_convolve(q, p.filter, mut x)
         .Blocked(q) => {
             if padded {
-                open_padded(q.order, x, [], mut work)
+                open_padded(x, q.order, mut work)
                 finish_packed(mut work, q.twiddles)
             } else { transform(x, q.order, q.twiddles, mut work) }
             let sum = apply_filter(mut work, q.turns, p.filter, mut x)
@@ -134,7 +134,7 @@ priv fn real_convolve(p: RealRader, mut x: [f32], mut work: [Quad]) -> f32
         .Packets(q) => {
             if padded {
                 assert !q.final.is_empty()
-                open_padded(q.order, x, [], mut work)
+                open_padded(x, q.order, mut work)
                 packet_passes(q.stages, mut work)
                 join(mut work, q.final)
             } else { smooth_transform(q, x, mut work) }

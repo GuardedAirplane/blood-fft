@@ -549,7 +549,7 @@ priv fn wide_forward(p: Wide, mut work: [Oct], input: [f32], mut bins: [Complex]
     let (next, _) = work[0].split()
     for j in 0..work.len() / 2 {
         let (c, d) = work[work.len() - 1 - j].split()
-        let (lo, hi) = separate8(work[j], oct(d.mirrored(next), c.mirrored(d)),
+        let (lo, hi) = separate8(work[j], oct(d.mirrored(next) {}, c.mirrored(d) {}),
                                  p.turns[j], 0.5, false)
         let (l0, l1) = lo.split()
         let (h0, h1) = oct_reversed_halves(hi).split()
@@ -596,8 +596,8 @@ priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32
         let (low, hi) = separate8(left, right, p.turns[j], scale, true)
         let (b, d) = hi.split()
         work[j] = Oct { re: low.im, im: low.re }
-        let high = b.mirrored(d)
-        let prev = last.mirrored(b)
+        let high = b.mirrored(d) {}
+        let prev = last.mirrored(b) {}
         if j > 0 {
             work[work.len() - j] = Oct { re: together(prev.im, carry.im), im: together(prev.re, carry.re) }
         }
@@ -605,8 +605,8 @@ priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32
         last = d
     }
     let mid = output.len() / 4
-    let next = quad_splat(Complex { re: bins[mid].re * (2.0 * scale), im: -bins[mid].im * (2.0 * scale) })
-    let prev = last.mirrored(next)
+    let next = quad_splat(Complex { re: bins[mid].re * (2.0 * scale), im: -bins[mid].im * (2.0 * scale) }) {}
+    let prev = last.mirrored(next) {}
     work[work.len() / 2] = Oct { re: together(prev.im, carry.im), im: together(prev.re, carry.re) }
     p.close(mut work, mut output, 8)
 }
@@ -951,7 +951,7 @@ priv fn wide_convolve(p: Wide, filter: RealFilter, mut x: [f32]) -> f32
         let (c, d) = packets[n - 1 - j].split()
         let w = p.turns[j]
         let l = packets[j]
-        let m = oct(d.mirrored(next), c.mirrored(d))
+        let m = oct(d.mirrored(next) {}, c.mirrored(d) {})
         let r = Oct { re: m.re, im: -m.im }
         let low = l.mul(oct(filter.low[i], filter.low[i + 1])).add(w.mul(r))
         let high = r.mul(oct(filter.high[i], filter.high[i + 1])).sub(w.mul(l))
@@ -959,17 +959,17 @@ priv fn wide_convolve(p: Wide, filter: RealFilter, mut x: [f32]) -> f32
         let (b, t) = hi.split()
         packets[j] = Oct { re: low.im, im: low.re }
         if j > 0 {
-            let prev = last.mirrored(b)
+            let prev = last.mirrored(b) {}
             packets[n - j] = Oct { re: together(prev.im, carry.im), im: together(prev.re, carry.re) }
         }
-        carry = b.mirrored(t)
+        carry = b.mirrored(t) {}
         last = t
         next = c
     }
     let a = low_bin(next)
     let b = filter.middle
     let mid = Complex { re: a.re * b.re - a.im * b.im, im: -(a.re * b.im + a.im * b.re) }
-    let prev = last.mirrored(quad_splat(mid))
+    let prev = last.mirrored(quad_splat(mid) {}) {}
     packets[n / 2] = Oct { re: together(prev.im, carry.im), im: together(prev.re, carry.re) }
     p.close(mut packets[..n], mut x, 8, true)
     sum
@@ -1593,8 +1593,8 @@ priv fn oct_inverse_packets_pair(z0: [Complex], z1: [Complex], turns: [Quad], mu
     }
     let mid0 = center(z0)
     let mid1 = center(z1)
-    let c0 = quad_splat(Complex { re: -mid0.im * (2.0 * scale), im: mid0.re * (2.0 * scale) })
-    let c1 = quad_splat(Complex { re: -mid1.im * (2.0 * scale), im: mid1.re * (2.0 * scale) })
+    let c0 = quad_splat(Complex { re: -mid0.im * (2.0 * scale), im: mid0.re * (2.0 * scale) }) {}
+    let c1 = quad_splat(Complex { re: -mid1.im * (2.0 * scale), im: mid1.re * (2.0 * scale) }) {}
     work[turns.len()] = oct_mirrored_halves(last, oct(c0, c1))
 }
 
@@ -1820,10 +1820,10 @@ priv fn oct_join_spectrum(x: [Quad], w: [Factors], turns: [Quad], mut bins: [Com
         let (q, nb) = qo.split()
         let (r, nc) = ro.split()
         let (s, nd) = so.split()
-        forward_group(a, s.mirrored(wrap), turns[k], mut bins, 4 * k)
-        forward_group(b, r.mirrored(third_end), turns[n + k], mut bins, 4 * (n + k))
-        forward_group(p, d.mirrored(nd), turns[j], mut bins, 4 * j)
-        forward_group(q, c.mirrored(nc), turns[n + j], mut bins, 4 * (n + j))
+        forward_group(a, s.mirrored(wrap) {}, turns[k], mut bins, 4 * k)
+        forward_group(b, r.mirrored(third_end) {}, turns[n + k], mut bins, 4 * (n + k))
+        forward_group(p, d.mirrored(nd) {}, turns[j], mut bins, 4 * j)
+        forward_group(q, c.mirrored(nc) {}, turns[n + j], mut bins, 4 * (n + j))
         wrap = s
         third_end = r
         a = na
@@ -2296,7 +2296,7 @@ priv fn oct_separate(x: [Quad], turns: [Quad], mut bins: [Complex])
         let above0 = x[x.len() - 1 - j]
         let above1 = x[x.len() - 2 - j]
         let a = oct(x[j], x[j + 1])
-        let b = oct(above0.mirrored(next), above1.mirrored(above0))
+        let b = oct(above0.mirrored(next) {}, above1.mirrored(above0) {})
         let w = oct(turns[j], turns[j + 1])
         let (l, r) = oct_mix(Oct { re: a.re * half, im: a.im * half },
                              Oct { re: b.re * half, im: b.im * half },
@@ -2313,7 +2313,7 @@ priv fn oct_separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     }
     if j < turns.len() {
         let above = x[x.len() - 1 - j]
-        forward_group(x[j], above.mirrored(next), turns[j], mut bins, 4 * j)
+        forward_group(x[j], above.mirrored(next) {}, turns[j], mut bins, 4 * j)
         next = above
     }
     store_center(mut bins, m / 2, packed_center(next, x.len()))
@@ -2376,8 +2376,8 @@ priv fn oct_inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
         work[j + 1] = Quad { re: l1.im, im: l1.re }
         let h0 = Quad { re: r0.im, im: r0.re }
         let h1 = Quad { re: r1.im, im: r1.re }
-        if j > 0 { work[work.len() - j] = last.mirrored(h0) }
-        work[work.len() - (j + 1)] = h0.mirrored(h1)
+        if j > 0 { work[work.len() - j] = last.mirrored(h0) {} }
+        work[work.len() - (j + 1)] = h0.mirrored(h1) {}
         last = h1
         j += 2
     }
@@ -2385,11 +2385,11 @@ priv fn oct_inverse_packets(bins: [Complex], turns: [Quad], mut work: [Quad])
         let (l, r) = inverse_group(bins, 4 * j, turns[j], scale)
         work[j] = Quad { re: l.im, im: l.re }
         let h = Quad { re: r.im, im: r.re }
-        if j > 0 { work[work.len() - j] = last.mirrored(h) }
+        if j > 0 { work[work.len() - j] = last.mirrored(h) {} }
         last = h
     }
     let mid = center(bins)
-    work[turns.len()] = last.mirrored(quad_splat(Complex { re: -mid.im * (2.0 * scale), im: mid.re * (2.0 * scale) }))
+    work[turns.len()] = last.mirrored(quad_splat(Complex { re: -mid.im * (2.0 * scale), im: mid.re * (2.0 * scale) }) {}) {}
 }
 
 /// Eight-lane Stockham butterflies for single rows of 256 to 2,048 samples.
@@ -2619,9 +2619,9 @@ priv fn stockham_128_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
     let f2 = p.factors[2]
     let (x, y, z, u) = oct_radix4(
         oct(a[1], a[2]),
-        oct(a[5], a[6]).mul(oct(quad_splat(f1.b), quad_splat(f2.b))),
-        oct(a[9], a[10]).mul(oct(quad_splat(f1.c), quad_splat(f2.c))),
-        oct(a[13], a[14]).mul(oct(quad_splat(f1.d), quad_splat(f2.d)))) {}
+        oct(a[5], a[6]).mul(oct(quad_splat(f1.b) {}, quad_splat(f2.b) {})),
+        oct(a[9], a[10]).mul(oct(quad_splat(f1.c) {}, quad_splat(f2.c) {})),
+        oct(a[13], a[14]).mul(oct(quad_splat(f1.d) {}, quad_splat(f2.d) {}))) {}
     oct_put_pair(x, mut b, 1)
     oct_put_pair(y, mut b, 9)
     oct_store_two(oct_flip_phase(z), mut b, 15, 14)
@@ -2629,7 +2629,7 @@ priv fn stockham_128_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
     let f3 = p.factors[3]
     let (x3, y3, z3, u3) = lane_butterfly(
         a[3], a[7], a[11], a[15],
-        Factors { b: quad_splat(f3.b), c: quad_splat(f3.c), d: quad_splat(f3.d) }) {}
+        Factors { b: quad_splat(f3.b) {}, c: quad_splat(f3.c) {}, d: quad_splat(f3.d) {} }) {}
     b[3] = x3
     b[11] = y3
     b[13] = flip_phase(z3)
@@ -2652,9 +2652,9 @@ priv fn stockham_128_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
     let f2 = p.factors[2]
     let (x, y, z, u) = wide_lane_reverse(
         oct(a[1], a[2]), oct(a[9], a[10]), oct(a[15], a[14]), oct(a[7], a[6]),
-        oct(quad_splat(f1.b), quad_splat(f2.b)),
-        oct(quad_splat(f1.c), quad_splat(f2.c)),
-        oct(quad_splat(f1.d), quad_splat(f2.d)))
+        oct(quad_splat(f1.b) {}, quad_splat(f2.b) {}),
+        oct(quad_splat(f1.c) {}, quad_splat(f2.c) {}),
+        oct(quad_splat(f1.d) {}, quad_splat(f2.d) {}))
     oct_put_pair(x, mut b, 1)
     oct_put_pair(y, mut b, 5)
     oct_put_pair(z, mut b, 9)
@@ -2662,7 +2662,7 @@ priv fn stockham_128_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
     let f3 = p.factors[3]
     let (x3, y3, z3, u3) = lane_reverse(
         a[3], a[11], a[13], a[5],
-        Factors { b: quad_splat(f3.b), c: quad_splat(f3.c), d: quad_splat(f3.d) }) {}
+        Factors { b: quad_splat(f3.b) {}, c: quad_splat(f3.c) {}, d: quad_splat(f3.d) {} }) {}
     b[3] = x3
     b[7] = y3
     b[11] = z3
@@ -2743,9 +2743,9 @@ priv fn stockham_256_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
         let f1 = w2[k + 1]
         let (x, y, z, u) = oct_radix4(
             oct(b[k], b[k + 1]),
-            oct(b[8 + k], b[9 + k]).mul(oct(quad_splat(f0.b), quad_splat(f1.b))),
-            oct(b[16 + k], b[17 + k]).mul(oct(quad_splat(f0.c), quad_splat(f1.c))),
-            oct(b[24 + k], b[25 + k]).mul(oct(quad_splat(f0.d), quad_splat(f1.d)))) {}
+            oct(b[8 + k], b[9 + k]).mul(oct(quad_splat(f0.b) {}, quad_splat(f1.b) {})),
+            oct(b[16 + k], b[17 + k]).mul(oct(quad_splat(f0.c) {}, quad_splat(f1.c) {})),
+            oct(b[24 + k], b[25 + k]).mul(oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))) {}
         oct_put_pair(x, mut a, k)
         oct_put_pair(y, mut a, 16 + k)
         oct_store_two(oct_flip_phase(z), mut a, 32 - k, 31 - k)
@@ -2755,7 +2755,7 @@ priv fn stockham_256_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
     let f7 = w2[7]
     let (x7, y7, z7, u7) = lane_butterfly(
         b[7], b[15], b[23], b[31],
-        Factors { b: quad_splat(f7.b), c: quad_splat(f7.c), d: quad_splat(f7.d) }) {}
+        Factors { b: quad_splat(f7.b) {}, c: quad_splat(f7.c) {}, d: quad_splat(f7.d) {} }) {}
     a[7] = x7
     a[23] = y7
     a[25] = flip_phase(z7)
@@ -2782,9 +2782,9 @@ priv fn stockham_256_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
         let (x, y, z, u) = wide_lane_reverse(
             oct(a[k], a[k + 1]), oct(a[16 + k], a[17 + k]),
             oct(a[32 - k], a[31 - k]), oct(a[16 - k], a[15 - k]),
-            oct(quad_splat(f0.b), quad_splat(f1.b)),
-            oct(quad_splat(f0.c), quad_splat(f1.c)),
-            oct(quad_splat(f0.d), quad_splat(f1.d)))
+            oct(quad_splat(f0.b) {}, quad_splat(f1.b) {}),
+            oct(quad_splat(f0.c) {}, quad_splat(f1.c) {}),
+            oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))
         oct_put_pair(x, mut b, k)
         oct_put_pair(y, mut b, 8 + k)
         oct_put_pair(z, mut b, 16 + k)
@@ -2794,7 +2794,7 @@ priv fn stockham_256_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
     let f7 = w2[7]
     let (x7, y7, z7, u7) = lane_reverse(
         a[7], a[23], a[25], a[9],
-        Factors { b: quad_splat(f7.b), c: quad_splat(f7.c), d: quad_splat(f7.d) }) {}
+        Factors { b: quad_splat(f7.b) {}, c: quad_splat(f7.c) {}, d: quad_splat(f7.d) {} }) {}
     b[7] = x7
     b[15] = y7
     b[23] = z7
@@ -2903,9 +2903,9 @@ priv fn stockham_512_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
         let f1 = w2[k + 1]
         let (x, y, z, u) = oct_radix4(
             oct(b[k], b[k + 1]),
-            oct(b[16 + k], b[17 + k]).mul(oct(quad_splat(f0.b), quad_splat(f1.b))),
-            oct(b[32 + k], b[33 + k]).mul(oct(quad_splat(f0.c), quad_splat(f1.c))),
-            oct(b[48 + k], b[49 + k]).mul(oct(quad_splat(f0.d), quad_splat(f1.d)))) {}
+            oct(b[16 + k], b[17 + k]).mul(oct(quad_splat(f0.b) {}, quad_splat(f1.b) {})),
+            oct(b[32 + k], b[33 + k]).mul(oct(quad_splat(f0.c) {}, quad_splat(f1.c) {})),
+            oct(b[48 + k], b[49 + k]).mul(oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))) {}
         oct_put_pair(x, mut a, k)
         oct_put_pair(y, mut a, 32 + k)
         oct_store_two(oct_flip_phase(z), mut a, 64 - k, 63 - k)
@@ -2915,7 +2915,7 @@ priv fn stockham_512_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
     let f15 = w2[15]
     let (x15, y15, z15, u15) = lane_butterfly(
         b[15], b[31], b[47], b[63],
-        Factors { b: quad_splat(f15.b), c: quad_splat(f15.c), d: quad_splat(f15.d) }) {}
+        Factors { b: quad_splat(f15.b) {}, c: quad_splat(f15.c) {}, d: quad_splat(f15.d) {} }) {}
     a[15] = x15
     a[47] = y15
     a[49] = flip_phase(z15)
@@ -2942,9 +2942,9 @@ priv fn stockham_512_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
         let (x, y, z, u) = wide_lane_reverse(
             oct(a[k], a[k + 1]), oct(a[32 + k], a[33 + k]),
             oct(a[64 - k], a[63 - k]), oct(a[32 - k], a[31 - k]),
-            oct(quad_splat(f0.b), quad_splat(f1.b)),
-            oct(quad_splat(f0.c), quad_splat(f1.c)),
-            oct(quad_splat(f0.d), quad_splat(f1.d)))
+            oct(quad_splat(f0.b) {}, quad_splat(f1.b) {}),
+            oct(quad_splat(f0.c) {}, quad_splat(f1.c) {}),
+            oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))
         oct_put_pair(x, mut b, k)
         oct_put_pair(y, mut b, 16 + k)
         oct_put_pair(z, mut b, 32 + k)
@@ -2954,7 +2954,7 @@ priv fn stockham_512_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [C
     let f15 = w2[15]
     let (x15, y15, z15, u15) = lane_reverse(
         a[15], a[47], a[49], a[17],
-        Factors { b: quad_splat(f15.b), c: quad_splat(f15.c), d: quad_splat(f15.d) }) {}
+        Factors { b: quad_splat(f15.b) {}, c: quad_splat(f15.c) {}, d: quad_splat(f15.d) {} }) {}
     b[15] = x15
     b[31] = y15
     b[47] = z15
@@ -3090,9 +3090,9 @@ priv fn stockham_1024_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: 
         let f1 = w3[k + 1]
         let (x, y, z, u) = oct_radix4(
             oct(a[k], a[k + 1]),
-            oct(a[32 + k], a[33 + k]).mul(oct(quad_splat(f0.b), quad_splat(f1.b))),
-            oct(a[64 + k], a[65 + k]).mul(oct(quad_splat(f0.c), quad_splat(f1.c))),
-            oct(a[96 + k], a[97 + k]).mul(oct(quad_splat(f0.d), quad_splat(f1.d)))) {}
+            oct(a[32 + k], a[33 + k]).mul(oct(quad_splat(f0.b) {}, quad_splat(f1.b) {})),
+            oct(a[64 + k], a[65 + k]).mul(oct(quad_splat(f0.c) {}, quad_splat(f1.c) {})),
+            oct(a[96 + k], a[97 + k]).mul(oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))) {}
         oct_put_pair(x, mut b, k)
         oct_put_pair(y, mut b, 64 + k)
         oct_store_two(oct_flip_phase(z), mut b, 128 - k, 127 - k)
@@ -3102,7 +3102,7 @@ priv fn stockham_1024_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: 
     let f31 = w3[31]
     let (x31, y31, z31, u31) = lane_butterfly(
         a[31], a[63], a[95], a[127],
-        Factors { b: quad_splat(f31.b), c: quad_splat(f31.c), d: quad_splat(f31.d) }) {}
+        Factors { b: quad_splat(f31.b) {}, c: quad_splat(f31.c) {}, d: quad_splat(f31.d) {} }) {}
     b[31] = x31
     b[95] = y31
     b[97] = flip_phase(z31)
@@ -3129,9 +3129,9 @@ priv fn stockham_1024_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [
         let (x, y, z, u) = wide_lane_reverse(
             oct(a[k], a[k + 1]), oct(a[64 + k], a[65 + k]),
             oct(a[128 - k], a[127 - k]), oct(a[64 - k], a[63 - k]),
-            oct(quad_splat(f0.b), quad_splat(f1.b)),
-            oct(quad_splat(f0.c), quad_splat(f1.c)),
-            oct(quad_splat(f0.d), quad_splat(f1.d)))
+            oct(quad_splat(f0.b) {}, quad_splat(f1.b) {}),
+            oct(quad_splat(f0.c) {}, quad_splat(f1.c) {}),
+            oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))
         oct_put_pair(x, mut b, k)
         oct_put_pair(y, mut b, 32 + k)
         oct_put_pair(z, mut b, 64 + k)
@@ -3141,7 +3141,7 @@ priv fn stockham_1024_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [
     let f31 = w3[31]
     let (x31, y31, z31, u31) = lane_reverse(
         a[31], a[95], a[97], a[33],
-        Factors { b: quad_splat(f31.b), c: quad_splat(f31.c), d: quad_splat(f31.d) }) {}
+        Factors { b: quad_splat(f31.b) {}, c: quad_splat(f31.c) {}, d: quad_splat(f31.d) {} }) {}
     b[31] = x31
     b[63] = y31
     b[95] = z31
@@ -3303,9 +3303,9 @@ priv fn stockham_2048_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: 
         let f1 = w3[k + 1]
         let (x, y, z, u) = oct_radix4(
             oct(a[k], a[k + 1]),
-            oct(a[64 + k], a[65 + k]).mul(oct(quad_splat(f0.b), quad_splat(f1.b))),
-            oct(a[128 + k], a[129 + k]).mul(oct(quad_splat(f0.c), quad_splat(f1.c))),
-            oct(a[192 + k], a[193 + k]).mul(oct(quad_splat(f0.d), quad_splat(f1.d)))) {}
+            oct(a[64 + k], a[65 + k]).mul(oct(quad_splat(f0.b) {}, quad_splat(f1.b) {})),
+            oct(a[128 + k], a[129 + k]).mul(oct(quad_splat(f0.c) {}, quad_splat(f1.c) {})),
+            oct(a[192 + k], a[193 + k]).mul(oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))) {}
         oct_put_pair(x, mut b, k)
         oct_put_pair(y, mut b, 128 + k)
         oct_store_two(oct_flip_phase(z), mut b, 256 - k, 255 - k)
@@ -3315,7 +3315,7 @@ priv fn stockham_2048_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: 
     let f63 = w3[63]
     let (x63, y63, z63, u63) = lane_butterfly(
         a[63], a[127], a[191], a[255],
-        Factors { b: quad_splat(f63.b), c: quad_splat(f63.c), d: quad_splat(f63.d) }) {}
+        Factors { b: quad_splat(f63.b) {}, c: quad_splat(f63.c) {}, d: quad_splat(f63.d) {} }) {}
     b[63] = x63
     b[191] = y63
     b[193] = flip_phase(z63)
@@ -3342,9 +3342,9 @@ priv fn stockham_2048_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [
         let (x, y, z, u) = wide_lane_reverse(
             oct(a[k], a[k + 1]), oct(a[128 + k], a[129 + k]),
             oct(a[256 - k], a[255 - k]), oct(a[128 - k], a[127 - k]),
-            oct(quad_splat(f0.b), quad_splat(f1.b)),
-            oct(quad_splat(f0.c), quad_splat(f1.c)),
-            oct(quad_splat(f0.d), quad_splat(f1.d)))
+            oct(quad_splat(f0.b) {}, quad_splat(f1.b) {}),
+            oct(quad_splat(f0.c) {}, quad_splat(f1.c) {}),
+            oct(quad_splat(f0.d) {}, quad_splat(f1.d) {}))
         oct_put_pair(x, mut b, k)
         oct_put_pair(y, mut b, 64 + k)
         oct_put_pair(z, mut b, 128 + k)
@@ -3354,7 +3354,7 @@ priv fn stockham_2048_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [
     let f63 = w3[63]
     let (x63, y63, z63, u63) = lane_reverse(
         a[63], a[191], a[193], a[65],
-        Factors { b: quad_splat(f63.b), c: quad_splat(f63.c), d: quad_splat(f63.d) }) {}
+        Factors { b: quad_splat(f63.b) {}, c: quad_splat(f63.c) {}, d: quad_splat(f63.d) {} }) {}
     b[63] = x63
     b[127] = y63
     b[191] = z63
@@ -3549,7 +3549,7 @@ priv fn wide_block_separate(x: [Quad], turns: [Quad], mut bins: [Complex])
     while j + 1 < turns.len() {
         let (above1, above0) = wide_block(x, x.len() - 2 - j).split()
         let a = wide_block(x, j)
-        let b = oct(above0.mirrored(next), above1.mirrored(above0))
+        let b = oct(above0.mirrored(next) {}, above1.mirrored(above0) {})
         let w = oct(turns[j], turns[j + 1])
         let (l, r) = oct_mix(Oct { re: a.re * half, im: a.im * half },
                              Oct { re: b.re * half, im: b.im * half },
@@ -3966,7 +3966,7 @@ priv fn packet_sixteen_inverse(bins: [Complex], mut x: [f32]) requires x.len() =
     let low = narrow_load(Complex { re: bins[0].re, im: 0.0 }, bins[1], bins[2], bins[3], 0.0625)
     let high = narrow_load(Complex { re: bins[8].re, im: 0.0 }, bins[7], bins[6], bins[5], 0.0625)
     let (a, b) = mix(low, high, Quad { re: w.im, im: w.re }) {}
-    let (u, v) = transform_eight(swap(a), swap(b.mirrored(reflected(bins[4], 0.125))))
+    let (u, v) = transform_eight(swap(a), swap(b.mirrored(reflected(bins[4], 0.125)) {}))
     u.store_exchanged(mut x, 0)
     v.store_exchanged(mut x, 8)
 }

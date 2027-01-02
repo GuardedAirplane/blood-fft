@@ -38,8 +38,9 @@ priv fn Complex.conj(a: Complex) -> Complex { Complex { re: a.re, im: -a.im } }
 @inline(always)
 priv fn Complex.minus_i(a: Complex) -> Complex { Complex { re: a.im, im: -a.re } }
 
-@inline(always)
-priv fn quad_splat(z: Complex) -> Quad {
+@inline
+priv fn quad_splat(z: Complex, here: () -> ()) -> Quad {
+    here()
     Quad { re: std.simd.f32x4.splat(z.re), im: std.simd.f32x4.splat(z.im) }
 }
 
@@ -179,7 +180,7 @@ priv fn Mixed.new(n: u64) -> Mixed {
             for d in 1..r { turns.push(root_of_unity(k * d, width)) }
         }
         let tails: Vec<Quad> = Vec.with_capacity(turns.len())
-        for w in turns { tails.push(quad_splat(w)) }
+        for w in turns { tails.push(quad_splat(w) {}) }
         let roots: Vec<Complex> = Vec.new()
         if r >= 5 {
             for k in 1..=r / 2 {
@@ -747,8 +748,8 @@ priv fn short_complex(table: [Quad], mut x: [Complex]) requires x.len() > 0 && x
     let ims = [quad_zero(); 4]
     for i in 0..blocks {
         let w = table[i * h..i * h + h]
-        let re = quad_splat(Complex { re: x[0].re, im: 0.0 })
-        let im = quad_splat(Complex { re: x[0].im, im: 0.0 })
+        let re = quad_splat(Complex { re: x[0].re, im: 0.0 }) {}
+        let im = quad_splat(Complex { re: x[0].im, im: 0.0 }) {}
         for j in 0..h {
             let a = x[j + 1]
             let b = x[x.len() - 1 - j]
@@ -1003,7 +1004,7 @@ priv fn pad_chirp(mut line: [Complex], inputs: u64) -> bool requires inputs <= l
 @inline(never)
 priv fn chirp_open(order: [u64], mut work: [Quad], mut line: [Complex], inputs: u64)
     requires inputs <= line.len() && line.len() == 4 * work.len() {
-    if pad_chirp(mut line, inputs) { open_padded(order, [], line, mut work) }
+    if pad_chirp(mut line, inputs) { open_padded_complex(order, line, mut work) }
     else { open_complex(order, line, mut work, false) }
 }
 

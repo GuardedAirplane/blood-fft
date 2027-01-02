@@ -80,7 +80,7 @@ impl Packet for Quad {
     @inline(always)
     fn backward(q: Quad) -> Quad { q.reversed() }
     @inline(always)
-    fn mirror(q: Quad, next: Quad) -> Quad { q.mirrored(next) }
+    fn mirror(q: Quad, next: Quad) -> Quad { q.mirrored(next) {} }
     @inline(always)
     fn with_first(q: Quad, z: Complex) -> Quad {
         Quad { re: pick(z.re, q.re.lane(1), q.re.lane(2), q.re.lane(3))
@@ -101,7 +101,7 @@ impl Packet for Quad {
         (w.b, w.c, w.d)
     }
     @inline(always)
-    fn spread(z: Complex) -> Quad { quad_splat(z) }
+    fn spread(z: Complex) -> Quad { quad_splat(z) {} }
     @inline(always)
     fn samples(x: [f64], p: u64) -> Quad { Quad.load(x, 2 * p) }
     @inline(always)

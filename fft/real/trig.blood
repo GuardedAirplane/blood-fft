@@ -171,6 +171,17 @@ priv fn trig_reflection(row: Engine, mut w: Workspace, mut x: [f64], mut samples
         x[2] = scale * (a + c - 2.0 * b)
         return
     }
+    if x.len() == 5 && !sine {
+        let (a, b, c, d, e) = (x[0], x[1], x[2], x[3], x[4])
+        let (ends, rest) = (a + e, 2.0 * (b + d))
+        let (edge, turn) = (a - e, 2.0f64.sqrt() * (b - d))
+        x[0] = scale * (ends + 2.0 * c + rest)
+        x[1] = scale * (edge + turn)
+        x[2] = scale * (ends - 2.0 * c)
+        x[3] = scale * (edge - turn)
+        x[4] = scale * (ends + 2.0 * c - rest)
+        return
+    }
     let m = samples.len()
     let shift = if sine { 1u64 } else { 0u64 }
     if m >= 20 && m % 4 == 0 && x.len() + 2 * shift == bins.len() { mirror_packets(x, mut samples, sine) }

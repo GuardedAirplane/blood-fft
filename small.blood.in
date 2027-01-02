@@ -1,0 +1,57 @@
+@inline(never)
+fn write_samplesBITS(order: [u64], x: [REAL], mut y: [REAL]) {
+    for j in 0..order.len() { let k = order[j]; y[k] = x[k] }
+}
+@inline(never)
+fn write_binsBITS(order: [u64], x: [MODULE.Complex], mut y: [MODULE.Complex]) {
+    for j in 0..order.len() { let k = order[j]; y[k] = x[k] }
+}
+@export("trial_other_BITS")
+pub fn trial_other_BITS(kind: u64, n: u64, count: u64, input: [REAL], mut times: [u64], mut out: [REAL]) -> u32 {
+    let z = Vec.filled(n, MODULE.Complex { re: 0.0REAL, im: 0.0REAL })
+    let w = Vec.filled(n, MODULE.Complex { re: 0.0REAL, im: 0.0REAL })
+    let u = Vec.filled(n, MODULE.Complex { re: 0.0REAL, im: 0.0REAL })
+    for j in 0..n { u[j] = MODULE.Complex { re: input[j], im: input[n - 1 - j] } }
+    let x = Vec.filled(n, 0.0REAL)
+    let y = Vec.filled(n, 0.0REAL)
+    let start = 0u64
+    if kind == 9 || kind == 10 {
+        // 9: samples written one at a time before each forward. 10: bins written one at a time before each inverse.
+        let plan = MODULE.Plan.new(n) ?? { return 0 }
+        let order = Vec.filled(n, 0u64)
+        for j in 0..n { order[j] = j }
+        let m = n / 2 + 1
+        plan.forward(input[..n], mut w[..m]) ?? { return 0 }
+        for t in 0..times.len() {
+            start = std.perf.now_ns()
+            if kind == 9 {
+                for _ in 0..count { write_samplesBITS(order, input, mut y); plan.forward(y, mut z[..m]) ?? { return 0 } }
+            } else {
+                for _ in 0..count { write_binsBITS(order[..m], w, mut z); plan.inverse(z[..m], mut x) ?? { return 0 } }
+            }
+            times[t] = std.perf.now_ns() - start
+        }
+    } else if kind == 11 || kind == 12 {
+        // 11: forward then inverse. 12: write samples, forward, copy the bins one at a time, inverse.
+        let plan = MODULE.Plan.new(n) ?? { return 0 }
+        let order = Vec.filled(n, 0u64)
+        for j in 0..n { order[j] = j }
+        let m = n / 2 + 1
+        for t in 0..times.len() {
+            start = std.perf.now_ns()
+            if kind == 11 {
+                for _ in 0..count { plan.forward(input[..n], mut z[..m]) ?? { return 0 }; plan.inverse(z[..m], mut x) ?? { return 0 } }
+            } else {
+                for _ in 0..count {
+                    write_samplesBITS(order, input, mut y)
+                    plan.forward(y, mut z[..m]) ?? { return 0 }
+                    write_binsBITS(order[..m], z, mut w)
+                    plan.inverse(w[..m], mut x) ?? { return 0 }
+                }
+            }
+            times[t] = std.perf.now_ns() - start
+        }
+    }
+    out[0] = x[0] + x[n / 2] + z[n / 4].re
+    1
+}

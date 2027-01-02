@@ -1,0 +1,6 @@
+#!/bin/bash
+# compiler wrapper: link the functions in the order listed in $ORDER
+real=${REALCC:-/usr/bin/clang}; link=1
+for a in "$@"; do case "$a" in -c|-E|-S|--version|-v|-dump*|-print*) link=0;; esac; done
+[ $link = 1 ] && [ -n "$ORDER" ] && { echo link >> "$CCLOG"; exec "$real" "$@" "-Wl,-order_file,$ORDER"; }
+exec "$real" "$@"

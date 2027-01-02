@@ -2,6 +2,22 @@
 /// halves independent for arithmetic with real coefficients.
 namespace fft.real
 
+/// Four bins times `scale`, conjugated or in reverse. Without arithmetic before
+/// the parts are separated, LLVM for x86 loads every number alone. Pairing each
+/// bin with the next but one keeps every lane in its half of the register.
+@inline(always)
+fn pair_load(z: [Complex], k: u64, scale: f64, reverse: bool) -> Quad requires k + 3 < z.len() {
+    let im = if reverse { scale } else { -scale }
+    let by = pick(scale, im, scale, im)
+    let (a, b, c, d) = if reverse { (z[k + 3], z[k + 2], z[k + 1], z[k]) } else { (z[k], z[k + 1], z[k + 2], z[k + 3]) }
+    let u = pick(a.re, a.im, c.re, c.im) * by
+    let v = pick(b.re, b.im, d.re, d.im) * by
+    Quad {
+        re: pick(u.lane(0), v.lane(0), u.lane(2), v.lane(2))
+        im: pick(u.lane(1), v.lane(1), u.lane(3), v.lane(3))
+    }
+}
+
 @inline
 fn sum_diff(a: Quad, b: Quad, here: () -> ()) -> (Quad, Quad) {
     here()

@@ -145,6 +145,7 @@ priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
 /// Four bins times `scale`, conjugated or in reverse.
 @inline(always)
 fn scaled_load(z: [Complex], k: u64, scale: f64, reverse: bool) -> Quad requires k + 3 < z.len() {
+    if !fft.plain_loads() { return pair_load(z, k, scale, reverse) }
     let v = Quad.gather(z, k)
     (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f64x4.splat(scale))
 }

@@ -336,7 +336,7 @@ def single_lib(source: str) -> str:
         }
     }
 """,
-        "    let v = Quad.gather(z, k)\n    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f32x4.splat(scale))\n":
+        "    if !fft.plain_loads() { return pair_load(z, k, scale, reverse) }\n    let v = Quad.gather(z, k)\n    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f32x4.splat(scale))\n":
             "    pair_load(z, k, scale, reverse)\n",
         """    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
     let by = std.simd.f32x4.splat(scale)

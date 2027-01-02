@@ -1062,11 +1062,61 @@ priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch,
     a.fft.run(mut line, mut scratch)
 }
 
+/// In f32 on x86, one register holds two whole bins. Given separate parts,
+/// LLVM there loads and stores every number alone.
+@inline(always)
+priv fn whole_bins() -> bool { std.mem.size_of<f32>() == 8 && !fft.plain_loads() && !fft.SPLIT_PRODUCTS }
+
+@inline(always)
+priv fn two_bins(z: [Complex], k: u64) -> simd<f32, 4> requires k + 1 < z.len() {
+    pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+}
+
+@inline(always)
+priv fn store_two_pairs(u: simd<f32, 4>, v: simd<f32, 4>, mut z: [Complex], k: u64) requires k + 4 <= z.len() {
+    z[k] = Complex { re: u.lane(0), im: u.lane(1) }
+    z[k + 1] = Complex { re: u.lane(2), im: u.lane(3) }
+    z[k + 2] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[k + 3] = Complex { re: v.lane(2), im: v.lane(3) }
+}
+
+/// The real and the imaginary parts of w, each twice, and z with its parts
+/// exchanged. The product is z re ± swapped im.
+@inline(always)
+priv fn bin_factors(z: simd<f32, 4>, w: simd<f32, 4>) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    (pick(w.lane(0), w.lane(0), w.lane(2), w.lane(2)), pick(w.lane(1), w.lane(1), w.lane(3), w.lane(3)),
+     pick(z.lane(1), z.lane(0), z.lane(3), z.lane(2)))
+}
+
+/// Two bins, or their conjugates, times w. This rounds like `Quad.times`.
+@inline(always)
+priv fn turn_bins(z: simd<f32, 4>, w: simd<f32, 4>, conjugate: bool) -> simd<f32, 4> {
+    let (re, im, swapped) = bin_factors(z, w)
+    if conjugate { std.simd.f32x4.fma(swapped, im, z * re * pick(1.0, -1.0, 1.0, -1.0)) }
+    else { std.simd.f32x4.fma(swapped, im * pick(-1.0, 1.0, -1.0, 1.0), z * re) }
+}
+
+/// Turn whole groups of four bins.
+@inline
+priv fn turn_line(mut line: [Complex], w: [Complex], conjugate: bool, load: ([Complex], u64) -> (simd<f32, 4>, simd<f32, 4>)) {
+    assert line.len() == w.len()
+    for block in 0..w.len() / 4 {
+        let j = 4 * block
+        let (a, b) = load(line, j)
+        store_two_pairs(turn_bins(a, two_bins(w, j), conjugate), turn_bins(b, two_bins(w, j + 2), conjugate), mut line, j)
+    }
+}
+
 /// Pair the phase rotation with the real input load on even rows.
 /// Other callers already have a complex line, possibly conjugated.
 priv fn rotate_chirp(mut line: [Complex], w: [Complex], input: [f32], after: bool)
     requires line.len() == w.len() && (input.is_empty() || input.len() == 2 * w.len()) {
-    for block in 0..w.len() / 4 {
+    if whole_bins() {
+        if after { turn_line(mut line, w, true) { line, k => (two_bins(line, k), two_bins(line, k + 2)) } }
+        else if input.is_empty() { turn_line(mut line, w, false) { line, k => (two_bins(line, k), two_bins(line, k + 2)) } }
+        else { turn_line(mut line, w, false) { _, k => (std.simd.f32x4.load_slice(input, 2 * k), std.simd.f32x4.load_slice(input, 2 * k + 4)) } }
+    }
+    for block in (if whole_bins() { w.len() / 4 } else { 0 })..w.len() / 4 {
         let j = 4 * block
         let z = read_group(input, line, j)
         if after { z.im = -z.im }
@@ -1188,11 +1238,21 @@ priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [C
     for k in done + 1..m - done { z[k] = recover(line[k], line[m - k], phases[k]) }
 }
 
-/// On a native four-float vector, rotate four complex bins together.
-/// Double precision and split-product builds use the scalar loop throughout.
+/// On a native four-float vector, rotate four complex bins together. So do
+/// pairs of f32 registers on x86, where the sums round like the scalar loop.
+/// Other f32 and split-product builds use that loop throughout.
 @inline(always)
 priv fn chirp_blocks(n: u64) -> u64 ensures { blocks => blocks <= n / 4 } {
-    if std.mem.size_of<Complex>() == 8 && !fft.split_products() { n / 4 } else { 0 }
+    if whole_bins() || std.mem.size_of<Complex>() == 8 && !fft.split_products() { n / 4 } else { 0 }
+}
+
+/// Two bins times the conjugate of w, or their conjugates times w. Unlike
+/// `turn_bins`, both products round.
+@inline(always)
+priv fn chirp_bins(z: simd<f32, 4>, w: simd<f32, 4>, conjugate_w: bool) -> simd<f32, 4> {
+    let (re, im, swapped) = bin_factors(z, w)
+    let sign = pick(1.0, -1.0, 1.0, -1.0)
+    if conjugate_w { z * re + swapped * (im * sign) } else { z * (re * sign) + swapped * im }
 }
 
 /// For odd real input only the positive half of the convolution is used.
@@ -1207,6 +1267,11 @@ priv fn half_forward(a: Axis, x: [f32], mut line: [Complex], mut scratch: Scratc
     for block in 0..samples {
         let j = block * 4
         let t = std.simd.f32x4.load_slice(x, j)
+        if whole_bins() {
+            store_two_pairs(two_bins(chirp, j) * pick(t.lane(0), t.lane(0), t.lane(1), t.lane(1)),
+                            two_bins(chirp, j + 2) * pick(t.lane(2), t.lane(2), t.lane(3), t.lane(3)), mut line, j)
+            continue
+        }
         lane_store(lane_load(chirp, j) {}.scaled(t), mut line, j) {}
     }
     for j in 4 * samples..x.len() { line[j] = chirp[j].scaled(x[j]) }
@@ -1215,6 +1280,11 @@ priv fn half_forward(a: Axis, x: [f32], mut line: [Complex], mut scratch: Scratc
     assert bins <= z.len() / 4
     for block in 0..bins {
         let j = block * 4
+        if whole_bins() {
+            store_two_pairs(chirp_bins(two_bins(line, j), two_bins(chirp, j), false),
+                            chirp_bins(two_bins(line, j + 2), two_bins(chirp, j + 2), false), mut z, j)
+            continue
+        }
         let v = flip_phase(lane_load(line, j) {})
         lane_store(v.times(lane_load(chirp, j) {}), mut z, j) {}
     }
@@ -1237,6 +1307,11 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
     let by = std.simd.f32x4.splat(2.0 * scale)
     for block in 0..groups {
         let j = block * 4 + 1
+        if whole_bins() {
+            store_two_pairs(chirp_bins(two_bins(z, j) * by, two_bins(chirp, j), true),
+                            chirp_bins(two_bins(z, j + 2) * by, two_bins(chirp, j + 2), true), mut line, j)
+            continue
+        }
         let w = flip_phase(lane_load(chirp, j) {})
         lane_store(lane_load(z, j) {}.scaled(by).times(w), mut line, j) {}
     }
@@ -1246,6 +1321,12 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
     assert samples <= x.len() / 4
     for block in 0..samples {
         let j = block * 4
+        if whole_bins() {
+            let (u, v) = (two_bins(line, j) * two_bins(chirp, j), two_bins(line, j + 2) * two_bins(chirp, j + 2))
+            let re = pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+            std.simd.f32x4.store_slice(re - pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3)), mut x, j)
+            continue
+        }
         let v = lane_load(line, j) {}.times(lane_load(chirp, j) {})
         std.simd.f32x4.store_slice(v.re, mut x, j)
     }

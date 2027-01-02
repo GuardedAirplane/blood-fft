@@ -33,6 +33,10 @@ fn plain_loads() -> bool {
     }
 }
 
+/// The same answer for the innermost loops. There a call, even one that always
+/// folds, keeps LLVM from merging bounds checks on Apple silicon.
+const PLAIN_LOADS: bool = std.os.target() is .MacOs || std.os.target() is .Wasm
+
 /// Pass std.os.host_arch_raw() and set x86_v3 only for a guaranteed v3
 /// baseline. The architecture alone says nothing about AVX2 or OS state.
 /// Blood's v4 probe checks the CPU and OS and folds to false on generic builds.

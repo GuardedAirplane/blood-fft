@@ -336,13 +336,22 @@ def single_lib(source: str) -> str:
         }
     }
 """,
-        "    if !fft.plain_loads() { return pair_load(z, k, scale, reverse) }\n    let v = Quad.gather(z, k)\n    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f32x4.splat(scale))\n":
+        "    if !fft.PLAIN_LOADS { return pair_load(z, k, scale, reverse) }\n    let v = Quad.gather(z, k)\n    (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f32x4.splat(scale))\n":
             "    pair_load(z, k, scale, reverse)\n",
-        """    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
+        """    if !fft.PLAIN_LOADS {
+        // This is `mix`, but the low bins arrive conjugated.
+        let (a, b) = (pair_load(bins, at, scale, false), pair_load(bins, bins.len() - (at + 4), scale, true))
+        let (re, im) = (a.re + b.re, a.im + b.im)
+        let d = quad_product(Quad { re: a.re - b.re, im: b.im - a.im }, Quad { re: w.im, im: w.re }) {}
+        return (Quad { re: re + d.re, im: d.im - im }, Quad { re: re - d.re, im: d.im + im })
+    }
+    let a = Quad.gather(bins, at)
+    let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
     let by = std.simd.f32x4.splat(scale)
     let phase = Quad { re: w.im, im: w.re }
     mix(Quad { re: a.re * by, im: a.im * by }, Quad { re: b.re * by, im: b.im * by }, phase) {}
-""": """    let b = scaled_load(bins, bins.len() - (at + 4), scale, true)
+""": """    let a = Quad.gather(bins, at)
+    let b = scaled_load(bins, bins.len() - (at + 4), scale, true)
     let by = std.simd.f32x4.splat(scale)
     mix(Quad { re: a.re * by, im: a.im * by }, b, Quad { re: w.im, im: w.re }) {}
 """,

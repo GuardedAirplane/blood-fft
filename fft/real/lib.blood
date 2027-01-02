@@ -168,7 +168,7 @@ priv fn flip_phase(a: Quad) -> Quad { Quad { re: a.re, im: -a.im } }
 /// Four bins times `scale`, conjugated or in reverse.
 @inline(always)
 fn scaled_load(z: [Complex], k: u64, scale: f64, reverse: bool) -> Quad requires k + 3 < z.len() {
-    if !fft.plain_loads() { return pair_load(z, k, scale, reverse) }
+    if !fft.PLAIN_LOADS { return pair_load(z, k, scale, reverse) }
     let v = Quad.gather(z, k)
     (if reverse { v.reversed() } else { conjugated(v) }).scaled(std.simd.f64x4.splat(scale))
 }
@@ -1180,6 +1180,13 @@ priv fn forward_group(a: Quad, b: Quad, w: Quad, mut bins: [Complex], at: u64, s
 @inline(always)
 priv fn inverse_group(bins: [Complex], at: u64, w: Quad, scale: f64) -> (Quad, Quad)
     requires bins.len() >= 4 && at <= bins.len() - 4 {
+    if !fft.PLAIN_LOADS {
+        // This is `mix`, but the low bins arrive conjugated.
+        let (a, b) = (pair_load(bins, at, scale, false), pair_load(bins, bins.len() - (at + 4), scale, true))
+        let (re, im) = (a.re + b.re, a.im + b.im)
+        let d = quad_product(Quad { re: a.re - b.re, im: b.im - a.im }, Quad { re: w.im, im: w.re }) {}
+        return (Quad { re: re + d.re, im: d.im - im }, Quad { re: re - d.re, im: d.im + im })
+    }
     let a = Quad.gather(bins, at)
     let b = Quad.gather(bins, bins.len() - (at + 4)).reversed()
     let by = std.simd.f64x4.splat(scale)

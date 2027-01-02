@@ -20,17 +20,19 @@ priv fn real_open(x: [f32], k: u64, n: u64, r: u64, here: () -> ()) -> (Quad, Qu
     let c = real_group(x, k + 2 * n)
     if r == 3 {
         let (dc, u, _) = three(a, b, c) {}
-        return rows(dc, u, quad_zero(), quad_zero()) {}
+        // Lanes past r/2 are never read. LLVM can turn a transpose with
+        // rows of zeros into single lane moves on Arm, so they repeat u or v.
+        return rows(dc, u, u, u) {}
     }
     let d = real_group(x, k + 3 * n)
     if r == 4 {
         let (dc, u, v, _) = four(a, b, c, d) {}
-        return rows(dc, u, v, quad_zero()) {}
+        return rows(dc, u, v, v) {}
     }
     let e = real_group(x, k + 4 * n)
     if r == 5 {
         let (dc, u, v, _, _) = five(a, b, c, d, e) {}
-        return rows(dc, u, v, quad_zero()) {}
+        return rows(dc, u, v, v) {}
     }
     // For radix six, sums across the diameter give the even bins.
     // Alternating the signs of the differences shifts the odd bins
@@ -51,56 +53,6 @@ priv fn conjugated(q: Quad) -> Quad { Quad { re: q.re, im: -q.im } }
 @inline(always)
 priv fn store_real(v: simd<f32, 4>, mut x: [f32], i: u64) requires i < x.len() && i + 3 < x.len() {
     std.simd.f32x4.store_slice(v, mut x, i)
-}
-
-@inline
-priv fn real_close(mut x: [f32], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) {
-    here()
-    assert r >= 3 && r <= 7
-    assert n <= 1073741824 && k < n && k + 4 <= n && x.len() == n * r
-    if r == 3 {
-        let (u, v, w) = three(a, b, conjugated(b)) {}
-        store_real(u.re, mut x, k)
-        store_real(v.re, mut x, k + n)
-        store_real(w.re, mut x, k + 2 * n)
-        return
-    }
-    if r == 4 {
-        let (u, v, w, y) = four(a, b, c, conjugated(b)) {}
-        store_real(u.re, mut x, k)
-        store_real(v.re, mut x, k + n)
-        store_real(w.re, mut x, k + 2 * n)
-        store_real(y.re, mut x, k + 3 * n)
-        return
-    }
-    if r == 5 {
-        let (u, v, w, y, z) = five(a, b, c, conjugated(c), conjugated(b)) {}
-        store_real(u.re, mut x, k)
-        store_real(v.re, mut x, k + n)
-        store_real(w.re, mut x, k + 2 * n)
-        store_real(y.re, mut x, k + 3 * n)
-        store_real(z.re, mut x, k + 4 * n)
-        return
-    }
-    if r == 6 {
-        let (u, v, w) = three(a, c, conjugated(c)) {}
-        let (y, z, t) = three(d, conjugated(b), b) {}
-        store_real(u.re + y.re, mut x, k)
-        store_real(v.re - z.re, mut x, k + n)
-        store_real(w.re + t.re, mut x, k + 2 * n)
-        store_real(u.re - y.re, mut x, k + 3 * n)
-        store_real(v.re + z.re, mut x, k + 4 * n)
-        store_real(w.re - t.re, mut x, k + 5 * n)
-        return
-    }
-    let (u, v, w, y, z, f, g) = seven(a, b, c, d, conjugated(d), conjugated(c), conjugated(b)) {}
-    store_real(u.re, mut x, k)
-    store_real(v.re, mut x, k + n)
-    store_real(w.re, mut x, k + 2 * n)
-    store_real(y.re, mut x, k + 3 * n)
-    store_real(z.re, mut x, k + 4 * n)
-    store_real(f.re, mut x, k + 5 * n)
-    store_real(g.re, mut x, k + 6 * n)
 }
 
 @inline(never)
@@ -338,6 +290,12 @@ priv fn real_dot(first: simd<f32, 4>, pairs: [Quad], roots: [Complex], mut y: [Q
         if h == 9 { dot_three(a, pairs, roots, mut y, h, 6) }
         return
     }
+    // Apple cores have registers for all eight pairs, so the loop is faster there.
+    if h == 8 && !fft.plain_loads() {
+        dot_four(a, pairs, roots, mut y, h, 0)
+        dot_four(a, pairs, roots, mut y, h, 4)
+        return
+    }
     let k = 0u64
     while k + 4 <= h {
         dot_four(a, pairs, roots, mut y, h, k)
@@ -458,12 +416,13 @@ priv fn store_columns(y: [Quad], order: [u64], k: u64, mut work: [Quad])
 }
 
 /// Four neighbouring columns, with scratch for the sums and the products.
-@inline(always)
-priv fn open_pair_group(order: [u64], x: [f32], r: u64, roots: [Complex], mut work: [Quad], k: u64, mut y: [Quad], mut pairs: [Quad])
-    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
-    requires k + 4 <= order.len() && y.len() == 16 && pairs.len() == 15
-    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
-    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+@inline
+priv fn open_pair_group(order: [u64], x: [f32], r: u64, roots: [Complex], mut work: [Quad], k: u64, mut y: [Quad], mut pairs: [Quad], here: () -> ()) {
+    here()
+    assert r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    assert k + 4 <= order.len() && y.len() == 16 && pairs.len() == 15
+    assert x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    assert work.len() == order.len() * ((r / 2 + 4) / 4)
     let h = r / 2
     fold_columns(x, r, order.len(), k, mut pairs[..h])
     real_products(real_group(x, k).re, pairs[..h], roots, mut y[..h + 1])
@@ -479,7 +438,7 @@ priv fn open_pairs(order: [u64], x: [f32], r: u64, roots: [Complex], mut work: [
     let y = [quad_zero(); 16]
     let pairs = [quad_zero(); 15]
     for j in 0..(n + 3) / 4 {
-        open_pair_group(order, x, r, roots, mut work, std.num.min(4 * j, n - 4), mut y, mut pairs)
+        open_pair_group(order, x, r, roots, mut work, std.num.min(4 * j, n - 4), mut y, mut pairs) {}
     }
 }
 
@@ -538,12 +497,13 @@ priv fn store_pairs(y: [Quad], r: u64, n: u64, k: u64, mut x: [f32])
     }
 }
 
-@inline(always)
-priv fn close_pair_group(order: [u64], r: u64, roots: [Complex], work: [Quad], mut x: [f32], k: u64, mut y: [Quad], mut v: [Quad])
-    requires r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
-    requires k + 4 <= order.len() && y.len() == 16 && v.len() == 16
-    requires x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
-    requires work.len() == order.len() * ((r / 2 + 4) / 4) {
+@inline
+priv fn close_pair_group(order: [u64], r: u64, roots: [Complex], work: [Quad], mut x: [f32], k: u64, mut y: [Quad], mut v: [Quad], here: () -> ()) {
+    here()
+    assert r >= 11 && r <= 31 && r % 2 == 1 && order.len() >= 4 && x.len() <= 1073741824
+    assert k + 4 <= order.len() && y.len() == 16 && v.len() == 16
+    assert x.len() == r * order.len() && roots.len() == (r / 2) * (r / 2)
+    assert work.len() == order.len() * ((r / 2 + 4) / 4)
     let h = r / 2
     load_columns(work, order, k, mut v[..h + 1])
     real_products(v[0].re, v[1..h + 1], roots, mut y[..h + 1])
@@ -558,7 +518,7 @@ priv fn close_pairs(order: [u64], r: u64, roots: [Complex], work: [Quad], mut x:
     let y = [quad_zero(); 16]
     let v = [quad_zero(); 16]
     for j in 0..(n + 3) / 4 {
-        close_pair_group(order, r, roots, work, mut x, std.num.min(4 * j, n - 4), mut y, mut v)
+        close_pair_group(order, r, roots, work, mut x, std.num.min(4 * j, n - 4), mut y, mut v) {}
     }
 }
 

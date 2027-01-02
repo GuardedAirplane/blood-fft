@@ -578,9 +578,10 @@ priv fn forward_sixty_four(x: [f64], mut z: [Complex], turns: [Quad], twiddles: 
     store_center(mut z, 16, low_bin(e))
 }
 
-@inline(always)
-priv fn inverse_sixty_four(z: [Complex], mut x: [f64], turns: [Quad], w: [Factors])
-    requires x.len() == 64 && z.len() == 33 && turns.len() == 4 && w.len() == 2 {
+@inline
+priv fn inverse_sixty_four(z: [Complex], mut x: [f64], turns: [Quad], w: [Factors], here: () -> ()) {
+    here()
+    assert x.len() == 64 && z.len() == 33 && turns.len() == 4 && w.len() == 2
     let (a, h) = inverse_group(z, 0, turns[0], 0.015625)
     let (b, g) = inverse_group(z, 4, turns[1], 0.015625)
     let (c, f) = inverse_group(z, 8, turns[2], 0.015625)
@@ -621,7 +622,7 @@ priv fn sixty_four_forward(p: Packed, x: [f64], mut z: [Complex]) { forward_sixt
 priv fn thirty_two_inverse(p: Packed, z: [Complex], mut x: [f64]) { inverse_registers(z, mut x, p.turns) { p.twiddles } }
 
 @inline(never)
-priv fn sixty_four_inverse(p: Packed, z: [Complex], mut x: [f64]) { inverse_sixty_four(z, mut x, p.turns, p.twiddles) }
+priv fn sixty_four_inverse(p: Packed, z: [Complex], mut x: [f64]) { inverse_sixty_four(z, mut x, p.turns, p.twiddles) {} }
 
 /// Transform N real values into N/2 + 1 bins from DC through Nyquist.
 @inline(always)
@@ -641,7 +642,7 @@ priv fn long_packed_forward(p: Packed, mut work: [Quad], input: [f64], mut bins:
         return
     }
     transform(input, p.order, p.twiddles, mut work)
-    separate(work, p.turns, mut bins)
+    separate(work, p.turns, mut bins) {}
 }
 
 /// The caller has already validated the endpoints.
@@ -656,7 +657,7 @@ priv fn packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output:
 @inline(never)
 priv fn long_packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) {
     // Reuse the validated destination as scratch for the inverse input.
-    merge(bins, p.turns, mut output)
+    merge(bins, p.turns, mut output) {}
     if work.len() >= 16384 {
         if p.tiled { tiled_open(output, p.order, mut work) }
         else { open(output, p.order, mut work) }
@@ -733,9 +734,10 @@ priv fn unpack(x: [Quad], mut output: [f64]) requires output.len() == 8 * x.len(
 
 /// Recover the spectrum of the real signal from that of its packed form.
 /// Bin 0 pairs with itself and yields both DC and Nyquist.
-@inline(always)
-priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex])
-    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
+@inline
+priv fn separate(x: [Quad], turns: [Quad], mut bins: [Complex], here: () -> ()) {
+    here()
+    assert x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1
     let m = 4 * x.len()
     // Halve whole packets before their lanes move, or LLVM loads them in parts.
     let half = std.simd.f64x4.splat(0.5)
@@ -787,10 +789,11 @@ priv fn store_tail(r: Quad, mut to: [f64]) requires to.len() >= 6 {
 }
 
 /// Undo `separate`, with the scale included and the parts exchanged.
-@inline(always)
-priv fn merge(bins: [Complex], turns: [Quad], mut to: [f64])
-    requires to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
-    requires bins.len() == to.len() / 2 + 1 {
+@inline
+priv fn merge(bins: [Complex], turns: [Quad], mut to: [f64], here: () -> ()) {
+    here()
+    assert to.len() > 0 && to.len() % 8 == 0 && turns.len() == (to.len() + 8) / 16
+    assert bins.len() == to.len() / 2 + 1
     let m = to.len() / 2
     let scale = 0.5 / m.to_f64()
     for j in 0..turns.len() {
@@ -1210,12 +1213,12 @@ priv fn parallel_forward(p: Packed, mut work: [Quad], input: [f64], mut bins: [C
     if p.tiled { join_spectrum(work, w, p.turns, mut bins) }
     else {
         join(mut work, w)
-        separate(work, p.turns, mut bins)
+        separate(work, p.turns, mut bins) {}
     }
 }
 
 priv fn parallel_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) needs { Dispatch } {
-    merge(bins, p.turns, mut output)
+    merge(bins, p.turns, mut output) {}
     parallel_transform(output, p, mut work)
     let w = p.twiddles[p.twiddles.len() - work.len() / 4..]
     join_output(work, w, mut output)
@@ -1923,7 +1926,7 @@ priv fn reverse_in_cache(packets: u64) -> bool { packets < 2048 }
 
 priv fn smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f64]) {
     if p.final.is_empty() || !reverse_in_cache(work.len()) {
-        merge(bins, p.turns, mut output)
+        merge(bins, p.turns, mut output) {}
         smooth_transform(p, output, mut work)
         unpack(work, mut output)
         return

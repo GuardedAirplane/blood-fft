@@ -148,6 +148,88 @@ fn conjugates(a: Quad, b: Quad, scale: f32, here: () -> ()) -> (Quad, Quad) {
     }
 }
 
+/// a + scale * b
+@inline
+priv fn fused(a: simd<f32, 4>, b: simd<f32, 4>, scale: f32, here: () -> ()) -> simd<f32, 4> {
+    here()
+    if fft.SPLIT_PRODUCTS { a + b * std.simd.f32x4.splat(scale) }
+    else { std.simd.f32x4.fma(b, std.simd.f32x4.splat(scale), a) }
+}
+
+/// Close four columns of r points into real rows. Inputs past the middle are
+/// the conjugates of b, c and d. Every conjugate pair adds up to twice its real
+/// part and differs by twice its imaginary part. In f64, LLVM finds this in the
+/// transforms of whole packets. In f32 on x86 it would also work on the zeros.
+@inline
+priv fn real_close(mut x: [f32], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) {
+    here()
+    assert r >= 3 && r <= 7
+    assert n <= 1073741824 && k < n && k + 4 <= n && x.len() == n * r
+    let (p1, m1) = (b.re + b.re, b.im + b.im)
+    if r == 3 {
+        let (mean, sine) = (fused(a.re, p1, -0.5) {}, 0.75f32.sqrt())
+        store_real(a.re + p1, mut x, k)
+        store_real(fused(mean, m1, sine) {}, mut x, k + n)
+        store_real(fused(mean, m1, -sine) {}, mut x, k + 2 * n)
+        return
+    }
+    if r == 4 {
+        let (s, t) = (a.re + c.re, a.re - c.re)
+        store_real(s + p1, mut x, k)
+        store_real(t + m1, mut x, k + n)
+        store_real(s - p1, mut x, k + 2 * n)
+        store_real(t - m1, mut x, k + 3 * n)
+        return
+    }
+    let (p2, m2) = (c.re + c.re, c.im + c.im)
+    if r == 5 {
+        let root = 5.0f32.sqrt()
+        let ratio = (root - 1.0) * 0.5
+        let sine = ((5.0 + root) * 0.125).sqrt()
+        let sum = p1 + p2
+        let mean = fused(a.re, sum, -0.25) {}
+        let (s, t) = (fused(mean, p1 - p2, 0.25 * root) {}, fused(mean, p1 - p2, -0.25 * root) {})
+        let (u, v) = (fused(m1, m2, ratio) {}, fused(-m2, m1, ratio) {})
+        store_real(a.re + sum, mut x, k)
+        store_real(fused(s, u, sine) {}, mut x, k + n)
+        store_real(fused(t, v, sine) {}, mut x, k + 2 * n)
+        store_real(fused(t, v, -sine) {}, mut x, k + 3 * n)
+        store_real(fused(s, u, -sine) {}, mut x, k + 4 * n)
+        return
+    }
+    if r == 6 {
+        let sine = 0.75f32.sqrt()
+        let (even, odd) = (fused(a.re, p2, -0.5) {}, fused(d.re, p1, -0.5) {})
+        let (s, t) = (a.re + p2, d.re + p1)
+        let (v, w) = (fused(even, m2, sine) {}, fused(even, m2, -sine) {})
+        let (y, z) = (fused(odd, m1, -sine) {}, fused(odd, m1, sine) {})
+        store_real(s + t, mut x, k)
+        store_real(v - y, mut x, k + n)
+        store_real(w + z, mut x, k + 2 * n)
+        store_real(s - t, mut x, k + 3 * n)
+        store_real(v + y, mut x, k + 4 * n)
+        store_real(w - z, mut x, k + 5 * n)
+        return
+    }
+    // The constants of `seven`.
+    let (c1, c2, c3) = (0.6234898018587335f32, -0.2225209339563144f32, -0.9009688679024191f32)
+    let (s1, s2, s3) = (0.7818314824680298f32, 0.9749279121818236f32, 0.4338837391175581f32)
+    let (p3, m3) = (d.re + d.re, d.im + d.im)
+    let t1 = fused(fused(fused(a.re, p1, c1) {}, p2, c2) {}, p3, c3) {}
+    let t2 = fused(fused(fused(a.re, p1, c2) {}, p2, c3) {}, p3, c1) {}
+    let t3 = fused(fused(fused(a.re, p1, c3) {}, p2, c1) {}, p3, c2) {}
+    let u1 = fused(fused(m1, m2, s2 / s1) {}, m3, s3 / s1) {}
+    let u2 = fused(fused(m1, m2, -s3 / s2) {}, m3, -s1 / s2) {}
+    let u3 = fused(fused(m1, m2, -s1 / s3) {}, m3, s2 / s3) {}
+    store_real(a.re + p1 + p2 + p3, mut x, k)
+    store_real(fused(t1, u1, s1) {}, mut x, k + n)
+    store_real(fused(t2, u2, s2) {}, mut x, k + 2 * n)
+    store_real(fused(t3, u3, s3) {}, mut x, k + 3 * n)
+    store_real(fused(t3, u3, -s3) {}, mut x, k + 4 * n)
+    store_real(fused(t2, u2, -s2) {}, mut x, k + 5 * n)
+    store_real(fused(t1, u1, -s1) {}, mut x, k + 6 * n)
+}
+
 @inline(always)
 fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
     match std.os.target() {

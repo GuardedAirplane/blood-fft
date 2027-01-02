@@ -100,7 +100,7 @@ priv fn framed_wide_inverse(p: Wide, mut w: Workspace, bins: [Complex], mut outp
 
 @inline(never)
 priv fn framed_stockham_forward(""",
-        "    smooth_transform(p, input, mut work)\n    separate(work, p.turns, mut bins)\n}\n\n@inline": "    smooth_packets(p, input, mut work)\n    separate(work, p.turns, mut bins)\n}\n\n@inline",
+        "    smooth_transform(p, input, mut work)\n    separate(work, p.turns, mut bins) {}\n}\n\n@inline": "    smooth_packets(p, input, mut work)\n    separate(work, p.turns, mut bins) {}\n}\n\n@inline",
     }
     # Neon uses Stockham through 8,192 samples in f32. Two 1,024-packet
     # buffers fit the same 64 KiB budget as two 512-packet buffers in f64.
@@ -262,11 +262,11 @@ def single_lib(source: str) -> str:
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_forward(p, mut work, input, mut bins) }""",
         "    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }": """    if p.size == 32 { return sixty_four_inverse(p, bins, mut output) }
     if fft.eight_lanes() && !p.blocks.is_empty() { return wide_packed_inverse(p, mut work, bins, mut output) }""",
-        "    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {\n    let m = 4 * x.len()": """    requires x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1 {
+        "    assert x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1\n    let m = 4 * x.len()": """    assert x.len() > 0 && turns.len() == (x.len() + 1) / 2 && bins.len() == 4 * x.len() + 1
     // Rows beyond 65,536 points leave the caches, where four lanes keep up.
     if fft.eight_lanes() && x.len() >= 24 && x.len() < 8192 { return oct_separate(x, turns, mut bins) }
     let m = 4 * x.len()""",
-        "    requires bins.len() == to.len() / 2 + 1 {\n    let m = to.len() / 2": """    requires bins.len() == to.len() / 2 + 1 {
+        "    assert bins.len() == to.len() / 2 + 1\n    let m = to.len() / 2": """    assert bins.len() == to.len() / 2 + 1
     if fft.eight_lanes() && to.len() >= 192 { return oct_merge(bins, turns, mut to) }
     let m = to.len() / 2""",
         "    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {\n    let scale = 1.0 / (8 * work.len()).to_f32()": """    requires work.len() == 2 * turns.len() && work.len() > 0 && bins.len() == 4 * work.len() + 1 {
@@ -373,8 +373,17 @@ priv fn plain_reverse_passes(stages: [PacketStage], mut work: [Quad]) {
 
 
 def single_folded(source: str) -> str:
-    """Open the columns of folded rows, prime cycles and paired rows eight at a time."""
+    """Open the columns of folded rows, prime cycles and paired rows eight at a time.
+    Close short columns with real_close in vectors.blood."""
+    start = source.index("@inline(always)\npriv fn real_close(")
+    source = source[:start] + source[source.index("\n}\n\n", start) + 4:]
     return insert_hooks(source, {
+        "= three(a, b, c)\n        return rows(dc, u, quad_zero(), quad_zero())": """= three(a, b, c)
+        // Lanes past r/2 are never read. LLVM can turn a transpose with
+        // rows of zeros into single lane moves on Arm, so they repeat u or v.
+        return rows(dc, u, u, u)""",
+        "= four(a, b, c, d)\n        return rows(dc, u, v, quad_zero())": "= four(a, b, c, d)\n        return rows(dc, u, v, v)",
+        "= five(a, b, c, d, e) {}\n        return rows(dc, u, v, quad_zero())": "= five(a, b, c, d, e) {}\n        return rows(dc, u, v, v)",
         "conjugated(t.reversed()).scatter(": "mirror_scatter(t, ",
         "conjugated(high.reversed()).scatter(": "mirror_scatter(high, ",
         "    // Open every column. The last four can overlap the group before them.\n    for j in 0..(n + 3) / 4 {": """    // Open every column. The last four can overlap the group before them.
@@ -420,9 +429,9 @@ def single_stockham(source: str) -> str:
 # an empty block in the source. These take one only in f32, where whole-register
 # kernels nest deeply. In the hand-written f32 files it is part of the source.
 EXPANDED = ("rows", "store_rows", "three", "four", "Quad.plus_scaled", "Quad.scaled_minus",
-            "transform_thirty_two", "transform_sixteen", "real_close", "butterflies", "scaled_load", "lane_load",
-            "lane_store", "mirror_store", "mirror_scatter", "negated_load", "pair_load", "whole_rows",
-            "col_two", "col_three", "col_five", "col_seven", "join_strip", "combine_strip")
+            "transform_thirty_two", "transform_sixteen", "real_close", "butterflies", "scaled_load",
+            "lane_load", "lane_store", "mirror_store", "mirror_scatter", "negated_load", "pair_load",
+            "whole_rows", "col_two", "col_three", "col_five", "col_seven", "join_strip", "combine_strip")
 
 
 def closing(source: str, start: int) -> int:

@@ -190,9 +190,10 @@ priv fn oct_lane_split(src: [Oct], mut dst: [Oct], w: [Triplet], h: u64, q: u64)
     }
 }
 
-@inline(always)
-priv fn oct_lane_pass(src: [Oct], mut dst: [Oct], w: [Triplet], reverse: bool)
-    requires src.len() == dst.len() && w.len() > 0 {
+@inline
+priv fn oct_lane_pass(src: [Oct], mut dst: [Oct], w: [Triplet], reverse: bool, here: () -> ()) {
+    here()
+    assert src.len() == dst.len() && w.len() > 0
     let h = src.len() / 4
     let q = w.len()
     assert h <= 256 && src.len() == 4 * h && q <= h
@@ -305,7 +306,7 @@ priv fn stockham_forward_pair(p: Stockham, mut a: [Oct], mut b: [Oct],
     let in_a = true
     while offset < p.factors.len() {
         let w = p.factors[offset..offset + q]
-        if in_a { oct_lane_pass(a, mut b, w, false) } else { oct_lane_pass(b, mut a, w, false) }
+        if in_a { oct_lane_pass(a, mut b, w, false) {} } else { oct_lane_pass(b, mut a, w, false) {} }
         in_a = !in_a
         offset += q
         q *= 4
@@ -325,7 +326,7 @@ priv fn stockham_inverse_pair(p: Stockham, mut a: [Oct], mut b: [Oct],
     while offset > 0 {
         assert q > 0
         let w = p.factors[offset - q..offset]
-        if in_a { oct_lane_pass(a, mut b, w, true) } else { oct_lane_pass(b, mut a, w, true) }
+        if in_a { oct_lane_pass(a, mut b, w, true) {} } else { oct_lane_pass(b, mut a, w, true) {} }
         in_a = !in_a
         offset -= q
         q /= 4

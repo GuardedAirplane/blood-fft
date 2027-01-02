@@ -176,7 +176,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f32], mut bins
         .Binary(p) => packed_forward(p, mut work, input, mut bins)
         .Smooth(p) => {
             smooth_packets(p, input, mut work)
-            separate(work, p.turns, mut bins)
+            separate(work, p.turns, mut bins) {}
         }
         .Short(w) => short_forward(w, input, mut bins)
         .Folded(p) => folded_forward(p, mut work, input, mut bins)
@@ -284,7 +284,7 @@ priv fn framed_stockham_forward(p: Stockham, mut w: Workspace, input: [f32], mut
 @inline(never)
 priv fn framed_smooth_forward(p: SmoothPlan, mut work: [Quad], input: [f32], mut bins: [Complex]) {
     smooth_packets(p, input, mut work)
-    separate(work, p.turns, mut bins)
+    separate(work, p.turns, mut bins) {}
 }
 
 @inline(never)
@@ -392,7 +392,7 @@ priv fn packet_forward_tile(p: PacketRow, n: u64, mut tmp: [Quad], input: [f32],
         .Smooth(s) => {
             for j in 0..rows {
                 smooth_packets(s, input[j * n..(j + 1) * n], mut tmp)
-                separate(tmp, s.turns, mut out[j * m..(j + 1) * m])
+                separate(tmp, s.turns, mut out[j * m..(j + 1) * m]) {}
             }
         }
         _ => {

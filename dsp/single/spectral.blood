@@ -40,7 +40,8 @@ priv fn accumulate(mut sum: [fft.real.single.Complex], signal: [fft.real.single.
 
 priv fn conjugate_product(mut x: [fft.real.single.Complex], y: [fft.real.single.Complex], same: bool)
     requires x.len() == y.len() {
-    if x.len() <= 17 {
+    // Three bins or fewer are faster one part at a time.
+    if x.len() > 3 && x.len() <= 17 {
         for k in 0..x.len() {
             let b = if same { x[k] } else { y[k] }
             x[k] = bin_product(x[k], fft.real.single.Complex { re: b.re, im: -b.im })

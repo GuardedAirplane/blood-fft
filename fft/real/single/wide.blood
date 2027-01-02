@@ -1617,7 +1617,7 @@ priv fn smooth_forward_pairs_tile(q: SmoothPlan, n: u64, mut work: [Oct], input:
     if j < rows {
         let tmp = [quad_zero(); 512]
         smooth_packets(q, input[j * n..(j + 1) * n], mut tmp[..work.len()])
-        separate(tmp[..work.len()], q.turns, mut out[j * m..(j + 1) * m])
+        separate(tmp[..work.len()], q.turns, mut out[j * m..(j + 1) * m]) {}
     }
 }
 
@@ -2213,7 +2213,7 @@ priv fn oct_open_pairs(order: [u64], x: [f32], r: u64, roots: [Complex], mut wor
     if 8 * column_pairs(n) < n {
         let y = [quad_zero(); 16]
         let v = [quad_zero(); 15]
-        open_pair_group(order, x, r, roots, mut work, n - 4, mut y, mut v)
+        open_pair_group(order, x, r, roots, mut work, n - 4, mut y, mut v) {}
     }
 }
 
@@ -2251,7 +2251,7 @@ priv fn oct_close_pairs(order: [u64], r: u64, roots: [Complex], work: [Quad], mu
     if 8 * column_pairs(n) < n {
         let y = [quad_zero(); 16]
         let v = [quad_zero(); 16]
-        close_pair_group(order, r, roots, work, mut x, n - 4, mut y, mut v)
+        close_pair_group(order, r, roots, work, mut x, n - 4, mut y, mut v) {}
     }
 }
 
@@ -2500,9 +2500,10 @@ priv fn wide_lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
     bins[3 * q] = Complex { re: b.lane(0) - t, im: b.lane(2) - u }
 }
 
-@inline(always)
-priv fn wide_lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
-    requires dst.len() == 4 * w.len() && bins.len() == 4 * dst.len() + 1 && dst.len() > 0 {
+@inline
+priv fn wide_lane_start(bins: [Complex], w: [Factors], mut dst: [Quad], here: () -> ()) {
+    here()
+    assert dst.len() == 4 * w.len() && bins.len() == 4 * dst.len() + 1 && dst.len() > 0
     let q = dst.len()
     let scale = 1.0f32 / (8 * q).to_f32()
     let by = std.simd.f32x8.splat(scale)
@@ -2641,7 +2642,7 @@ priv fn stockham_128_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
 priv fn stockham_128_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == 16 && b.len() == 16 && output.len() == 128 && bins.len() == 65
     requires p.factors.len() == 4 && p.final_pass.len() == 4 {
-    wide_lane_start(bins, p.final_pass, mut a)
+    wide_lane_start(bins, p.final_pass, mut a) {}
     // Split (q == 4, h == 4): a -> b.
     let (e0, e1, e2, e3) = lane_unedge(a[0], a[4], a[8], a[12])
     b[0] = e0
@@ -2767,7 +2768,7 @@ priv fn stockham_256_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
 priv fn stockham_256_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == 32 && b.len() == 32 && output.len() == 256 && bins.len() == 129
     requires p.factors.len() == 10 && p.final_pass.len() == 8 {
-    wide_lane_start(bins, p.final_pass, mut a)
+    wide_lane_start(bins, p.final_pass, mut a) {}
     // Split 2 (q == 8, h == 8): a -> b.
     let (e0, e1, e2, e3) = lane_unedge(a[0], a[8], a[16], a[24])
     b[0] = e0
@@ -2927,7 +2928,7 @@ priv fn stockham_512_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [
 priv fn stockham_512_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == 64 && b.len() == 64 && output.len() == 512 && bins.len() == 257
     requires p.factors.len() == 20 && p.final_pass.len() == 16 {
-    wide_lane_start(bins, p.final_pass, mut a)
+    wide_lane_start(bins, p.final_pass, mut a) {}
     // Split 2 (q == 16, h == 16): a -> b.
     let (e0, e1, e2, e3) = lane_unedge(a[0], a[16], a[32], a[48])
     b[0] = e0
@@ -3114,7 +3115,7 @@ priv fn stockham_1024_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: 
 priv fn stockham_1024_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == 128 && b.len() == 128 && output.len() == 1024 && bins.len() == 513
     requires p.factors.len() == 42 && p.final_pass.len() == 32 {
-    wide_lane_start(bins, p.final_pass, mut a)
+    wide_lane_start(bins, p.final_pass, mut a) {}
     // Split 3 (q == 32, h == 32): a -> b.
     let (e0, e1, e2, e3) = lane_unedge(a[0], a[32], a[64], a[96])
     b[0] = e0
@@ -3327,7 +3328,7 @@ priv fn stockham_2048_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: 
 priv fn stockham_2048_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == 256 && b.len() == 256 && output.len() == 2048 && bins.len() == 1025
     requires p.factors.len() == 84 && p.final_pass.len() == 64 {
-    wide_lane_start(bins, p.final_pass, mut a)
+    wide_lane_start(bins, p.final_pass, mut a) {}
     // Split 3 (q == 64, h == 64): a -> b.
     let (e0, e1, e2, e3) = lane_unedge(a[0], a[64], a[128], a[192])
     b[0] = e0
@@ -3618,7 +3619,7 @@ priv fn wide_packed_forward(p: Packed, mut work: [Quad], input: [f32], mut bins:
 @inline(never)
 priv fn wide_packed_inverse(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f32])
     requires work.len() == p.size / 4 && work.len() == 8 * p.order.len() && p.order.len() % 64 == 0 {
-    merge(bins, p.turns, mut output)
+    merge(bins, p.turns, mut output) {}
     wide_block_open(output, p.order, mut work)
     wide_block_quarters(p, mut work)
     wide_block_output(work, p.twiddles[p.twiddles.len() - work.len() / 4..], mut output)

@@ -100,7 +100,7 @@ priv fn make_real_rader(n: u64, generator: u64) -> RealRader {
     } else {
         let p = make_smooth(width / 2)
         smooth_transform(p, impulse, mut work)
-        separate(work, p.turns, mut kernel)
+        separate(work, p.turns, mut kernel) {}
         .Packets(move p)
     }
     RealRader { plan: move plan, filter: make_filter(kernel, width), order: move keys, folded: move folded }

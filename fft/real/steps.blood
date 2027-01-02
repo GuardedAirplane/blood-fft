@@ -108,7 +108,7 @@ impl Packet for Quad {
     fn bins(x: [Complex], p: u64) -> Quad { lane_load(x, p) }
     @inline(always)
     fn transpose(x: [Quad], mut out: [Quad], at: u64, stride: u64) {
-        store_rows(x[0], x[1], x[2], x[3], mut out, at, stride)
+        store_rows(x[0], x[1], x[2], x[3], mut out, at, stride) {}
     }
     @inline(always)
     fn pieces(q: Quad) -> (Quad, Quad) { (q, q) }

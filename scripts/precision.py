@@ -346,7 +346,7 @@ def single_stockham(source: str) -> str:
 # ordinary inline function that takes a block, in every build. Some helpers take
 # an empty block in the source. These take one only in f32, where whole-register
 # kernels nest deeply. In the hand-written f32 files it is part of the source.
-EXPANDED = ("rows", "store_rows", "three", "four", "Quad.plus_scaled", "Quad.scaled_minus",
+EXPANDED = ("rows", "three", "four", "Quad.plus_scaled", "Quad.scaled_minus",
             "transform_thirty_two", "transform_sixteen", "real_close", "butterflies", "scaled_load",
             "lane_load", "lane_store", "mirror_store", "mirror_scatter", "negated_load", "pair_load",
             "whole_rows", "col_two", "col_three", "col_five", "col_seven", "join_strip", "combine_strip")

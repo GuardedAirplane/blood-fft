@@ -583,14 +583,14 @@ priv fn wide_inverse(p: Wide, mut work: [Oct], bins: [Complex], mut output: [f32
                                     scaled_bins(bins, bins.len() - 8 * j - 8, scale, true), p.turns[j], true)
         work[j] = Oct { re: low.im, im: low.re }
         if j > 0 {
-            let above = last.mirrored(high)
+            let above = last.mirrored(high) {}
             work[work.len() - j] = Oct { re: above.im, im: above.re }
         }
         last = high
     }
     let mid = output.len() / 4
     let next = oct_splat_complex(Complex { re: bins[mid].re * scale, im: -bins[mid].im * scale })
-    let above = last.mirrored(next)
+    let above = last.mirrored(next) {}
     work[work.len() / 2] = Oct { re: above.im, im: above.re }
     p.close(mut work, mut output, 8)
 }
@@ -936,7 +936,7 @@ priv fn wide_convolve(p: Wide, filter: RealFilter, mut x: [f32]) -> f32
         let high = oct_flip_phase(r.mul(oct(filter.high[i], filter.high[i + 1])).sub(w.mul(l)))
         packets[j] = Oct { re: low.im, im: low.re }
         if j > 0 {
-            let back = last.mirrored(high)
+            let back = last.mirrored(high) {}
             packets[n - j] = Oct { re: back.im, im: back.re }
         }
         last = high
@@ -946,7 +946,7 @@ priv fn wide_convolve(p: Wide, filter: RealFilter, mut x: [f32]) -> f32
     let a = low_bin(next)
     let b = filter.middle
     let mid = Complex { re: a.re * b.re - a.im * b.im, im: -(a.re * b.im + a.im * b.re) }
-    let back = last.mirrored(oct_splat_complex(mid))
+    let back = last.mirrored(oct_splat_complex(mid)) {}
     packets[n / 2] = Oct { re: back.im, im: back.re }
     p.close(mut packets[..n], mut x, 8, true)
     sum
@@ -989,7 +989,7 @@ impl Packet for Oct {
     @inline(always)
     fn backward(q: Oct) -> Oct { Oct { re: backward8(q.re), im: backward8(q.im) } }
     @inline(always)
-    fn mirror(q: Oct, next: Oct) -> Oct { q.mirrored(next) }
+    fn mirror(q: Oct, next: Oct) -> Oct { q.mirrored(next) {} }
     @inline(always)
     fn with_first(q: Oct, z: Complex) -> Oct {
         let (a, b) = q.split()
@@ -1065,8 +1065,9 @@ priv fn backward8(v: simd<f32, 8>) -> simd<f32, 8> {
 /// Lanes 0 to 7 become lane 0 of `next`, then lanes 7 to 1 of `v`. Each half
 /// turns before they change places. LLVM for x86 builds the direct form from a
 /// longer chain of shuffles.
-@inline(always)
-priv fn mirror8(v: simd<f32, 8>, next: simd<f32, 8>) -> simd<f32, 8> {
+@inline
+priv fn mirror8(v: simd<f32, 8>, next: simd<f32, 8>, here: () -> ()) -> simd<f32, 8> {
+    here()
     let p = paired_lanes(pick8(v.lane(0), v.lane(3), v.lane(2), v.lane(1), v.lane(4), v.lane(7), v.lane(6), v.lane(5)))
     let x = single_lanes(std.simd.f64x4.from_array([p.lane(2), p.lane(3), p.lane(0), p.lane(1)]))
     pick8(next.lane(0), x.lane(1), x.lane(2), x.lane(3), v.lane(4), x.lane(5), x.lane(6), x.lane(7))
@@ -1082,9 +1083,10 @@ priv fn Oct.mirrored_half(z: Oct, next: Quad) -> Oct {
 }
 
 /// See `Quad.mirrored`.
-@inline(always)
-priv fn Oct.mirrored(z: Oct, next: Oct) -> Oct {
-    Oct { re: mirror8(z.re, next.re), im: mirror8(z.im, next.im) }
+@inline
+priv fn Oct.mirrored(z: Oct, next: Oct, here: () -> ()) -> Oct {
+    here()
+    Oct { re: mirror8(z.re, next.re) {}, im: mirror8(z.im, next.im) {} }
 }
 
 /// Separate the parts of eight interleaved points.

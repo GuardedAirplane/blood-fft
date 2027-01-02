@@ -211,13 +211,14 @@ priv fn four(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
 }
 
 /// Store lane k of the four values as block at + k * stride.
-@inline(always)
-priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, stride: u64)
-    requires to.len() == 4 * stride && at < stride {
+@inline
+priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, stride: u64, here: () -> ()) {
+    here()
+    assert to.len() == 4 * stride && at < stride
     let high = to.len() - stride
     let middle = high - stride
     let low = middle - stride
-    let (p, q, r, s) = rows(a, b, c, d)
+    let (p, q, r, s) = expanded_rows(a, b, c, d) {}
     to[at] = p
     to[at + low] = q
     to[at + middle] = r
@@ -226,6 +227,14 @@ priv fn store_rows(a: Quad, b: Quad, c: Quad, d: Quad, mut to: [Quad], at: u64, 
 
 @inline(always)
 priv fn rows(a: Quad, b: Quad, c: Quad, d: Quad) -> (Quad, Quad, Quad, Quad) {
+    expanded_rows(a, b, c, d) {}
+}
+
+/// `rows` for callers so long that LLVM keeps it as a call without link-time
+/// optimization.
+@inline
+priv fn expanded_rows(a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) -> (Quad, Quad, Quad, Quad) {
+    here()
     let (r0, r1, r2, r3) = transpose(a.re, b.re, c.re, d.re) {}
     let (i0, i1, i2, i3) = transpose(a.im, b.im, c.im, d.im) {}
     (Quad { re: r0, im: i0 }, Quad { re: r1, im: i1 },
@@ -390,7 +399,7 @@ priv fn four_groups(order: [u64], mut to: [Quad], tiled: bool, load: (u64) -> (Q
         let start = order[i]
         assert start < order.len()
         let (a, b, c, d) = load(4 * start)
-        store_rows(a, b, c, d, mut to, i, order.len())
+        store_rows(a, b, c, d, mut to, i, order.len()) {}
     }
 }
 
@@ -406,8 +415,8 @@ priv fn eight_groups(order: [u64], mut to: [Quad], tiled: bool,
         assert start < order.len()
         let (even, odd) = load(4 * start)
         let (a0, a1, a2, a3, b0, b1, b2, b3) = eight_join(even, odd) {}
-        store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter)
-        store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter)
+        store_rows(a0, a1, a2, a3, mut to, 2 * i, quarter) {}
+        store_rows(b0, b1, b2, b3, mut to, 2 * i + 1, quarter) {}
     }
 }
 
@@ -563,8 +572,8 @@ priv fn transform_thirty_two(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Qua
                              w: [Factors], by_half: bool) -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad)
     requires w.len() == 2 {
     let (p, q, r, s, t, u, v, z) = eight(a, b, c, d, e, f, g, h) {}
-    let (a0, l, m, a3) = rows(p, q, r, s)
-    let (b0, j, k, b3) = rows(t, u, v, z)
+    let (a0, l, m, a3) = expanded_rows(p, q, r, s) {}
+    let (b0, j, k, b3) = expanded_rows(t, u, v, z) {}
     let (a1, a2, b1, b2) = if by_half { (m, l, k, j) } else { (l, m, j, k) }
     let (x0, x2, x4, x6) = four(a0, a1.times(w[0].b), a2.times(w[0].c), a3.times(w[0].d))
     let (x1, x3, x5, x7) = four(b0, b1.times(w[1].b), b2.times(w[1].c), b3.times(w[1].d))
@@ -1135,7 +1144,7 @@ priv fn inverse_sixteen(z: [Complex], mut x: [f64]) requires x.len() == 16 && z.
 @inline(always)
 priv fn transform_sixteen(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, by_half: bool) -> (Quad, Quad, Quad, Quad) {
     let (p, q, r, s) = four(a, b, c, d)
-    let (x0, l, m, x3) = rows(p, q, r, s)
+    let (x0, l, m, x3) = expanded_rows(p, q, r, s) {}
     let (x1, x2) = if by_half { (m, l) } else { (l, m) }
     four(x0, x1.times(w.b), x2.times(w.c), x3.times(w.d))
 }
@@ -1698,7 +1707,7 @@ priv fn spread_groups(order: [u64], mut work: [Quad], load: (u64) -> (Quad, Quad
     for block in 0..(n + 3) / 4 {
         let k = std.num.min(4 * block, n - 4)
         let (a, b, c, d) = load(k)
-        let (p, q, r, s) = rows(a, b, c, d)
+        let (p, q, r, s) = expanded_rows(a, b, c, d) {}
         work[order[k]] = p
         work[order[k + 1]] = q
         work[order[k + 2]] = r
@@ -1782,8 +1791,8 @@ priv fn seven_transform(p: Opening, mut x: [Complex], mut work: [Quad])
             Quad.gather(x, k), Quad.gather(x, k + n), Quad.gather(x, k + 2 * n),
             Quad.gather(x, k + 3 * n), Quad.gather(x, k + 4 * n),
             Quad.gather(x, k + 5 * n), Quad.gather(x, k + 6 * n)) {}
-        let (a0, a1, a2, a3) = rows(a, b, c, d)
-        let (b0, b1, b2, b3) = rows(e, f, g, quad_zero())
+        let (a0, a1, a2, a3) = expanded_rows(a, b, c, d) {}
+        let (b0, b1, b2, b3) = expanded_rows(e, f, g, quad_zero()) {}
         let at0 = p.order[k]
         let at1 = p.order[k + 1]
         let at2 = p.order[k + 2]
@@ -1854,7 +1863,7 @@ priv fn divide_four(mut x: [Quad], w: [Factors]) requires x.len() == 4 * w.len()
 priv fn inverse_rows(work: [Quad], i: u64) -> (Quad, Quad, Quad, Quad)
     requires work.len() % 4 == 0 && i < work.len() / 4 {
     let q = work.len() / 4
-    rows(work[i], work[i + q], work[i + 2 * q], work[i + 3 * q])
+    expanded_rows(work[i], work[i + q], work[i + 2 * q], work[i + 3 * q]) {}
 }
 
 /// The last transpose can target interleaved real samples or a complex

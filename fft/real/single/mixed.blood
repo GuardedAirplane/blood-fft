@@ -13,12 +13,12 @@ priv fn root_of_unity(k: u64, n: u64) -> Complex {
 }
 
 @inline(always)
-priv fn Complex.plus(a: Complex, b: Complex) -> Complex {
+fn Complex.plus(a: Complex, b: Complex) -> Complex {
     Complex { re: a.re + b.re, im: a.im + b.im }
 }
 
 @inline(always)
-priv fn Complex.minus(a: Complex, b: Complex) -> Complex {
+fn Complex.minus(a: Complex, b: Complex) -> Complex {
     Complex { re: a.re - b.re, im: a.im - b.im }
 }
 
@@ -38,7 +38,9 @@ priv fn Complex.conj(a: Complex) -> Complex { Complex { re: a.re, im: -a.im } }
 @inline(always)
 priv fn Complex.minus_i(a: Complex) -> Complex { Complex { re: a.im, im: -a.re } }
 
-priv fn quad_splat(z: Complex) -> Quad {
+@inline
+priv fn quad_splat(z: Complex, here: () -> ()) -> Quad {
+    here()
     Quad { re: std.simd.f32x4.splat(z.re), im: std.simd.f32x4.splat(z.im) }
 }
 
@@ -178,7 +180,7 @@ priv fn Mixed.new(n: u64) -> Mixed {
             for d in 1..r { turns.push(root_of_unity(k * d, width)) }
         }
         let tails: Vec<Quad> = Vec.with_capacity(turns.len())
-        for w in turns { tails.push(quad_splat(w)) }
+        for w in turns { tails.push(quad_splat(w) {}) }
         let roots: Vec<Complex> = Vec.new()
         if r >= 5 {
             for k in 1..=r / 2 {
@@ -193,11 +195,28 @@ priv fn Mixed.new(n: u64) -> Mixed {
     Mixed { order: move places, stages: move stages }
 }
 
+@inline(always)
+priv fn three_points(a: Complex, b: Complex, c: Complex) -> (Complex, Complex, Complex) {
+    let pair = b.plus(c)
+    let center = a.minus(pair.scaled(0.5))
+    let side = b.minus(c).minus_i().scaled(0.75f32.sqrt())
+    (a.plus(pair), center.plus(side), center.minus(side))
+}
+
 /// The first butterfly of each group has no rotations.
 @inline(always)
 priv fn Stage.factor(s: Stage, v: Complex, k: u64, d: u64) -> Complex {
     if k == 0 { return v }
     v.times(s.turns[(k % 4) * (s.radix - 1) + d - 1])
+}
+
+/// The sum and the turned difference of inputs d and radix - d.
+@inline(always)
+priv fn Stage.opposite(s: Stage, x: [Complex], k: u64, d: u64) -> (Complex, Complex)
+    requires d > 0 && d < s.radix && k < s.span && x.len() == s.span * s.radix {
+    let left = s.factor(x[k + d * s.span], k, d)
+    let right = s.factor(x[k + (s.radix - d) * s.span], k, s.radix - d)
+    (left.plus(right), left.minus(right).minus_i())
 }
 
 @inline(always)
@@ -213,12 +232,10 @@ priv fn Stage.butterfly(s: Stage, mut x: [Complex], k: u64)
     }
     let c = s.factor(x[k + 2 * step], k, 2)
     if s.radix == 3 {
-        let pair = b.plus(c)
-        let center = a.minus(pair.scaled(0.5))
-        let side = b.minus(c).minus_i().scaled(0.75f32.sqrt())
-        x[k] = a.plus(pair)
-        x[k + step] = center.plus(side)
-        x[k + 2 * step] = center.minus(side)
+        let (p, q, r) = three_points(a, b, c)
+        x[k] = p
+        x[k + step] = q
+        x[k + 2 * step] = r
         return
     }
     if s.radix == 4 {
@@ -233,31 +250,31 @@ priv fn Stage.butterfly(s: Stage, mut x: [Complex], k: u64)
         x[k + 3 * step] = diff.minus(turn)
         return
     }
-    // The two outputs of a conjugate pair share all real cosine products.
+    // The two outputs of a conjugate pair share all real cosine products. The
+    // sums have names, since an array would go through the stack.
     let half = s.radix / 2
-    let sums = [zero(), zero(), zero()]
-    let diffs = [zero(), zero(), zero()]
-    let dc = a
+    let (b0, d0) = s.opposite(x, k, 1)
+    let (b1, d1) = s.opposite(x, k, 2)
+    let (b2, d2) = if s.radix == 7 { s.opposite(x, k, 3) } else { (zero(), zero()) }
+    let dc = a.plus(b0).plus(b1)
+    x[k] = if s.radix == 7 { dc.plus(b2) } else { dc }
     for j in 0..half {
-        let d = j + 1
-        let left = s.factor(x[k + d * step], k, d)
-        let right = s.factor(x[k + (s.radix - d) * step], k, s.radix - d)
-        sums[j] = left.plus(right)
-        diffs[j] = left.minus(right).minus_i()
-        dc = dc.plus(sums[j])
-    }
-    x[k] = dc
-    for j in 0..half {
-        let center = a
-        let side = zero()
-        for t in 0..half {
-            let w = s.roots[j * half + t]
-            center = center.plus(sums[t].scaled(w.re))
-            side = side.minus(diffs[t].scaled(w.im))
+        let w = s.roots[j * half..(j + 1) * half]
+        let center = a.plus(b0.scaled(w[0].re)).plus(b1.scaled(w[1].re))
+        let side = zero().minus(d0.scaled(w[0].im)).minus(d1.scaled(w[1].im))
+        if s.radix == 7 {
+            center = center.plus(b2.scaled(w[2].re))
+            side = side.minus(d2.scaled(w[2].im))
         }
         x[k + (j + 1) * step] = center.plus(side)
         x[k + (s.radix - 1 - j) * step] = center.minus(side)
     }
+}
+
+@inline(always)
+priv fn put_pair(a: Complex, b: Complex, j: u64, mut out: [Complex]) {
+    out[j] = a.plus(b)
+    out[j + 1] = a.minus(b)
 }
 
 /// Read the input in sequence and write each opening butterfly to its place.
@@ -272,8 +289,8 @@ priv fn permute(order: [u64], input: [Complex], mut out: [Complex])
             let k = 4 * block
             let (a, b, c, d) = four(
                 Quad.gather(input, k), Quad.gather(input, k + q), Quad.gather(input, k + 2 * q), Quad.gather(input, k + 3 * q),
-            )
-            let (y0, y1, y2, y3) = rows(a, b, c, d)
+            ) {}
+            let (y0, y1, y2, y3) = rows(a, b, c, d) {}
             Quad.scatter(y0, mut out, 4 * order[k])
             Quad.scatter(y1, mut out, 4 * order[k + 1])
             Quad.scatter(y2, mut out, 4 * order[k + 2])
@@ -292,36 +309,109 @@ priv fn permute(order: [u64], input: [Complex], mut out: [Complex])
             out[j + 3] = diff.minus(turn)
         }
     } else if input.len() == 2 * q {
-        for k in 0..q {
-            let j = 2 * order[k]
-            out[j] = input[k].plus(input[k + q])
-            out[j + 1] = input[k].minus(input[k + q])
+        let k = 0u64
+        while k + 4 <= q {
+            let (a, b, at) = (input[k..k + 4], input[k + q..k + q + 4], order[k..k + 4])
+            for i in 0..4 { put_pair(a[i], b[i], 2 * at[i], mut out) }
+            k += 4
         }
-    } else {
-        assert input.len() == q
-        for k in 0..q { out[order[k]] = input[k] }
-    }
+        for i in k..q { put_pair(input[i], input[i + q], 2 * order[i], mut out) }
+    } else { put_in_order(input, order, mut out) }
 }
 
+/// Three, five or seven points are one butterfly. It can stay in place, and
+/// without the vector passes it needs a much smaller frame.
+@inline(never)
+priv fn Stage.single(s: Stage, mut line: [Complex]) requires line.len() == s.radix && s.span == 1 {
+    s.butterfly(mut line, 0)
+}
+
+/// Nine points, with every butterfly written out. Nothing but the row itself
+/// is stored, and the results match `run` bit for bit.
+@inline(never)
+priv fn Mixed.nine(p: Mixed, mut line: [Complex]) requires line.len() == 9 && p.stages.len() == 2 {
+    let w = p.stages[1].turns[2..6]
+    let (a0, a1, a2) = three_points(line[0], line[3], line[6])
+    let (b0, b1, b2) = three_points(line[1], line[4], line[7])
+    let (c0, c1, c2) = three_points(line[2], line[5], line[8])
+    let (x0, x3, x6) = three_points(a0, b0, c0)
+    let (x1, x4, x7) = three_points(a1, b1.times(w[0]), c1.times(w[1]))
+    let (x2, x5, x8) = three_points(a2, b2.times(w[2]), c2.times(w[3]))
+    line[0] = x0
+    line[1] = x1
+    line[2] = x2
+    line[3] = x3
+    line[4] = x4
+    line[5] = x5
+    line[6] = x6
+    line[7] = x7
+    line[8] = x8
+}
+
+/// Eight points in registers. The results match `run` bit for bit.
+@inline(never)
+priv fn Mixed.eight(p: Mixed, mut line: [Complex]) requires line.len() == 8 && p.stages.len() == 1 {
+    let even = four_bins(line[0], line[2], line[4], line[6])
+    let odd = four_bins(line[1], line[3], line[5], line[7]).times(p.stages[0].vectors[0])
+    even.plus(odd).scatter(mut line, 0)
+    even.minus(odd).scatter(mut line, 4)
+}
+
+@inline(never)
+priv fn Mixed.six(p: Mixed, mut line: [Complex]) requires line.len() == 6 && p.stages.len() == 1 {
+    let w = p.stages[0].turns[2..4]
+    let (a, b, c) = (line[0], line[1], line[2])
+    let (d, e, f) = (line[3], line[4], line[5])
+    let (x0, x2, x4) = three_points(a.plus(d), b.plus(e), c.plus(f))
+    let (x1, x3, x5) = three_points(a.minus(d), b.minus(e).times(w[0]), c.minus(f).times(w[1]))
+    line[0] = x0
+    line[1] = x1
+    line[2] = x2
+    line[3] = x3
+    line[4] = x4
+    line[5] = x5
+}
+
+@inline(never)
+priv fn Mixed.twelve(p: Mixed, mut line: [Complex]) requires line.len() == 12 && p.stages.len() == 1 {
+    let w = p.stages[0].vectors[..2]
+    let a = four_bins(line[0], line[3], line[6], line[9])
+    let b = four_bins(line[1], line[4], line[7], line[10]).times(w[0])
+    let c = four_bins(line[2], line[5], line[8], line[11]).times(w[1])
+    let (x, y, z) = three(a, b, c) {}
+    x.scatter(mut line, 0)
+    y.scatter(mut line, 4)
+    z.scatter(mut line, 8)
+}
+
+/// Write out the shortest rows. A general pass would copy the row twice and
+/// keep the registers of every vector pass.
+@inline(always)
+priv fn Mixed.short(p: Mixed, mut line: [Complex]) -> bool {
+    match line.len() {
+        1 | 2 | 4 => smallest_complex(mut line)
+        3 | 5 | 7 => p.stages[0].single(mut line)
+        6 => p.six(mut line)
+        8 => p.eight(mut line)
+        9 => p.nine(mut line)
+        12 => p.twelve(mut line)
+        _ => { return false }
+    }
+    true
+}
+
+// Inlined into several callers, this would keep LLVM from inlining its passes.
+@inline(never)
 priv fn Mixed.run(p: Mixed, input: [Complex], mut out: [Complex]) requires input.len() == out.len() {
     permute(p.order, input, mut out)
     for stage in p.stages {
         let width = stage.span * stage.radix
         let tail = stage.span - stage.span % 4
-        if tail > 0 {
-            let start = 0u64
-            while start < out.len() {
-                vector_stage(mut out[start..start + width], stage.radix, stage.span, stage.vectors)
-                start += width
-            }
-        }
+        if tail > 0 { vector_stage(mut out, stage.radix, stage.span, stage.vectors) }
         if tail == stage.span { continue }
         // Fill the lanes from four groups. Fewer than four can remain.
         let start = 0u64
-        while start + 4 * width <= out.len() {
-            vector_tails(mut out[start..start + 4 * width], stage.radix, stage.span, stage.tails)
-            start += 4 * width
-        }
+        if 4 * width <= out.len() { start = vector_tails(mut out, stage.radix, stage.span, stage.tails) }
         while start < out.len() {
             for k in tail..stage.span { stage.butterfly(mut out[start..start + width], k) }
             start += width
@@ -409,7 +499,7 @@ priv fn short_table(n: u64, real: bool = false) -> Vec<Quad> requires n > 0 && n
 priv fn accumulate_pair(q: Quad, w: Quad, a: f32, b: f32) -> Quad {
     let u = std.simd.f32x4.splat(a)
     let v = std.simd.f32x4.splat(b)
-    if fft.split_products() { return Quad { re: q.re + u * w.re, im: q.im + v * w.im } }
+    if fft.SPLIT_PRODUCTS { return Quad { re: q.re + u * w.re, im: q.im + v * w.im } }
     Quad { re: std.simd.f32x4.fma(u, w.re, q.re), im: std.simd.f32x4.fma(v, w.im, q.im) }
 }
 
@@ -422,65 +512,212 @@ priv fn endpoints(a: f32, b: f32) -> Quad {
     Quad { re: pick(sum, diff, sum, diff), im: std.simd.f32x4.splat(0.0) }
 }
 
+/// Write one to four bins. Named lanes stay in registers, where a loop over
+/// them would go through the stack.
+@inline(always)
+priv fn short_bins(q: Quad, mut z: [Complex], at: u64) requires at < z.len() {
+    let left = z.len() - at
+    if left >= 4 { return q.scatter(mut z, at) }
+    let bins = [zero(); 4]
+    q.scatter(mut bins, 0)
+    z[at] = bins[0]
+    if left > 1 { z[at + 1] = bins[1] }
+    if left > 2 { z[at + 2] = bins[2] }
+}
+
+/// Rows of up to 15 samples need at most two packets of bins. Each kernel
+/// keeps its own frame, whatever the caller is.
+@inline(always)
 priv fn short_forward(table: [Quad], x: [f32], mut z: [Complex])
     requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1
     requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
+    if x.len() > 15 { short_blocks_forward(table, x, mut z) } else { short_block_forward(table, x, mut z) }
+}
+
+@inline(never)
+priv fn short_block_forward(table: [Quad], x: [f32], mut z: [Complex])
+    requires x.len() > 0 && x.len() <= 15 && z.len() == x.len() / 2 + 1
+    requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
+    let first = short_ends_forward(x)
+    short_rest_forward(table, first, x, mut z, 0)
+    short_real_end(x.len(), mut z)
+}
+
+/// Each sum waits for the previous addition. Four packets in one pass fill
+/// that time, and longer rows need only half as many passes.
+@inline(never)
+priv fn short_blocks_forward(table: [Quad], x: [f32], mut z: [Complex])
+    requires x.len() > 15 && x.len() <= 63 && z.len() == x.len() / 2 + 1
+    requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
     let h = (x.len() - 1) / 2
-    let even = x.len() % 2 == 0
-    let first = endpoints(x[0], if even { x[x.len() / 2] } else { 0.0 })
-    for i in 0..x.len() / 16 + 1 {
-        let base = 8 * i
-        let pair = base + 4 < z.len()
-        let w = table[2 * i * h..(2 * i + 1) * h]
-        let v = table[(2 * i + 1) * h..(2 * i + 2) * h]
+    let first = short_ends_forward(x)
+    let at = 0u64
+    while at + 8 < z.len() {
+        let w = table[at / 4 * h..(at / 4 + 4) * h]
+        let w0 = w[..h]
+        let w1 = w[h..2 * h]
+        let w2 = w[2 * h..3 * h]
+        let w3 = w[3 * h..]
         let q = first
+        let r = first
+        let s = first
         let t = first
         for j in 0..h {
             let a = x[j + 1]
             let b = x[x.len() - 1 - j]
-            q = accumulate_pair(q, w[j], a + b, a - b)
-            t = accumulate_pair(t, v[j], a + b, a - b)
+            q = accumulate_pair(q, w0[j], a + b, a - b)
+            r = accumulate_pair(r, w1[j], a + b, a - b)
+            s = accumulate_pair(s, w2[j], a + b, a - b)
+            t = accumulate_pair(t, w3[j], a + b, a - b)
         }
-        if pair { q.scatter(mut z, base) }
-        let tail = if pair { t } else { q }
-        let at = if pair { base + 4 } else { base }
-        for lane in 0..std.num.min(4u64, z.len() - at) {
-            z[at + lane] = Complex { re: tail.re.lane(lane), im: tail.im.lane(lane) }
-        }
+        opening_bins(q, at).scatter(mut z, at)
+        r.scatter(mut z, at + 4)
+        short_bins(s, mut z, at + 8)
+        if at + 12 < z.len() { short_bins(t, mut z, at + 12) }
+        at += 16
     }
-    z[0].im = 0.0
-    if even { z[z.len() - 1].im = 0.0 }
+    if at < z.len() { short_rest_forward(table[at / 4 * h..], first, x, mut z, at) }
+    short_real_end(x.len(), mut z)
 }
 
+@inline(always)
+priv fn short_ends_forward(x: [f32]) -> Quad requires !x.is_empty() {
+    endpoints(x[0], if x.len() % 2 == 0 { x[x.len() / 2] } else { 0.0 })
+}
+
+/// The first bin is real. Clear its lane before the store, since a later load
+/// of several bins would have to wait for a separate write.
+@inline(always)
+priv fn opening_bins(q: Quad, at: u64) -> Quad {
+    if at > 0 { return q }
+    Quad { re: q.re, im: pick(0.0, q.im.lane(1), q.im.lane(2), q.im.lane(3)) }
+}
+
+/// So is the last bin of an even row.
+@inline(always)
+priv fn short_real_end(n: u64, mut z: [Complex]) requires n > 0 && z.len() == n / 2 + 1 {
+    if n % 2 == 0 { z[z.len() - 1].im = 0.0 }
+}
+
+/// The last one to eight bins.
+@inline(always)
+priv fn short_rest_forward(w: [Quad], first: Quad, x: [f32], mut z: [Complex], at: u64)
+    requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1 && w.len() == 2 * ((x.len() - 1) / 2)
+    requires at % 8 == 0 && at < z.len() && z.len() <= at + 8 {
+    let h = (x.len() - 1) / 2
+    let q = first
+    let t = first
+    if z.len() > at + 4 {
+        for j in 0..h {
+            let a = x[j + 1]
+            let b = x[x.len() - 1 - j]
+            q = accumulate_pair(q, w[j], a + b, a - b)
+            t = accumulate_pair(t, w[h + j], a + b, a - b)
+        }
+        opening_bins(q, at).scatter(mut z, at)
+        short_bins(t, mut z, at + 4)
+    } else {
+        for j in 0..h {
+            let a = x[j + 1]
+            let b = x[x.len() - 1 - j]
+            q = accumulate_pair(q, w[j], a + b, a - b)
+        }
+        short_bins(opening_bins(q, at), mut z, at)
+    }
+}
+
+@inline(always)
 priv fn short_inverse(table: [Quad], z: [Complex], mut x: [f32])
     requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1
     requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
-    let h = (x.len() - 1) / 2
+    if x.len() > 15 { short_blocks_inverse(table, z, mut x) } else { short_block_inverse(table, z, mut x) }
+}
+
+/// Normalize before summing. A finite impulse can have a spectrum whose
+/// unscaled DC sum would overflow the accumulator.
+@inline(always)
+priv fn scaled_endpoints(scale: f32, z: [Complex], n: u64) -> Quad requires n > 0 && z.len() == n / 2 + 1 {
+    endpoints(scale * z[0].re, if n % 2 == 0 { scale * z[n / 2].re } else { 0.0 })
+}
+
+@inline(never)
+priv fn short_block_inverse(table: [Quad], z: [Complex], mut x: [f32])
+    requires x.len() > 0 && x.len() <= 15 && z.len() == x.len() / 2 + 1
+    requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
     if x.len() == 1 {
         x[0] = z[0].re
         return
     }
-    // Normalize before summing. A finite impulse can have a spectrum
-    // whose unscaled DC sum would overflow the accumulator.
+    let scale = 1.0 / x.len().to_f32()
+    let first = scaled_endpoints(scale, z, x.len())
+    short_rest_inverse(table, first, 2.0 * scale, z, mut x, 0)
+}
+
+@inline(never)
+priv fn short_blocks_inverse(table: [Quad], z: [Complex], mut x: [f32])
+    requires x.len() > 15 && x.len() <= 63 && z.len() == x.len() / 2 + 1
+    requires table.len() == 2 * (x.len() / 16 + 1) * ((x.len() - 1) / 2) {
+    let h = (x.len() - 1) / 2
     let scale = 1.0 / x.len().to_f32()
     let paired = 2.0 * scale
-    let first = endpoints(scale * z[0].re, if x.len() % 2 == 0 { scale * z[x.len() / 2].re } else { 0.0 })
-    for i in 0..x.len() / 16 + 1 {
-        let base = 8 * i
-        let pair = base + 4 < z.len()
-        let w = table[2 * i * h..(2 * i + 1) * h]
-        let v = table[(2 * i + 1) * h..(2 * i + 2) * h]
+    let first = scaled_endpoints(scale, z, x.len())
+    let at = 0u64
+    while at + 8 < z.len() {
+        let w = table[at / 4 * h..(at / 4 + 4) * h]
+        let w0 = w[..h]
+        let w1 = w[h..2 * h]
+        let w2 = w[2 * h..3 * h]
+        let w3 = w[3 * h..]
         let q = first
+        let r = first
+        let s = first
         let t = first
         for j in 0..h {
             let re = paired * z[j + 1].re
             let im = paired * z[j + 1].im
-            q = accumulate_pair(q, w[j], re, im)
-            t = accumulate_pair(t, v[j], re, im)
+            q = accumulate_pair(q, w0[j], re, im)
+            r = accumulate_pair(r, w1[j], re, im)
+            s = accumulate_pair(s, w2[j], re, im)
+            t = accumulate_pair(t, w3[j], re, im)
         }
-        short_store(q, base, mut x)
-        if pair { short_store(t, base + 4, mut x) }
+        short_store(q, at, mut x)
+        short_store(r, at + 4, mut x)
+        short_store(s, at + 8, mut x)
+        if at + 12 < z.len() { short_store(t, at + 12, mut x) }
+        at += 16
     }
+    if at < z.len() { short_rest_inverse(table[at / 4 * h..], first, paired, z, mut x, at) }
+}
+
+/// The samples that pair with the last one to eight bins.
+@inline(always)
+priv fn short_rest_inverse(w: [Quad], first: Quad, paired: f32, z: [Complex], mut x: [f32], at: u64)
+    requires x.len() > 0 && x.len() <= 63 && z.len() == x.len() / 2 + 1 && w.len() == 2 * ((x.len() - 1) / 2)
+    requires at % 8 == 0 && at < z.len() && z.len() <= at + 8 {
+    let h = (x.len() - 1) / 2
+    let q = first
+    let t = first
+    if z.len() > at + 4 {
+        for j in 0..h {
+            let re = paired * z[j + 1].re
+            let im = paired * z[j + 1].im
+            q = accumulate_pair(q, w[j], re, im)
+            t = accumulate_pair(t, w[h + j], re, im)
+        }
+        short_store(q, at, mut x)
+        short_store(t, at + 4, mut x)
+    } else {
+        for j in 0..h { q = accumulate_pair(q, w[j], paired * z[j + 1].re, paired * z[j + 1].im) }
+        short_store(q, at, mut x)
+    }
+}
+
+/// Write sample k and its mirror, if the row has them.
+@inline(always)
+priv fn short_ends(low: f32, high: f32, k: u64, mut x: [f32]) requires x.len() > 0 && x.len() <= 63 && k <= 66 {
+    if k > x.len() / 2 { return }
+    x[k] = low
+    if k > 0 && k < x.len() - k { x[x.len() - k] = high }
 }
 
 @inline(always)
@@ -496,34 +733,53 @@ priv fn short_store(q: Quad, base: u64, mut x: [f32])
         x[x.len() - base - 3] = high.lane(3)
         return
     }
-    for lane in 0..std.num.min(4u64, x.len() / 2 + 1 - base) {
-        let k = base + lane
-        x[k] = low.lane(lane)
-        if k > 0 && k < x.len() - k { x[x.len() - k] = high.lane(lane) }
-    }
+    short_ends(low.lane(0), high.lane(0), base, mut x)
+    short_ends(low.lane(1), high.lane(1), base + 1, mut x)
+    short_ends(low.lane(2), high.lane(2), base + 2, mut x)
+    short_ends(low.lane(3), high.lane(3), base + 3, mut x)
 }
 
-priv fn short_complex(table: [Quad], x: [Complex], mut out: [Complex])
-    requires x.len() > 0 && x.len() % 2 == 1 && out.len() == x.len() {
+/// Every sum stays in a packet until all of them are ready, so the row can be
+/// written in place.
+priv fn short_complex(table: [Quad], mut x: [Complex]) requires x.len() > 0 && x.len() <= 31 && x.len() % 2 == 1 {
     let h = x.len() / 2
-    for i in 0..h / 4 + 1 {
+    let blocks = h / 4 + 1
+    let res = [quad_zero(); 4]
+    let ims = [quad_zero(); 4]
+    for i in 0..blocks {
         let w = table[i * h..i * h + h]
-        let re = quad_splat(Complex { re: x[0].re, im: 0.0 })
-        let im = quad_splat(Complex { re: x[0].im, im: 0.0 })
+        let (front, back) = (x[1..h + 1], x[h + 1..h + 1 + h])
+        let re = quad_splat(Complex { re: x[0].re, im: 0.0 }) {}
+        let im = quad_splat(Complex { re: x[0].im, im: 0.0 }) {}
         for j in 0..h {
-            let a = x[j + 1]
-            let b = x[x.len() - 1 - j]
+            let a = front[j]
+            let b = back[h - 1 - j]
             re = accumulate_pair(re, w[j], a.re + b.re, a.re - b.re)
             im = accumulate_pair(im, w[j], a.im + b.im, a.im - b.im)
         }
-        let a = Quad { re: re.re, im: im.re }
-        let b = Quad { re: -im.im, im: re.im }
-        let (lo, hi) = sum_diff(a, b)
-        for lane in 0..std.num.min(4u64, h + 1 - 4 * i) {
-            let k = 4 * i + lane
-            out[k] = Complex { re: lo.re.lane(lane), im: lo.im.lane(lane) }
-            if k > 0 { out[x.len() - k] = Complex { re: hi.re.lane(lane), im: hi.im.lane(lane) } }
+        res[i] = re
+        ims[i] = im
+    }
+    for i in 0..blocks {
+        let (re, im) = (res[i], ims[i])
+        let (lo, hi) = sum_diff(Quad { re: re.re, im: im.re }, Quad { re: -im.im, im: re.im }) {}
+        let k = 4 * i
+        let top = x.len() - k
+        if fft.plain_loads() && k > 0 && k + 3 <= h {
+            // Apple cores pass whole packets on to the next load much sooner.
+            lo.scatter(mut x, k)
+            hi.reversed().scatter(mut x, top - 3)
+            continue
         }
+        short_bins(lo, mut x[..h + 1], k)
+        // Split into bins first. LLVM can merge conditional lane stores into
+        // one with a variable lane, which goes through the stack.
+        let high = [zero(); 4]
+        hi.scatter(mut high, 0)
+        if k > 0 { x[top] = high[0] }
+        if k + 1 <= h { x[top - 1] = high[1] }
+        if k + 2 <= h { x[top - 2] = high[2] }
+        if k + 3 <= h { x[top - 3] = high[3] }
     }
 }
 
@@ -541,6 +797,30 @@ priv struct Axis {
 
 priv fn axis_width(a: Axis) -> u64 { std.num.max(a.n, a.m) }
 
+/// Four points as one packet, which a caller can store and load as a whole.
+@inline(always)
+priv fn four_bins(a: Complex, b: Complex, c: Complex, d: Complex) -> Quad {
+    let even = a.plus(c)
+    let odd = b.plus(d)
+    let diff = a.minus(c)
+    let turn = b.minus(d).minus_i()
+    let (x0, x1, x2, x3) = (even.plus(odd), diff.plus(turn), even.minus(odd), diff.minus(turn))
+    Quad { re: pick(x0.re, x1.re, x2.re, x3.re), im: pick(x0.im, x1.im, x2.im, x3.im) }
+}
+
+/// Lengths 1, 2 and 4 are an opening butterfly alone. In place, it needs no
+/// scratch. The sums are those of `permute`.
+@inline(always)
+priv fn smallest_complex(mut line: [Complex]) {
+    if line.len() == 2 {
+        let (a, b) = (line[0], line[1])
+        line[0] = a.plus(b)
+        line[1] = a.minus(b)
+    } else if line.len() == 4 {
+        four_bins(line[0], line[1], line[2], line[3]).scatter(mut line, 0)
+    }
+}
+
 priv fn Network.run(fft: Network, mut line: [Complex], mut work: Scratch) {
     match fft {
         .Wide(p) => wide_complex(p, mut work.octs[..line.len() / 8], mut line)
@@ -548,14 +828,12 @@ priv fn Network.run(fft: Network, mut line: [Complex], mut work: Scratch) {
             packet_transform(p, line, mut work.packets[..line.len() / 4])
             for k in 0..line.len() / 4 { work.packets[k].scatter(mut line, 4 * k) }
         }
-        .Short(w) => {
-            short_complex(w, line, mut work.scalar[..line.len()])
-            for j in 0..line.len() { line[j] = work.scalar[j] }
-        }
+        .Short(w) => short_complex(w, mut line)
         .Odd(p) => odd_transform(p, mut line, mut work.packets[..opening_space(p)])
         .Sevens(p) => seven_transform(p, mut line, mut work.packets[..2 * (line.len() / 7)])
         .Binary(p) => packed_complex(p, mut line, mut work.packets[..line.len() / 4])
         .Smooth(p) => {
+            if line.len() <= 12 && p.short(mut line) { return }
             p.run(line, mut work.scalar[..line.len()])
             for j in 0..line.len() { line[j] = work.scalar[j] }
         }
@@ -581,11 +859,11 @@ priv fn packet_width(required: u64, packed_real: bool = false) -> u64 {
 
 priv fn packet_transform(p: SmoothPlan, line: [Complex], mut work: [Quad], inverse: bool = false) {
     if p.final.is_empty() {
-        spread_four(p.order, [], line, mut work, inverse)
+        spread_complex(p.order, line, mut work, inverse)
         packet_passes(p.stages, mut work)
         return
     }
-    visit_groups(p.order, mut work, [], line, false, inverse)
+    open_complex(p.order, line, mut work, inverse)
     packet_passes(p.stages, mut work)
     join(mut work, p.final)
 }
@@ -656,30 +934,52 @@ priv fn general_axis(n: u64, method: Kernel, cpu: fft.Cpu) -> Axis {
 
 /// The backward FFT is a conjugated forward FFT. Its normalization is
 /// already in the precomputed kernel. The caller fuses the last conjugate.
-priv fn finish_convolution(fft: Network, kernel: [Complex], mut line: [Complex], mut work: Scratch)
+priv fn finish_convolution(network: Network, kernel: [Complex], mut line: [Complex], mut work: Scratch)
     requires line.len() == kernel.len() {
     for j in 0..line.len() { line[j] = line[j].times(kernel[j]).conj() }
-    fft.run(mut line, mut work)
+    network.run(mut line, mut work)
 }
 
+@inline(never)
 priv fn rader_convolution(a: Axis, mut line: [Complex], mut scratch: Scratch)
     requires a.order.len() + 1 == line.len() && a.m == a.order.len() && a.m <= scratch.scalar.len() {
     let base = line[0]
-    for j in 0..a.m {
-        let v = line[a.order[j]]
-        let reverse = if j == 0 { 0u64 } else { a.m - j }
-        scratch.scalar[reverse] = v
-    }
+    take_back(line, a.order, mut scratch.scalar[..a.m])
     // The order buffer is free while the two packet transforms run.
-    for j in 0..a.m { line[j] = scratch.scalar[j] }
+    copy_entries(scratch.scalar[..a.m], mut line[..a.m])
     a.fft.run(mut line[..a.m], mut scratch)
     // The first FFT sums every nonzero index in a butterfly tree. Capture
     // that sum before multiplying by the kernel, avoiding a long serial sum.
     let dc = base.plus(line[0])
     finish_convolution(a.fft, a.kernel, mut line[..a.m], mut scratch)
-    for j in 0..a.m { scratch.scalar[j] = base.plus(line[j].conj()) }
+    add_conjugates(base, line[..a.m], mut scratch.scalar[..a.m])
     line[0] = dc
-    for j in 0..a.m { line[a.order[j]] = scratch.scalar[j] }
+    put_in_order(scratch.scalar[..a.m], a.order, mut line)
+}
+
+/// Four entries per step, so that the processor can predict when these loops end.
+@inline(always)
+priv fn copy_entries(src: [Complex], mut dst: [Complex]) requires src.len() == dst.len() {
+    let j = 0u64
+    while j + 4 <= src.len() {
+        let from = src[j..j + 4]
+        for i in 0..4 { dst[j + i] = from[i] }
+        j += 4
+    }
+    for i in j..src.len() { dst[i] = src[i] }
+}
+
+@inline(always)
+priv fn add_conjugates(base: Complex, src: [Complex], mut dst: [Complex]) requires src.len() == dst.len() {
+    // Whole bins: LLVM would load and store the two halves apart.
+    let (start, turn) = (bin_lanes(base), duo(1.0, -1.0))
+    let j = 0u64
+    while j + 4 <= src.len() {
+        let from = src[j..j + 4]
+        for i in 0..4 { dst[j + i] = lane_bin(start + bin_lanes(from[i]) * turn) }
+        j += 4
+    }
+    for i in j..src.len() { dst[i] = base.plus(src[i].conj()) }
 }
 
 @inline(always)
@@ -693,7 +993,7 @@ priv fn multiply_kernel(kernel: [Complex], mut work: [Quad], adjoint: bool, mut 
                     let u = v.times(w)
                     Quad { re: u.re, im: -u.im }
                 }
-        if to.is_empty() { work[j] = z } else { z.scatter(mut to, 4 * j) }
+        if to.is_empty() { work[j] = z } else { z.store_pairs(mut to, 4 * j) {} }
     }
 }
 
@@ -707,10 +1007,11 @@ priv fn pad_chirp(mut line: [Complex], inputs: u64) -> bool requires inputs <= l
     padded
 }
 
+@inline(never)
 priv fn chirp_open(order: [u64], mut work: [Quad], mut line: [Complex], inputs: u64)
     requires inputs <= line.len() && line.len() == 4 * work.len() {
-    if pad_chirp(mut line, inputs) { visit_groups(order, mut work, [], line, false, false, true) }
-    else { visit_groups(order, mut work, [], line, false) }
+    if pad_chirp(mut line, inputs) { open_padded_complex(order, line, mut work) }
+    else { open_complex(order, line, mut work, false) }
 }
 
 /// A rectangular transform and its adjoint exchange the two live
@@ -759,15 +1060,65 @@ priv fn chirp_product(a: Axis, mut line: [Complex], mut scratch: Scratch,
     a.fft.run(mut line, mut scratch)
 }
 
+/// In f32 on x86, one register holds two whole bins. Given separate parts,
+/// LLVM there loads and stores every number alone.
+@inline(always)
+priv fn whole_bins() -> bool { std.mem.size_of<f32>() == 8 && !fft.plain_loads() && !fft.SPLIT_PRODUCTS }
+
+@inline(always)
+priv fn two_bins(z: [Complex], k: u64) -> simd<f32, 4> requires k + 1 < z.len() {
+    pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+}
+
+@inline(always)
+priv fn store_two_pairs(u: simd<f32, 4>, v: simd<f32, 4>, mut z: [Complex], k: u64) requires k + 4 <= z.len() {
+    z[k] = Complex { re: u.lane(0), im: u.lane(1) }
+    z[k + 1] = Complex { re: u.lane(2), im: u.lane(3) }
+    z[k + 2] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[k + 3] = Complex { re: v.lane(2), im: v.lane(3) }
+}
+
+/// The real and the imaginary parts of w, each twice, and z with its parts
+/// exchanged. The product is z re ± swapped im.
+@inline(always)
+priv fn bin_factors(z: simd<f32, 4>, w: simd<f32, 4>) -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    (pick(w.lane(0), w.lane(0), w.lane(2), w.lane(2)), pick(w.lane(1), w.lane(1), w.lane(3), w.lane(3)),
+     pick(z.lane(1), z.lane(0), z.lane(3), z.lane(2)))
+}
+
+/// Two bins, or their conjugates, times w. This rounds like `Quad.times`.
+@inline(always)
+priv fn turn_bins(z: simd<f32, 4>, w: simd<f32, 4>, conjugate: bool) -> simd<f32, 4> {
+    let (re, im, swapped) = bin_factors(z, w)
+    if conjugate { std.simd.f32x4.fma(swapped, im, z * re * pick(1.0, -1.0, 1.0, -1.0)) }
+    else { std.simd.f32x4.fma(swapped, im * pick(-1.0, 1.0, -1.0, 1.0), z * re) }
+}
+
+/// Turn whole groups of four bins.
+@inline
+priv fn turn_line(mut line: [Complex], w: [Complex], conjugate: bool, load: ([Complex], u64) -> (simd<f32, 4>, simd<f32, 4>)) {
+    assert line.len() == w.len()
+    for block in 0..w.len() / 4 {
+        let j = 4 * block
+        let (a, b) = load(line, j)
+        store_two_pairs(turn_bins(a, two_bins(w, j), conjugate), turn_bins(b, two_bins(w, j + 2), conjugate), mut line, j)
+    }
+}
+
 /// Pair the phase rotation with the real input load on even rows.
 /// Other callers already have a complex line, possibly conjugated.
 priv fn rotate_chirp(mut line: [Complex], w: [Complex], input: [f32], after: bool)
     requires line.len() == w.len() && (input.is_empty() || input.len() == 2 * w.len()) {
-    for block in 0..w.len() / 4 {
+    if whole_bins() {
+        if after { turn_line(mut line, w, true) { line, k => (two_bins(line, k), two_bins(line, k + 2)) } }
+        else if input.is_empty() { turn_line(mut line, w, false) { line, k => (two_bins(line, k), two_bins(line, k + 2)) } }
+        else { turn_line(mut line, w, false) { _, k => (std.simd.f32x4.load_slice(input, 2 * k), std.simd.f32x4.load_slice(input, 2 * k + 4)) } }
+    }
+    for block in (if whole_bins() { w.len() / 4 } else { 0 })..w.len() / 4 {
         let j = 4 * block
         let z = read_group(input, line, j)
         if after { z.im = -z.im }
-        z.times(Quad.gather(w, j)).scatter(mut line, j)
+        z.times(Quad.gather(w, j)).store_pairs(mut line, j) {}
     }
     for j in w.len() - w.len() % 4..w.len() {
         let z = if input.is_empty() { line[j] } else { Complex { re: input[2 * j], im: input[2 * j + 1] } }
@@ -783,19 +1134,37 @@ priv fn bluestein(a: Axis, mut line: [Complex], mut scratch: Scratch, input: [f3
     rotate_chirp(mut line[..n], a.chirp, [], true)
 }
 
+/// Conjugation changes half of each bin, and LLVM would store that half alone.
+/// A short transform would then wait to load the whole bin.
+@inline(always)
+priv fn conjugate(mut line: [Complex]) {
+    if std.mem.size_of<f32>() == 4 {
+        for k in 0..line.len() { line[k] = line[k].conj() }
+        return
+    }
+    for k in 0..line.len() { line[k] = lane_bin(bin_lanes(line[k]) * duo(1.0, -1.0)) }
+}
+
+/// On an exact slice LLVM needs no bounds checks and can use vectors.
+@inline(always)
+priv fn close_inverse(mut line: [Complex], scale: f32) {
+    if std.mem.size_of<f32>() == 4 { for k in 0..line.len() { line[k] = line[k].conj().scaled(scale) } }
+    else { for k in 0..line.len() { line[k] = lane_bin(bin_lanes(line[k]) * duo(scale, -scale)) } }
+}
+
 priv fn run_axis(a: Axis, mut line: [Complex], mut scratch: Scratch, inverse: bool)
     requires line.len() == axis_width(a) && a.n <= line.len() {
     let n = a.n
     assert n <= line.len() && n > 0
     if inverse {
-        for k in 0..n { line[k] = line[k].conj() }
+        conjugate(mut line[..n])
     }
     if a.m == n { a.fft.run(mut line, mut scratch) }
     else if a.m < n { rader_convolution(a, mut line, mut scratch) }
     else { bluestein(a, mut line, mut scratch, []) }
     if inverse {
         let scale = 1.0 / n.to_f32()
-        for k in 0..n { line[k] = line[k].conj().scaled(scale) }
+        close_inverse(mut line[..n], scale)
     }
 }
 
@@ -859,19 +1228,29 @@ priv fn unpack_even(line: [Complex], phases: [Complex], lanes: [Quad], mut z: [C
         let k = 4 * j + 1
         let a = Quad.scaled(Quad.gather(line, k), half)
         let b = Quad.scaled(Quad.reversed(Quad.gather(line, m - k - 3)), half)
-        let (low, high) = mix(a, b, lanes[j])
-        Quad.scatter(low, mut z, k)
-        Quad.scatter(Quad.reversed(high), mut z, m - k - 3)
+        let (low, high) = mix(a, b, lanes[j]) {}
+        Quad.store_pairs(low, mut z, k) {}
+        Quad.store_pairs(Quad.reversed(high), mut z, m - k - 3) {}
     }
     let done = 4 * lanes.len()
     for k in done + 1..m - done { z[k] = recover(line[k], line[m - k], phases[k]) }
 }
 
-/// On a native four-float vector, rotate four complex bins together.
-/// Double precision and split-product builds use the scalar loop throughout.
+/// On a native four-float vector, rotate four complex bins together. So do
+/// pairs of f32 registers on x86, where the sums round like the scalar loop.
+/// Other f32 and split-product builds use that loop throughout.
 @inline(always)
 priv fn chirp_blocks(n: u64) -> u64 ensures { blocks => blocks <= n / 4 } {
-    if std.mem.size_of<Complex>() == 8 && !fft.split_products() { n / 4 } else { 0 }
+    if whole_bins() || std.mem.size_of<Complex>() == 8 && !fft.split_products() { n / 4 } else { 0 }
+}
+
+/// Two bins times the conjugate of w, or their conjugates times w. Unlike
+/// `turn_bins`, both products round.
+@inline(always)
+priv fn chirp_bins(z: simd<f32, 4>, w: simd<f32, 4>, conjugate_w: bool) -> simd<f32, 4> {
+    let (re, im, swapped) = bin_factors(z, w)
+    let sign = pick(1.0, -1.0, 1.0, -1.0)
+    if conjugate_w { z * re + swapped * (im * sign) } else { z * (re * sign) + swapped * im }
 }
 
 /// For odd real input only the positive half of the convolution is used.
@@ -879,23 +1258,34 @@ priv fn chirp_blocks(n: u64) -> u64 ensures { blocks => blocks <= n / 4 } {
 priv fn half_forward(a: Axis, x: [f32], mut line: [Complex], mut scratch: Scratch, mut z: [Complex])
     requires line.len() == a.kernel.len() && x.len() == a.chirp.len()
     requires x.len() > 0 && x.len() <= line.len() && z.len() == x.len() / 2 + 1 {
+    let chirp = a.chirp[..x.len()]
     let samples = chirp_blocks(x.len())
     assert samples <= x.len() / 4
     for block in 0..samples {
         let j = block * 4
         let t = std.simd.f32x4.load_slice(x, j)
-        lane_store(lane_load(a.chirp, j).scaled(t), mut line, j)
+        if whole_bins() {
+            store_two_pairs(two_bins(chirp, j) * pick(t.lane(0), t.lane(0), t.lane(1), t.lane(1)),
+                            two_bins(chirp, j + 2) * pick(t.lane(2), t.lane(2), t.lane(3), t.lane(3)), mut line, j)
+            continue
+        }
+        lane_store(lane_load(chirp, j) {}.scaled(t), mut line, j) {}
     }
-    for j in 4 * samples..x.len() { line[j] = a.chirp[j].scaled(x[j]) }
+    for j in 4 * samples..x.len() { line[j] = chirp[j].scaled(x[j]) }
     chirp_product(a, mut line, mut scratch, false, x.len(), z.len())
     let bins = chirp_blocks(z.len())
     assert bins <= z.len() / 4
     for block in 0..bins {
         let j = block * 4
-        let v = flip_phase(lane_load(line, j))
-        lane_store(v.times(lane_load(a.chirp, j)), mut z, j)
+        if whole_bins() {
+            store_two_pairs(chirp_bins(two_bins(line, j), two_bins(chirp, j), false),
+                            chirp_bins(two_bins(line, j + 2), two_bins(chirp, j + 2), false), mut z, j)
+            continue
+        }
+        let v = flip_phase(lane_load(line, j) {})
+        lane_store(v.times(lane_load(chirp, j) {}), mut z, j) {}
     }
-    for j in 4 * bins..z.len() { z[j] = line[j].conj().times(a.chirp[j]) }
+    for j in 4 * bins..z.len() { z[j] = line[j].conj().times(chirp[j]) }
     z[0].im = 0.0
 }
 
@@ -905,6 +1295,7 @@ priv fn half_forward(a: Axis, x: [f32], mut line: [Complex], mut scratch: Scratc
 priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Scratch, mut x: [f32])
     requires line.len() == a.kernel.len() && x.len() == a.chirp.len()
     requires x.len() > 0 && x.len() <= line.len() && z.len() == x.len() / 2 + 1 {
+    let chirp = a.chirp[..x.len()]
     let scale = 1.0 / x.len().to_f32()
     line[0] = z[0].scaled(scale)
     let groups = chirp_blocks(z.len() - 1)
@@ -912,21 +1303,33 @@ priv fn half_inverse(a: Axis, z: [Complex], mut line: [Complex], mut scratch: Sc
     let by = std.simd.f32x4.splat(2.0 * scale)
     for block in 0..groups {
         let j = block * 4 + 1
-        let w = flip_phase(lane_load(a.chirp, j))
-        lane_store(lane_load(z, j).scaled(by).times(w), mut line, j)
+        if whole_bins() {
+            store_two_pairs(chirp_bins(two_bins(z, j) * by, two_bins(chirp, j), true),
+                            chirp_bins(two_bins(z, j + 2) * by, two_bins(chirp, j + 2), true), mut line, j)
+            continue
+        }
+        let w = flip_phase(lane_load(chirp, j) {})
+        lane_store(lane_load(z, j) {}.scaled(by).times(w), mut line, j) {}
     }
-    for k in 1 + groups * 4..z.len() { line[k] = z[k].scaled(2.0 * scale).times(a.chirp[k].conj()) }
+    for k in 1 + groups * 4..z.len() { line[k] = z[k].scaled(2.0 * scale).times(chirp[k].conj()) }
     chirp_product(a, mut line, mut scratch, true, z.len(), x.len())
     let samples = chirp_blocks(x.len())
     assert samples <= x.len() / 4
     for block in 0..samples {
         let j = block * 4
-        let v = lane_load(line, j).times(lane_load(a.chirp, j))
+        if whole_bins() {
+            let (u, v) = (two_bins(line, j) * two_bins(chirp, j), two_bins(line, j + 2) * two_bins(chirp, j + 2))
+            let re = pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+            std.simd.f32x4.store_slice(re - pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3)), mut x, j)
+            continue
+        }
+        let v = lane_load(line, j) {}.times(lane_load(chirp, j) {})
         std.simd.f32x4.store_slice(v.re, mut x, j)
     }
-    for k in 4 * samples..x.len() { x[k] = line[k].times(a.chirp[k]).re }
+    for k in 4 * samples..x.len() { x[k] = line[k].times(chirp[k]).re }
 }
 
+@inline(always)
 priv fn general_forward(p: RealAxis, mut line: [Complex], mut scratch: Scratch, x: [f32], mut z: [Complex]) {
     if p.phases.is_empty() {
         if p.axis.fused && !p.axis.chirp.is_empty() {
@@ -978,16 +1381,16 @@ priv fn pack_even_inverse(z: [Complex], phases: [Complex], lanes: [Quad], mut li
     requires lanes.len() == phases.len() / 8 {
     let m = phases.len()
     let scale = 1.0 / m.to_f32()
-    let by = std.simd.f32x4.splat(0.5 * scale)
     line[0] = recover(z[0], z[m], phases[0].conj()).conj().scaled(scale)
     for j in 0..lanes.len() {
         let k = 4 * j + 1
-        let a = Quad.scaled(Quad.gather(z, k), by)
-        let b = Quad.scaled(Quad.reversed(Quad.gather(z, m - k - 3)), by)
-        let w = lanes[j]
-        let (low, high) = mix(a, b, Quad { re: w.re, im: -w.im })
-        Quad.scatter(Quad { re: low.re, im: -low.im }, mut line, k)
-        Quad.scatter(Quad.reversed(Quad { re: high.re, im: -high.im }), mut line, m - k - 3)
+        // `mix` on the conjugates: every sign of the formula cancels.
+        let a = scaled_load(z, k, 0.5 * scale, false) {}
+        let b = scaled_load(z, m - k - 3, 0.5 * scale, true) {}
+        let mean = a.plus(b)
+        let d = a.minus(b).times(lanes[j])
+        mean.plus(d).store_pairs(mut line, k) {}
+        Quad { re: mean.re - d.re, im: d.im - mean.im }.reversed().store_pairs(mut line, m - k - 3) {}
     }
     let done = 4 * lanes.len()
     for k in done + 1..m - done { line[k] = recover(z[k], z[m - k], phases[k].conj()).conj().scaled(scale) }
@@ -1002,6 +1405,7 @@ priv fn unpack_even_inverse(line: [Complex], mut x: [f32])
     }
 }
 
+@inline(always)
 priv fn general_inverse(p: RealAxis, mut line: [Complex], mut scratch: Scratch, z: [Complex], mut x: [f32]) {
     if p.phases.is_empty() {
         if p.axis.fused && !p.axis.chirp.is_empty() {

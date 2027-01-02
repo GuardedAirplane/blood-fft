@@ -28,13 +28,75 @@ test "two four-lane transposes preserve signs and lane order" {
     data[30] = -0.0
     let (a, b, c, d) = transpose_halves(
         std.simd.f32x8.load_slice(data, 0), std.simd.f32x8.load_slice(data, 8),
-        std.simd.f32x8.load_slice(data, 16), std.simd.f32x8.load_slice(data, 24))
+        std.simd.f32x8.load_slice(data, 16), std.simd.f32x8.load_slice(data, 24)) {}
     let out = [a, b, c, d]
     for col in 0..4u64 {
         let row = std.simd.f32x8.to_array(out[col])
         for j in 0..8u64 {
             let from = (j % 4) * 8 + (j / 4) * 4 + col
             assert row[j].to_bits() == data[from].to_bits()
+        }
+    }
+}
+
+// Short rows have their own in-place kernels. A direct DFT checks every bin.
+test "single precision complex rows match a direct DFT for every length through 64" {
+    for n in 1..65u64 {
+        let p = ComplexPlan.new(n)?
+        let x = Vec.filled(n, Complex { re: 0.0, im: 0.0 })
+        for j in 0..n {
+            x[j] = Complex { re: ((j * j + 7 * j + 3) % 37).to_f32() / 16.0 - 1.0, im: ((5 * j * j + j) % 31).to_f32() / 16.0 - 0.75 }
+        }
+        let z = x.clone()
+        p.in_place(mut z)?
+        for k in 0..n {
+            let re = 0.0f64
+            let im = 0.0f64
+            for j in 0..n {
+                let angle = 2.0 * std.f64.PI * (k * j % n).to_f64() / n.to_f64()
+                re += x[j].re.to_f64() * angle.cos() + x[j].im.to_f64() * angle.sin()
+                im += x[j].im.to_f64() * angle.cos() - x[j].re.to_f64() * angle.sin()
+            }
+            assert (z[k].re.to_f64() - re).abs() < 3e-5 && (z[k].im.to_f64() - im).abs() < 3e-5
+        }
+        p.in_place(mut z, .Inverse)?
+        for j in 0..n { assert (z[j].re - x[j].re).abs() < 2e-6 && (z[j].im - x[j].im).abs() < 2e-6 }
+    }
+}
+
+/// Coefficient j, k of each unnormalized transform, from its definition.
+priv fn trig_entry(kind: fft.Trig, n: u64, j: u64, k: u64) -> f64 {
+    let pi = std.f64.PI
+    let (a, b, len) = (j.to_f64(), k.to_f64(), n.to_f64())
+    match kind {
+        .Dct1 => if j == 0 { 1.0 } else if j + 1 == n { 1.0 - 2.0 * (k % 2).to_f64() } else { 2.0 * (pi * a * b / (len - 1.0)).cos() }
+        .Dct2 => 2.0 * (pi * (a + 0.5) * b / len).cos()
+        .Dct3 => if j == 0 { 1.0 } else { 2.0 * (pi * a * (b + 0.5) / len).cos() }
+        .Dct4 => 2.0 * (pi * (a + 0.5) * (b + 0.5) / len).cos()
+        .Dst1 => 2.0 * (pi * (a + 1.0) * (b + 1.0) / (len + 1.0)).sin()
+        .Dst2 => 2.0 * (pi * (a + 0.5) * (b + 1.0) / len).sin()
+        .Dst3 => if j + 1 == n { 1.0 - 2.0 * (k % 2).to_f64() } else { 2.0 * (pi * (a + 1.0) * (b + 0.5) / len).sin() }
+        .Dst4 => 2.0 * (pi * (a + 0.5) * (b + 0.5) / len).sin()
+        .Hartley => (2.0 * pi * a * b / len).cos() + (2.0 * pi * a * b / len).sin()
+    }
+}
+
+test "single precision sine, cosine and Hartley rows match their definitions for every length through 66" {
+    let kinds: Vec<fft.Trig> = [.Dct1, .Dct2, .Dct3, .Dct4, .Dst1, .Dst2, .Dst3, .Dst4, .Hartley]
+    for kind in kinds {
+        for n in 2..67u64 {
+            let p = TrigPlan.new(n, kind)?
+            let x = Vec.filled(n, 0.0f32)
+            for j in 0..n { x[j] = ((j * j + 7 * j + 3) % 37).to_f32() / 16.0 - 1.0 }
+            let y = x.clone()
+            p.in_place(mut y)?
+            for k in 0..n {
+                let want = 0.0f64
+                for j in 0..n { want += x[j].to_f64() * trig_entry(kind, n, j, k) }
+                assert (y[k].to_f64() - want).abs() < 8e-5
+            }
+            p.in_place(mut y, .Inverse)?
+            for j in 0..n { assert (x[j] - y[j]).abs() < 3e-6 }
         }
     }
 }

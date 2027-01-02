@@ -52,7 +52,10 @@ pub fn Stft.reset(mut p: Stft) {
 
 priv fn shift(mut frame: [f64], hop: u64) requires hop <= frame.len() {
     let keep = frame.len() - hop
-    std.slice.copy_within(mut frame, 0, hop, keep)
+    // A plain loop overlaps its moves and need not wait for the last samples to
+    // arrive. Only the shortest frames are faster to move at once.
+    if keep < 24 { std.slice.copy_within(mut frame, 0, hop, keep) }
+    else { for i in 0..keep { frame[i] = frame[hop + i] } }
     std.slice.fill(mut frame[keep..], 0.0)
 }
 
@@ -65,6 +68,17 @@ priv fn window_frame(input: [f64], window: [f64], mut time: [f64])
 priv fn add_frame(time: [f64], dual: [f64], mut overlap: [f64])
     requires dual.len() == overlap.len() && dual.len() <= time.len() {
     for i in 0..dual.len() { overlap[i] += dual[i] * time[i] }
+}
+
+/// Emit the first hop and move the rest down, in one pass. Short windows would
+/// otherwise load whole vectors that the last frame had stored in parts.
+priv fn emit_short(time: [f64], dual: [f64], mut overlap: [f64], mut output: [f64])
+    requires dual.len() == overlap.len() && dual.len() <= time.len() && output.len() <= overlap.len() {
+    let hop = output.len()
+    let keep = overlap.len() - hop
+    for i in 0..hop { output[i] = overlap[i] + dual[i] * time[i] }
+    for i in 0..keep { overlap[i] = overlap[hop + i] + dual[hop + i] * time[hop + i] }
+    for i in keep..overlap.len() { overlap[i] = 0.0 }
 }
 
 priv fn Stft.analyze(mut p: Stft, mut bins: [fft.real.Complex]) fails { Error } {
@@ -118,6 +132,7 @@ pub fn Stft.synthesize_filtered(mut p: Stft, bins: [fft.real.Complex], mut outpu
         accumulate(mut p.filtered, bins, response, true)
         p.plan.inverse(p.filtered, mut p.time) ?? { fail .Endpoint }
     }
+    if p.overlap.len() <= 16 { return emit_short(p.time, p.dual, mut p.overlap, mut output) }
     add_frame(p.time, p.dual, mut p.overlap)
     let _ = std.slice.copy_from(mut output, p.overlap[..p.hop])
     shift(mut p.overlap, p.hop)

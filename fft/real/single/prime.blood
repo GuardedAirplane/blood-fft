@@ -105,7 +105,7 @@ priv fn make_real_rader(n: u64, generator: u64, cpu: fft.Cpu) -> RealRader {
     } else {
         let p = make_smooth(width / 2)
         smooth_transform(p, impulse, mut work)
-        separate(work, p.turns, mut kernel)
+        separate(work, p.turns, mut kernel) {}
         .Packets(move p)
     }
     RealRader { plan: move plan, filter: make_filter(kernel, width), order: move keys, folded: move folded }
@@ -123,7 +123,7 @@ priv fn real_convolve(p: RealRader, mut x: [f32], mut work: [Quad]) -> f32
         .Wide(q) => wide_convolve(q, p.filter, mut x)
         .Blocked(q) => {
             if padded {
-                visit_groups(q.order, mut work, x, [], false, false, true)
+                open_padded(x, q.order, mut work)
                 finish_packed(mut work, q.twiddles)
             } else { transform(x, q.order, q.twiddles, mut work) }
             let sum = apply_filter(mut work, q.turns, p.filter, mut x)
@@ -134,7 +134,7 @@ priv fn real_convolve(p: RealRader, mut x: [f32], mut work: [Quad]) -> f32
         .Packets(q) => {
             if padded {
                 assert !q.final.is_empty()
-                visit_groups(q.order, mut work, x, [], false, false, true)
+                open_padded(x, q.order, mut work)
                 packet_passes(q.stages, mut work)
                 join(mut work, q.final)
             } else { smooth_transform(q, x, mut work) }
@@ -153,23 +153,85 @@ priv fn real_convolve(p: RealRader, mut x: [f32], mut work: [Quad]) -> f32
     }
 }
 
+// The loops over an index table take four entries to a step. The exit of a
+// loop with a hundred steps or more is hard to predict. Each step takes slices
+// first, so that it checks them once.
+@inline(always)
+priv fn take_in_order<T: std.Copy>(src: [T], order: [u64], mut dst: [T]) requires dst.len() == order.len() {
+    let j = 0u64
+    while j + 4 <= order.len() {
+        take_four(src, order[j..j + 4], mut dst[j..j + 4], false)
+        j += 4
+    }
+    for i in j..order.len() { dst[i] = src[order[i]] }
+}
+
+/// The same with the output reversed after its first entry.
+@inline(always)
+priv fn take_back<T: std.Copy>(src: [T], order: [u64], mut dst: [T])
+    requires dst.len() == order.len() && !order.is_empty() {
+    let m = order.len()
+    dst[0] = src[order[0]]
+    let j = 1u64
+    while j + 4 <= m {
+        take_four(src, order[j..j + 4], mut dst[m - j - 3..m - j + 1], true)
+        j += 4
+    }
+    for i in j..m { dst[m - i] = src[order[i]] }
+}
+
+@inline(always)
+priv fn take_four<T: std.Copy>(src: [T], order: [u64], mut dst: [T], back: bool) requires order.len() == 4 && dst.len() == 4 {
+    for i in 0..4 { dst[if back { 3 - i } else { i }] = src[order[i]] }
+}
+
+@inline(always)
+priv fn put_in_order<T: std.Copy>(src: [T], order: [u64], mut dst: [T]) requires src.len() == order.len() {
+    let j = 0u64
+    while j + 4 <= order.len() {
+        let from = src[j..j + 4]
+        let at = order[j..j + 4]
+        for i in 0..4 { dst[at[i]] = from[i] }
+        j += 4
+    }
+    for i in j..order.len() { dst[order[i]] = src[i] }
+}
+
+@inline(always)
+priv fn put_bin(key: Fold, dc: f32, a: f32, b: f32, mut z: [Complex]) {
+    z[key.bin] = Complex { re: dc + 0.5 * (a + b), im: key.sign * 0.5 * (a - b) }
+}
+
+@inline(always)
+priv fn take_bin(key: Fold, z: [Complex]) -> (f32, f32) {
+    let v = z[key.bin]
+    (v.re, key.sign * v.im)
+}
+
+@inline(always)
+priv fn put_sums(v: (f32, f32), k: u64, h: u64, mut x: [f32]) {
+    x[h + k] = v.0 + v.1
+    x[k] = v.0 - v.1
+}
+
 priv fn prime_forward(p: RealRader, mut x: [f32], mut work: [Quad],
                       input: [f32], mut z: [Complex])
     requires p.order.len() <= x.len() && p.order.len() == 2 * p.folded.len()
     requires input.len() == p.order.len() + 1 && z.len() == p.folded.len() + 1 {
-    for j in 0..p.order.len() { x[j] = input[p.order[j]] }
+    take_in_order(input, p.order, mut x[..p.order.len()])
     let dc = input[0]
     let total = real_convolve(p, mut x, mut work)
     z[0] = Complex { re: dc + total, im: 0.0 }
     // The cosine contribution repeats halfway around the circle. The
     // sine contribution changes sign, so a sum and difference separate them.
     let h = p.folded.len()
-    for j in 0..h {
-        let a = x[j]
-        let b = x[j + h]
-        let key = p.folded[j]
-        z[key.bin] = Complex { re: dc + 0.5 * (a + b), im: key.sign * 0.5 * (a - b) }
+    let j = 0u64
+    while j + 4 <= h {
+        let (keys, a, b) = (p.folded[j..j + 4], x[j..j + 4], x[j + h..j + h + 4])
+        for i in 0..4 { put_bin(keys[i], dc, a[i], b[i], mut z) }
+        j += 4
     }
+    for i in j..h { put_bin(p.folded[i], dc, x[i], x[i + h], mut z) }
 }
 
 priv fn prime_inverse(p: RealRader, mut x: [f32], mut work: [Quad],
@@ -179,20 +241,29 @@ priv fn prime_inverse(p: RealRader, mut x: [f32], mut work: [Quad],
     let h = p.folded.len()
     // At the inverse-power index, store real plus imaginary. Its opposite
     // stores real minus imaginary, giving both sums for a real inverse.
-    for j in 0..h {
-        let key = p.folded[j]
-        let v = z[key.bin]
-        let im = key.sign * v.im
-        let reverse = if j == 0 { 0u64 } else { p.order.len() - j }
-        x[reverse] = v.re + im
-        x[h - j] = v.re - im
+    let (re, im) = take_bin(p.folded[0], z)
+    x[0] = re + im
+    x[h] = re - im
+    let j = 1u64
+    while j + 4 <= h {
+        let keys = p.folded[j..j + 4]
+        let k = h - j - 3
+        for i in 0..4 { put_sums(take_bin(keys[i], z), k + 3 - i, h, mut x) }
+        j += 4
     }
+    for i in j..h { put_sums(take_bin(p.folded[i], z), h - i, h, mut x) }
     let total = real_convolve(p, mut x, mut work)
     let dc = z[0].re
     let by = 1.0 / output.len().to_f32()
     output[0] = (dc + total) * by
-    for j in 0..p.order.len() {
-        let reverse = if j == 0 { 0u64 } else { p.order.len() - j }
-        output[p.order[j]] = (dc + x[reverse]) * by
+    let m = p.order.len()
+    output[p.order[0]] = (dc + x[0]) * by
+    let j = 1u64
+    while j + 4 <= m {
+        let at = p.order[j..j + 4]
+        let from = x[m - j - 3..m - j + 1]
+        for i in 0..4 { output[at[i]] = (dc + from[3 - i]) * by }
+        j += 4
     }
+    for i in j..m { output[p.order[i]] = (dc + x[m - i]) * by }
 }

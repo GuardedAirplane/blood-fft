@@ -39,6 +39,11 @@ pub fn RealPlan.packed_len(p: RealPlan) -> u64 { std.num.max(p.input_len(), 2 * 
 
 priv fn real_forward(mut grid: NdPlan, x: [f64], mut z: [Complex], scale: f64)
     fails { fft.TransformError } {
+    if grid.batch && grid.rows == 1 {
+        // A single row needs none of the grid's bookkeeping.
+        grid.row.forward(x, mut z) ?? { fail .Length }
+        return scale_bins(mut z, scale)
+    }
     let n = grid.len()
     let m = grid.bins()
     for i in 0..x.len() / n {
@@ -52,10 +57,14 @@ priv fn real_inverse(mut grid: NdPlan, z: [Complex], mut x: [f64], scale: f64)
     // A row batch is validated in full by NdPlan. For true multidimensional
     // data the endpoint planes can be complex. NdPlan projects them only
     // after inverting the outer dimensions.
-    let n = grid.len()
-    let m = grid.bins()
-    for i in 0..x.len() / n {
-        grid.inverse(z[i * m..(i + 1) * m], mut x[i * n..(i + 1) * n]) ?? { fail .Endpoint }
+    if grid.batch && grid.rows == 1 {
+        grid.row.inverse(z, mut x) ?? { fail .Endpoint }
+    } else {
+        let n = grid.len()
+        let m = grid.bins()
+        for i in 0..x.len() / n {
+            grid.inverse(z[i * m..(i + 1) * m], mut x[i * n..(i + 1) * n]) ?? { fail .Endpoint }
+        }
     }
     if scale != 1.0 { for v in mut x { v *= scale } }
 }

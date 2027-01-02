@@ -18,12 +18,23 @@ pub fn PowerOfTwoPlan.new(n: u64, cpu: fft.Cpu = .Portable) -> PowerOfTwoPlan fa
 pub fn PowerOfTwoPlan.len(p: PowerOfTwoPlan) -> u64 { 2 * p.table.size }
 pub fn PowerOfTwoPlan.bins(p: PowerOfTwoPlan) -> u64 { p.table.size + 1 }
 
+/// Rows of up to 16 samples take a few nanoseconds, so a call would show.
+/// The kernels for 32 and 64 fill every vector register and save the
+/// caller's, so they stay out of the way of shorter rows.
 pub fn PowerOfTwoPlan.forward(mut p: PowerOfTwoPlan, input: [f64], mut bins: [Complex]) fails { Error } {
     if input.len() != p.len() || bins.len() != p.bins() { fail .WrongBufferLength }
-    packed_forward(p.table, mut p.work, input, mut bins)
+    if input.len() <= 8 { return forward_small(input, mut bins, p.table.size) }
+    if input.len() == 16 { return forward_sixteen(input, mut bins, p.table.size) }
+    if input.len() == 32 { return thirty_two_forward(p.table, input, mut bins) }
+    if input.len() == 64 { return sixty_four_forward(p.table, input, mut bins) }
+    long_packed_forward(p.table, mut p.work, input, mut bins)
 }
 
 pub fn PowerOfTwoPlan.inverse(mut p: PowerOfTwoPlan, bins: [Complex], mut output: [f64]) fails { Error } {
     validate_inverse(p.len(), bins, output.len())?
-    packed_inverse(p.table, mut p.work, bins, mut output)
+    if output.len() <= 8 { return inverse_small(bins, mut output) }
+    if output.len() == 16 { return inverse_sixteen(bins, mut output) }
+    if output.len() == 32 { return thirty_two_inverse(p.table, bins, mut output) }
+    if output.len() == 64 { return sixty_four_inverse(p.table, bins, mut output) }
+    long_packed_inverse(p.table, mut p.work, bins, mut output)
 }

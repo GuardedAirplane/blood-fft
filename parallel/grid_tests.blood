@@ -55,6 +55,17 @@ test "uneven disjoint workers reproduce serial grids with singleton, prime and m
     }
 }
 
+test "mixed columns that finish a radix three or five during the store match partial strips" {
+    provide { fft.parallel.Pool } {
+        // Ten bins split over three workers mix whole strips with single
+        // columns, which run every pass before storing. The two must agree.
+        for outer in [12u64, 15, 20, 24, 27, 48, 60, 75, 96, 160] {
+            compare_grid([outer, 18], 3)?
+            compare_grid([3, outer, 18], 2)?
+        }
+    }
+}
+
 test "parallel batches have no mixing between rows and reject malformed final rows atomically" {
     provide { fft.parallel.Pool } {
         let plan = fft.real.ParallelPlan.batch(22, 9, 4)?

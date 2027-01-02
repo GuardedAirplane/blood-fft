@@ -108,3 +108,40 @@ test "unequal cross correlation and autocorrelation have increasing lags" {
     assert std.perf.heap_allocs() == before
     assert (try p.cross(x, [], mut z)) is .Err(.Length)
 }
+
+// One plan serves every length, so leftovers of a longer input would show.
+test "correlation pads inputs of every length in both precisions" {
+    let x = Vec.filled(128, 0.0f64)
+    let y = Vec.filled(128, 0.0f64)
+    for j in 0..128u64 {
+        x[j] = ((j * j + 7 * j + 3) % 17).to_f64() - 8.0
+        y[j] = ((5 * j * j + j) % 13).to_f64() - 6.0
+    }
+    let x32 = Vec.filled(128, 0.0f32)
+    let y32 = Vec.filled(128, 0.0f32)
+    for j in 0..128u64 {
+        x32[j] = x[j].to_f32()
+        y32[j] = y[j].to_f32()
+    }
+    let out = Vec.filled(128, 0.0f64)
+    let out32 = Vec.filled(128, 0.0f32)
+    for size in [1u64, 2, 4, 8, 16, 32, 64, 128] {
+        let p = Correlation.new(size)?
+        let q = fft.dsp.single.Correlation.new(size)?
+        for n in 1..size + 1 {
+            for m in [1u64, (size - n + 2) / 2, size - n + 1] {
+                let count = n + m - 1
+                p.cross(x[..n], y[..m], mut out[..count])?
+                q.cross(x32[..n], y32[..m], mut out32[..count])?
+                for j in 0..count {
+                    let sum = 0.0f64
+                    for i in 0..m {
+                        if i + j >= m - 1 && i + j - (m - 1) < n { sum += x[i + j - (m - 1)] * y[i] }
+                    }
+                    assert (out[j] - sum).abs() < 1e-10
+                    assert (out32[j].to_f64() - sum).abs() < 0.01
+                }
+            }
+        }
+    }
+}

@@ -83,7 +83,7 @@ priv fn make_cycle(first: u64, groups: u64, folded: bool = false) -> ColumnCycle
     let source = Vec.filled(if folded { first } else { m }, m)
     let slot = Vec.filled(first, m)
     for j in 0..m {
-        response.push(quad_splat(root_of_unity(k, first)).scaled(std.simd.f32x4.splat(scale)))
+        response.push(quad_splat(root_of_unity(k, first)) {}.scaled(std.simd.f32x4.splat(scale)))
         // Ordinary columns gather the input. A folded row scatters
         // straight from its opening butterfly, so invert the map.
         if folded { source[k] = (m - j) % m }
@@ -149,6 +149,7 @@ priv fn paired_sums(a: Quad, dc: Quad, sums: [Quad], diffs: [Quad], roots: [Comp
         if h == 5 { return complex_dot(a, sums, diffs, roots, mut y, 5) }
         if h == 6 { return complex_dot(a, sums, diffs, roots, mut y, 6) }
     }
+    if fft.eight_lanes() { return whole_dot(a, sums, diffs, roots, mut y) }
     complex_dot(a, sums, diffs, roots, mut y, h)
 }
 
@@ -161,8 +162,8 @@ priv fn complex_dot(a: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut 
         let even = a
         let odd = quad_zero()
         for j in 0..h {
-            even = even.plus_scaled(sums[j], w[j].re)
-            odd = odd.plus_scaled(diffs[j], w[j].im)
+            even = even.plus_scaled(sums[j], w[j].re) {}
+            odd = odd.plus_scaled(diffs[j], w[j].im) {}
         }
         y[k + 1] = even.plus_i(odd)
         y[2 * h - k] = even.minus_i(odd)
@@ -280,9 +281,9 @@ priv fn odd_transform(plan: Composite, mut x: [Complex], mut work: [Quad])
         for i in 0..packets {
             let j = std.num.min(4 * i, p.first - 4)
             let (a, b, c, d) = match plan.base {
-                .Direct(_) => rows(y[j], y[j + 1], y[j + 2], y[j + 3])
+                .Direct(_) => rows(y[j], y[j + 1], y[j + 2], y[j + 3]) {}
                 .Rader(c) => rows(work[total + c.slot[j]], work[total + c.slot[j + 1]],
-                                  work[total + c.slot[j + 2]], work[total + c.slot[j + 3]])
+                                  work[total + c.slot[j + 2]], work[total + c.slot[j + 3]]) {}
             }
             work[at0 + i] = a
             work[at1 + i] = b
@@ -293,8 +294,8 @@ priv fn odd_transform(plan: Composite, mut x: [Complex], mut work: [Quad])
     packet_passes(p.stages, mut work[..total])
     for j in 0..n {
         let start = j * p.first
-        for i in 0..packets - 1 { work[j * packets + i].scatter(mut x, start + 4 * i) }
+        for i in 0..packets - 1 { work[j * packets + i].store_pairs(mut x, start + 4 * i) {} }
         let last = work[j * packets + packets - 1]
-        last.scatter(mut x, start + p.first - 4)
+        last.store_pairs(mut x, start + p.first - 4) {}
     }
 }

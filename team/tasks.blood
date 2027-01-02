@@ -1,0 +1,170 @@
+/// Schedule the core's disjoint tiles on a team. Each tile writes only its own
+/// range or its own pool slots, which is what `split` asks of its callers.
+namespace fft.team
+
+/// Lend a team to every f64 plan in the enclosing provide block.
+pub layer On(team: Team): fft.real.Dispatch needs { Gang } {
+    fn width() -> u64 { team.width() }
+
+    fn quarters(p: fft.real.Packed, mut work: [fft.real.Quad]) {
+        let size = work.len() / 4
+        split(team, 4, 4, 1, |from: u64, to: u64| -> () {
+            for i in from..to { p.quarter(mut work[i * size..(i + 1) * size]) }
+        })
+    }
+
+    fn steps() -> bool { true }
+
+    fn step_bins(s: fft.real.Round, mut out: [fft.real.Complex], chunk: u64) {
+        let n = out.len()
+        split(team, team.width(), ceiling(n, chunk), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.bins_tile(i, chunk, mut out[i * chunk..std.num.min(n, (i + 1) * chunk)]) }
+        })
+    }
+
+    fn step_samples(s: fft.real.Round, mut out: [f64], chunk: u64) {
+        let n = out.len()
+        split(team, team.width(), ceiling(n, chunk), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.samples_tile(i, chunk, mut out[i * chunk..std.num.min(n, (i + 1) * chunk)]) }
+        })
+    }
+
+    fn step_packets(s: fft.real.Round, mut out: [fft.real.Quad], chunk: u64) {
+        let n = out.len()
+        split(team, team.width(), ceiling(n, chunk), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.packets_tile(i, mut out[i * chunk..std.num.min(n, (i + 1) * chunk)]) }
+        })
+    }
+
+    fn lines(d: fft.real.Dimension, mut data: [fft.real.Complex], mut pool: [fft.real.Worker],
+             inverse: bool, lines: u64, chunk: u64, block: u64) {
+        let n = data.len()
+        let plane = d.plane_size()
+        if plane > 0 && n / plane >= pool.len() {
+            split(team, pool.len(), n / plane, 1, |from: u64, to: u64| -> () {
+                d.planes(mut data[from * plane..to * plane], inverse)
+            })
+            return
+        }
+        split(team, pool.len(), pool.len(), 1, |from: u64, to: u64| -> () {
+            for i in from..to {
+                pool[i].lines(d, data, i * chunk, std.num.min(lines - i * chunk, chunk), inverse)
+            }
+        })
+        split(team, pool.len(), ceiling(n, block), 1, |from: u64, to: u64| -> () {
+            for i in from..to {
+                d.scatter_tile(pool, chunk, i * block, mut data[i * block..std.num.min(n, (i + 1) * block)])
+            }
+        })
+    }
+
+    // Tasks here write through one borrowed slice already. See `split`.
+    fn shared_output() -> bool { true }
+
+    fn finish_bins(s: fft.real.Round, mut out: [fft.real.Complex]) {
+        split(team, team.width(), s.tiles(), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.finish_bins(i, mut out) }
+        })
+    }
+
+    fn finish_samples(s: fft.real.Round, mut out: [f64]) {
+        split(team, team.width(), s.tiles(), 1, |from: u64, to: u64| -> () {
+            for i in from..to { s.finish_samples(i, mut out) }
+        })
+    }
+
+    fn columns(d: fft.real.Dimension, mut data: [fft.real.Complex], mut pool: [fft.real.Worker], inverse: bool) {
+        split(team, pool.len(), pool.len(), 1, |from: u64, to: u64| -> () {
+            for i in from..to { pool[i].columns(d, mut data, i, pool.len(), inverse) }
+        })
+    }
+
+    fn forward(row: fft.real.Plan, mut pool: [fft.real.Worker], input: [f64], mut out: [fft.real.Complex]) {
+        let rows = input.len() / row.len()
+        let samples = row.len()
+        let bins = row.bins()
+        if row.local_rows() {
+            split(team, pool.len(), rows, row_grain(rows, pool.len()), |from: u64, to: u64| -> () {
+                row.forward_rows(input[from * samples..to * samples], mut out[from * bins..to * bins])
+            })
+            return
+        }
+        // Each slot holds a whole share, so these ranges are not cut further.
+        let chunk = ceiling(rows, pool.len())
+        split(team, pool.len(), ceiling(rows, chunk), 1, |from: u64, to: u64| -> () {
+            for i in from..to {
+                let end = std.num.min(rows, (i + 1) * chunk)
+                pool[i].forward(row, input[i * chunk * samples..end * samples])
+                pool[i].copy_bins(mut out[i * chunk * bins..end * bins])
+            }
+        })
+    }
+
+    fn inverse(row: fft.real.Plan, mut pool: [fft.real.Worker], bins: [fft.real.Complex], mut out: [f64]) {
+        let rows = out.len() / row.len()
+        let samples = row.len()
+        let width = row.bins()
+        if row.local_rows() {
+            split(team, pool.len(), rows, row_grain(rows, pool.len()), |from: u64, to: u64| -> () {
+                row.inverse_rows(bins[from * width..to * width], mut out[from * samples..to * samples])
+            })
+            return
+        }
+        let chunk = ceiling(rows, pool.len())
+        split(team, pool.len(), ceiling(rows, chunk), 1, |from: u64, to: u64| -> () {
+            for i in from..to {
+                let end = std.num.min(rows, (i + 1) * chunk)
+                pool[i].inverse(row, bins[i * chunk * width..end * width])
+                pool[i].copy_samples(mut out[i * chunk * samples..end * samples])
+            }
+        })
+    }
+
+    fn real_endpoints(row: fft.real.Plan, bins: [fft.real.Complex], limit: u64) -> bool {
+        let rows = bins.len() / row.bins()
+        if rows < 64 { return row.real_endpoints(bins) }
+        let wrong = std.sync.Atomic.new(0u64)
+        split(team, limit, rows, row_grain(rows, limit), |from: u64, to: u64| -> () {
+            if !row.real_endpoints(bins[from * row.bins()..to * row.bins()]) { let _ = wrong.fetch_add(1u64, .Relaxed) }
+        })
+        wrong.load(.Relaxed) == 0
+    }
+
+    fn fused_grid() -> bool { true }
+
+    fn forward_planes(row: fft.real.Plan, d: fft.real.Dimension, limit: u64, input: [f64], mut out: [fft.real.Complex]) {
+        let bins = d.plane_size()
+        let samples = d.plane_rows() * row.len()
+        split(team, limit, out.len() / bins, 1, |from: u64, to: u64| -> () {
+            d.forward_plane_tile(row, input[from * samples..to * samples], mut out[from * bins..to * bins])
+        })
+    }
+
+    fn lines_inverse(row: fft.real.Plan, d: fft.real.Dimension, data: [fft.real.Complex], mut pool: [fft.real.Worker],
+                     lines: u64, chunk: u64, limit: u64, mut out: [f64]) {
+        split(team, pool.len(), pool.len(), 1, |from: u64, to: u64| -> () {
+            for i in from..to {
+                pool[i].lines(d, data, i * chunk, std.num.min(lines - i * chunk, chunk), true)
+            }
+        })
+        let rows = out.len() / row.len()
+        let samples = row.len()
+        split(team, limit, rows, row_grain(rows, limit), |from: u64, to: u64| -> () {
+            d.scatter_inverse_tile(row, pool, chunk, from, mut out[from * samples..to * samples])
+        })
+    }
+
+    fn lines_planes_inverse(row: fft.real.Plan, outer: fft.real.Dimension, inner: fft.real.Dimension,
+                            data: [fft.real.Complex], mut pool: [fft.real.Worker],
+                            lines: u64, chunk: u64, limit: u64, mut out: [f64]) {
+        split(team, pool.len(), pool.len(), 1, |from: u64, to: u64| -> () {
+            for i in from..to {
+                pool[i].lines(outer, data, i * chunk, std.num.min(lines - i * chunk, chunk), true)
+            }
+        })
+        let samples = inner.plane_rows() * row.len()
+        split(team, limit, out.len() / samples, 1, |from: u64, to: u64| -> () {
+            outer.scatter_planes_inverse_tile(row, inner, pool, chunk, from, mut out[from * samples..to * samples])
+        })
+    }
+}

@@ -8,9 +8,10 @@ namespace fft.real.single
 @derive(Copy)
 priv struct Triplet { b: Complex, c: Complex, d: Complex }
 
-@inline(always)
-priv fn Triplet.broadcast(t: Triplet) -> Factors {
-    Factors { b: quad_splat(t.b), c: quad_splat(t.c), d: quad_splat(t.d) }
+@inline
+priv fn Triplet.broadcast(t: Triplet, here: () -> ()) -> Factors {
+    here()
+    Factors { b: quad_splat(t.b) {}, c: quad_splat(t.c) {}, d: quad_splat(t.d) {} }
 }
 
 priv struct Stockham {
@@ -21,8 +22,9 @@ priv struct Stockham {
 
 /// Two alternating buffers and the rotations take at most three rows.
 /// NEON keeps four independent sequences in flight for a larger range.
-/// On wide x86 profiles the packed path can also process eight floats at
-/// once. Switch back to it earlier as the cost of the transpose falls.
+/// On wide x86 profiles the packed path also fills a register. It takes over
+/// as the cost of its transposes falls against the longer row. In f32, eight
+/// lanes keep Stockham ahead for longer.
 priv fn prefer_stockham(n: u64, cpu: fft.Cpu) -> bool {
     if n < 128 || fft.split_products() { return false }
     if cpu is .Neon { return n * std.mem.size_of<f32>() <= 32768 }
@@ -174,14 +176,16 @@ priv fn lane_close(src: [Quad], mut out: [f32], first: u64)
     }
 }
 
-@inline(always)
-priv fn lane_butterfly(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
-    four(a, b.times(w.b), c.times(w.c), d.times(w.d))
+@inline
+priv fn lane_butterfly(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, here: () -> ()) -> (Quad, Quad, Quad, Quad) {
+    here()
+    four(a, b.times(w.b), c.times(w.c), d.times(w.d)) {}
 }
 
-@inline(always)
-priv fn lane_reverse(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
-    let (p, q, r, s) = four(a, flip_phase(d), flip_phase(c), b)
+@inline
+priv fn lane_reverse(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, here: () -> ()) -> (Quad, Quad, Quad, Quad) {
+    here()
+    let (p, q, r, s) = four(a, flip_phase(d), flip_phase(c), b) {}
     (p, q.times(flip_phase(w.b)), r.times(flip_phase(w.c)), s.times(flip_phase(w.d)))
 }
 
@@ -202,7 +206,7 @@ priv fn lane_merge(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
     dst[mid] = c
     dst[high] = d
     for k in 1..q {
-        let (x, y, z, u) = lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k], w[k].broadcast())
+        let (x, y, z, u) = lane_butterfly(src[k], src[b0 + k], src[c0 + k], src[d0 + k], w[k].broadcast() {}) {}
         dst[k] = x
         dst[mid + k] = y
         dst[dst.len() - k] = flip_phase(z)
@@ -224,7 +228,7 @@ priv fn lane_split(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
     dst[c0] = c
     dst[d0] = d
     for k in 1..q {
-        let (x, y, z, u) = lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)], w[k].broadcast())
+        let (x, y, z, u) = lane_reverse(src[k], src[mid + k], src[src.len() - k], src[q + (q - k)], w[k].broadcast() {}) {}
         dst[k] = x
         dst[b0 + k] = y
         dst[c0 + k] = z
@@ -232,9 +236,10 @@ priv fn lane_split(src: [Quad], mut dst: [Quad], w: [Triplet], h: u64, q: u64)
     }
 }
 
-@inline(always)
-priv fn lane_pass(src: [Quad], mut dst: [Quad], w: [Triplet], reverse: bool)
-    requires src.len() == dst.len() && w.len() > 0 {
+@inline
+priv fn lane_pass(src: [Quad], mut dst: [Quad], w: [Triplet], reverse: bool, here: () -> ()) {
+    here()
+    assert src.len() == dst.len() && w.len() > 0
     let h = src.len() / 4
     let q = w.len()
     assert h <= 256 && src.len() == 4 * h && q <= h
@@ -258,12 +263,12 @@ priv fn lane_finish(src: [Quad], w: [Factors], mut bins: [Complex])
         let k = 4 * i
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
-        let (a, b, c, d) = rows(src[k], src[k + 1], src[k + 2], src[k + 3])
-        let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i])
-        lane_store(x, mut bins, k)
-        lane_store(y, mut bins, 2 * q + k)
-        lane_store(flip_phase(z.reversed()), mut bins, 3 * q + other)
-        lane_store(flip_phase(t.reversed()), mut bins, q + other)
+        let (a, b, c, d) = rows(src[k], src[k + 1], src[k + 2], src[k + 3]) {}
+        let (x, y, z, t) = lane_butterfly(a, b, c, d, w[i]) {}
+        lane_store(x, mut bins, k) {}
+        lane_store(y, mut bins, 2 * q + k) {}
+        mirror_store(z, mut bins, 3 * q + other) {}
+        mirror_store(t, mut bins, q + other) {}
     }
     let a = src[0].re
     let b = src[0].im
@@ -291,10 +296,9 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
         let rev = w.len() - 1 - i
         let other = 4 * rev + 1
         let (a, b, c, d) = lane_reverse(
-            lane_load(bins, k).scaled(by), lane_load(bins, 2 * q + k).scaled(by),
-            lane_load(bins, 3 * q + other).reversed().scaled(by),
-            lane_load(bins, q + other).reversed().scaled(by), w[i])
-        let (x, y, z, t) = rows(a, b, c, d)
+            lane_load(bins, k) {}.scaled(by), lane_load(bins, 2 * q + k) {}.scaled(by),
+            scaled_load(bins, 3 * q + other, scale, true) {}, scaled_load(bins, q + other, scale, true) {}, w[i]) {}
+        let (x, y, z, t) = rows(a, b, c, d) {}
         dst[k] = x
         dst[k + 1] = y
         dst[k + 2] = z
@@ -314,7 +318,59 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
     }
 }
 
+/// The two shortest rows have kernels of their own, where a known length leaves
+/// no loops to set up.
+@inline(always)
 priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    if a.len() == 16 && p.factors.len() == 4 { return lanes_128_forward(p, mut a, mut b, input, mut bins) }
+    if a.len() == 32 && p.factors.len() == 10 { return lanes_256_forward(p, mut a, mut b, input, mut bins) }
+    long_stockham_forward(p, mut a, mut b, input, mut bins)
+}
+
+@inline(always)
+priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
+    if a.len() == 16 && p.factors.len() == 4 { return lanes_128_inverse(p, mut a, mut b, bins, mut output) }
+    if a.len() == 32 && p.factors.len() == 10 { return lanes_256_inverse(p, mut a, mut b, bins, mut output) }
+    long_stockham_inverse(p, mut a, mut b, bins, mut output)
+}
+
+@inline(never)
+priv fn lanes_128_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 16 && b.len() == 16 && p.factors.len() == 4 && input.len() == 128 && bins.len() == 65 {
+    lane_open(input[..128], mut a[..16], 8)
+    lane_merge(a[..16], mut b[..16], p.factors[..4], 4, 4)
+    lane_finish(b, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn lanes_256_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
+    requires a.len() == 32 && b.len() == 32 && p.factors.len() == 10 && input.len() == 256 && bins.len() == 129 {
+    lane_open(input[..256], mut a[..32], 4)
+    for i in 0..4 { lane_merge(a[2 * i..2 * i + 26], mut b[8 * i..8 * i + 8], p.factors[..2], 8, 2) }
+    lane_merge(b[..32], mut a[..32], p.factors[2..10], 8, 8)
+    lane_finish(a, p.final_pass, mut bins)
+}
+
+@inline(never)
+priv fn lanes_128_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 16 && b.len() == 16 && p.factors.len() == 4 && output.len() == 128 && bins.len() == 65 {
+    lane_start(bins, p.final_pass, mut a)
+    lane_split(a[..16], mut b[..16], p.factors[..4], 4, 4)
+    lane_close(b[..16], mut output[..128], 8)
+}
+
+@inline(never)
+priv fn lanes_256_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+    requires a.len() == 32 && b.len() == 32 && p.factors.len() == 10 && output.len() == 256 && bins.len() == 129 {
+    lane_start(bins, p.final_pass, mut a)
+    lane_split(a[..32], mut b[..32], p.factors[2..10], 8, 8)
+    for i in 0..4 { lane_split(b[8 * i..8 * i + 8], mut a[2 * i..2 * i + 26], p.factors[..2], 8, 2) }
+    lane_close(a[..32], mut output[..256], 4)
+}
+
+priv fn long_stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     lane_open(input, mut a, p.first)
     assert p.first == 4 || p.first == 8
@@ -323,7 +379,7 @@ priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32]
     let in_a = true
     while offset < p.factors.len() {
         let w = p.factors[offset..offset + q]
-        if in_a { lane_pass(a, mut b, w, false) } else { lane_pass(b, mut a, w, false) }
+        if in_a { lane_pass(a, mut b, w, false) {} } else { lane_pass(b, mut a, w, false) {} }
         in_a = !in_a
         offset += q
         q *= 4
@@ -331,7 +387,7 @@ priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32]
     if in_a { lane_finish(a, p.final_pass, mut bins) } else { lane_finish(b, p.final_pass, mut bins) }
 }
 
-priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
+priv fn long_stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Complex], mut output: [f32])
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     lane_start(bins, p.final_pass, mut a)
     let q = a.len() / 4
@@ -340,7 +396,7 @@ priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Compl
     while offset > 0 {
         assert q > 0
         let w = p.factors[offset - q..offset]
-        if in_a { lane_pass(a, mut b, w, true) } else { lane_pass(b, mut a, w, true) }
+        if in_a { lane_pass(a, mut b, w, true) {} } else { lane_pass(b, mut a, w, true) {} }
         in_a = !in_a
         offset -= q
         q /= 4

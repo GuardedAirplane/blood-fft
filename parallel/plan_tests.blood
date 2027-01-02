@@ -1,5 +1,12 @@
 namespace fft.parallel
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn row_roundtrip(mut p: fft.real.Plan, x: [f64], mut z: [fft.real.Complex], mut y: [f64])
+    needs { fft.real.Dispatch } fails { fft.real.Error } {
+    p.forward_parallel(x, mut z)?
+    p.inverse_parallel(z, mut y)?
+}
+
 test "task workers agree with serial transforms" {
     provide { fft.parallel.Pool } {
         let sizes: Vec<u64> = [63, 16384, 65536]
@@ -11,9 +18,8 @@ test "task workers agree with serial transforms" {
             let expected = Vec.filled(plan.bins(), fft.real.Complex { re: 0.0, im: 0.0 })
             let out = Vec.filled(n, 0.0f64)
             plan.forward(x, mut expected)?
-            plan.forward_parallel(x, mut z)?
+            row_roundtrip(mut plan, x, mut z, mut out)?
             for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
-            plan.inverse_parallel(z, mut out)?
             for j in 0..n { assert (x[j] - out[j]).abs() < 1e-11 }
         }
     }
@@ -119,10 +125,9 @@ priv fn row_agrees(n: u64) needs { fft.real.Dispatch } fails { fft.real.Error } 
     let z = Vec.filled(plan.bins(), fft.real.Complex { re: 7.0, im: 7.0 })
     let expected = z.clone()
     plan.forward(x, mut expected)?
-    plan.forward_parallel(x, mut z)?
-    for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
     let y = Vec.filled(n, 7.0f64)
-    plan.inverse_parallel(z, mut y)?
+    row_roundtrip(mut plan, x, mut z, mut y)?
+    for k in 0..z.len() { assert expected[k].re == z[k].re && expected[k].im == z[k].im }
     plan.inverse(expected, mut x)?
     for j in 0..n { assert x[j] == y[j] }
 }

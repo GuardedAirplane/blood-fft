@@ -1,7 +1,9 @@
 /// In single precision both halves of a packet fit in one eight-lane
 /// vector. Arithmetic with real coefficients can operate on all eight
 /// lanes at once. The unfused path uses four lanes per
-/// half, matching a WebAssembly v128 or baseline x86 SSE register.
+/// half, matching a WebAssembly v128 or baseline x86 SSE register. So does
+/// Apple silicon: LLVM splits an eight-lane fused operation there, then
+/// moves its lanes one at a time.
 namespace fft.real.single
 
 @inline(always)
@@ -12,42 +14,288 @@ priv fn together(r: simd<f32, 4>, i: simd<f32, 4>) -> simd<f32, 8> {
 
 @inline(always)
 priv fn halves(v: simd<f32, 8>) -> Quad {
-    Quad { re: pick(v.lane(0), v.lane(1), v.lane(2), v.lane(3)),
-           im: pick(v.lane(4), v.lane(5), v.lane(6), v.lane(7)) }
+    Quad { re: std.simd.f32x4.from_array([v.lane(0), v.lane(1), v.lane(2), v.lane(3)]),
+           im: std.simd.f32x4.from_array([v.lane(4), v.lane(5), v.lane(6), v.lane(7)]) }
 }
 
 @inline(always)
-priv fn both(a: Quad) -> simd<f32, 8> { together(a.re, a.im) }
+priv fn both(a: Quad) -> simd<f32, 8> {
+    std.simd.f32x8.from_array([a.re.lane(0), a.re.lane(1), a.re.lane(2), a.re.lane(3),
+                              a.im.lane(0), a.im.lane(1), a.im.lane(2), a.im.lane(3)])
+}
 
+/// `complex_dot` with both halves of each sum in one register. LLVM joins the
+/// halves anyway, but splits them again on every step.
 @inline(always)
-fn sum_diff(a: Quad, b: Quad) -> (Quad, Quad) {
-    if fft.split_products() { return (a.plus(b), a.minus(b)) }
-    (halves(both(a) + both(b)), halves(both(a) - both(b)))
+priv fn whole_dot(a: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut y: [Quad])
+    requires sums.len() == diffs.len() && roots.len() == sums.len() * sums.len() && y.len() >= 2 * sums.len() + 1 {
+    let h = sums.len()
+    for k in 0..h {
+        let w = roots[k * h..k * h + h]
+        let even = both(a)
+        let odd = std.simd.f32x8.splat(0.0)
+        for j in 0..h {
+            even = std.simd.f32x8.fma(both(sums[j]), std.simd.f32x8.splat(w[j].re), even)
+            odd = std.simd.f32x8.fma(both(diffs[j]), std.simd.f32x8.splat(w[j].im), odd)
+        }
+        let (e, o) = (halves(even), halves(odd))
+        y[k + 1] = e.plus_i(o)
+        y[2 * h - k] = e.minus_i(o)
+    }
+}
+
+/// View neighbouring lanes as one wider lane. The buffer never reaches memory:
+/// LLVM turns the store and load into a change of type.
+@inline
+priv fn lane_pairs(v: simd<f32, 4>, here: () -> ()) -> simd<f64, 2> {
+    here()
+    let raw = [0u8; 16]
+    std.simd.f32x4.store(v, mut raw, 0)
+    std.simd.f64x2.load(raw, 0)
+}
+
+@inline
+priv fn pair_lanes(low: f64, high: f64, here: () -> ()) -> simd<f32, 4> {
+    here()
+    let raw = [0u8; 16]
+    std.simd.f64x2.store(std.simd.f64x2.from_array([low, high]), mut raw, 0)
+    std.simd.f32x4.load(raw, 0)
+}
+
+/// Exchange lanes and rows. The second step moves whole pairs. Written with
+/// single lanes, LLVM merges both steps into inserts of one lane each on Arm,
+/// and into inserts and blends on x86.
+@inline
+priv fn transpose(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>, here: () -> ())
+    -> (simd<f32, 4>, simd<f32, 4>, simd<f32, 4>, simd<f32, 4>) {
+    here()
+    let p = lane_pairs(pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1))) {}
+    let q = lane_pairs(pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3))) {}
+    let r = lane_pairs(pick(c.lane(0), d.lane(0), c.lane(1), d.lane(1))) {}
+    let s = lane_pairs(pick(c.lane(2), d.lane(2), c.lane(3), d.lane(3))) {}
+    (pair_lanes(p.lane(0), r.lane(0)) {}, pair_lanes(p.lane(1), r.lane(1)) {},
+     pair_lanes(q.lane(0), s.lane(0)) {}, pair_lanes(q.lane(1), s.lane(1)) {})
+}
+
+/// Lanes of `a` and `b` in turn.
+@inline
+priv fn interleaved(a: simd<f32, 4>, b: simd<f32, 4>, here: () -> ()) -> (simd<f32, 4>, simd<f32, 4>) {
+    here()
+    (pick(a.lane(0), b.lane(0), a.lane(1), b.lane(1)), pick(a.lane(2), b.lane(2), a.lane(3), b.lane(3)))
+}
+
+/// Four bins times `scale`, conjugated or in reverse. Arithmetic before the
+/// parts are separated lets LLVM load whole vectors.
+@inline
+fn pair_load(z: [Complex], k: u64, scale: f32, reverse: bool, here: () -> ()) -> Quad {
+    here()
+    assert k + 3 < z.len()
+    let im = if reverse { scale } else { -scale }
+    let by = pick(scale, im, scale, im)
+    let u = pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im) * by
+    let v = pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im) * by
+    let q = Quad {
+        re: pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+        im: pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3))
+    }
+    if reverse { q.reversed() } else { q }
+}
+
+/// Store the conjugate in reverse. Lanes reversed before the parts are paired
+/// would leave LLVM for Apple silicon with one store per lane.
+@inline
+fn mirror_store(t: Quad, mut z: [Complex], k: u64, here: () -> ()) {
+    here()
+    assert k + 4 <= z.len()
+    match std.os.target() {
+        .MacOs | .Wasm => mirror_halves(flip_phase(t), mut z[k..k + 4])
+        _ => lane_store(flip_phase(t.reversed()), mut z, k) {}
+    }
+}
+
+@inline
+fn mirror_scatter(t: Quad, mut z: [Complex], k: u64, here: () -> ()) {
+    here()
+    assert k + 4 <= z.len()
+    match std.os.target() {
+        .MacOs | .Wasm => mirror_halves(flip_phase(t), mut z[k..k + 4])
+        _ => conjugated(t.reversed()).scatter(mut z, k)
+    }
 }
 
 @inline(always)
-fn Quad.plus_scaled(a: Quad, b: Quad, scale: f32) -> Quad {
-    if fft.split_products() { return a.plus(b.scaled(std.simd.f32x4.splat(scale))) }
-    let by = std.simd.f32x8.splat(scale)
-    halves(std.simd.f32x8.fma(both(b), by, both(a)))
+priv fn mirror_halves(t: Quad, mut z: [Complex]) requires z.len() == 4 {
+    let u = pick(t.re.lane(0), t.im.lane(0), t.re.lane(1), t.im.lane(1))
+    let v = pick(t.re.lane(2), t.im.lane(2), t.re.lane(3), t.im.lane(3))
+    z[0] = Complex { re: v.lane(2), im: v.lane(3) }
+    z[1] = Complex { re: v.lane(0), im: v.lane(1) }
+    z[2] = Complex { re: u.lane(2), im: u.lane(3) }
+    z[3] = Complex { re: u.lane(0), im: u.lane(1) }
+}
+
+@inline
+fn sum_diff(a: Quad, b: Quad, here: () -> ()) -> (Quad, Quad) {
+    here()
+    match std.os.target() {
+        .MacOs | .Wasm => (a.plus(b), a.minus(b))
+        _ => (halves(both(a) + both(b)), halves(both(a) - both(b)))
+    }
+}
+
+@inline
+fn Quad.plus_scaled(a: Quad, b: Quad, scale: f32, here: () -> ()) -> Quad {
+    here()
+    if fft.SPLIT_PRODUCTS { return a.plus(b.scaled(std.simd.f32x4.splat(scale))) }
+    match std.os.target() {
+        .MacOs => {
+            let by = std.simd.f32x4.splat(scale)
+            Quad { re: std.simd.f32x4.fma(b.re, by, a.re), im: std.simd.f32x4.fma(b.im, by, a.im) }
+        }
+        _ => halves(std.simd.f32x8.fma(both(b), std.simd.f32x8.splat(scale), both(a)))
+    }
 }
 
 /// Multiplication by -i swaps the halves and negates the upper half.
 /// Fold that sign into the coefficient for each conjugate output.
-@inline(always)
-fn conjugates(a: Quad, b: Quad, scale: f32) -> (Quad, Quad) {
+@inline
+fn conjugates(a: Quad, b: Quad, scale: f32, here: () -> ()) -> (Quad, Quad) {
+    here()
     let k = std.simd.f32x4.splat(scale)
-    if fft.split_products() {
+    if fft.SPLIT_PRODUCTS {
         let scaled = b.scaled(k)
         return (a.minus_i(scaled), a.plus_i(scaled))
     }
-    let turn = together(b.im, b.re)
-    let by = together(k, -k)
-    (halves(std.simd.f32x8.fma(turn, by, both(a))), halves(std.simd.f32x8.fma(turn, -by, both(a))))
+    match std.os.target() {
+        .MacOs => (Quad { re: std.simd.f32x4.fma(b.im, k, a.re), im: std.simd.f32x4.fma(b.re, -k, a.im) },
+                   Quad { re: std.simd.f32x4.fma(b.im, -k, a.re), im: std.simd.f32x4.fma(b.re, k, a.im) })
+        _ => {
+            let turn = together(b.im, b.re)
+            let by = together(k, -k)
+            (halves(std.simd.f32x8.fma(turn, by, both(a))), halves(std.simd.f32x8.fma(turn, -by, both(a))))
+        }
+    }
+}
+
+/// a + scale * b
+@inline
+priv fn fused(a: simd<f32, 4>, b: simd<f32, 4>, scale: f32, here: () -> ()) -> simd<f32, 4> {
+    here()
+    if fft.SPLIT_PRODUCTS { a + b * std.simd.f32x4.splat(scale) }
+    else { std.simd.f32x4.fma(b, std.simd.f32x4.splat(scale), a) }
+}
+
+/// Close four columns of r points into real rows. Inputs past the middle are
+/// the conjugates of b, c and d. Every conjugate pair adds up to twice its real
+/// part and differs by twice its imaginary part. In f64, LLVM finds this in the
+/// transforms of whole packets. In f32 on x86 it would also work on the zeros.
+@inline
+priv fn real_close(mut x: [f32], k: u64, n: u64, r: u64, a: Quad, b: Quad, c: Quad, d: Quad, here: () -> ()) {
+    here()
+    assert r >= 3 && r <= 7
+    assert n <= 1073741824 && k < n && k + 4 <= n && x.len() == n * r
+    let (p1, m1) = (b.re + b.re, b.im + b.im)
+    if r == 3 {
+        let (mean, sine) = (fused(a.re, p1, -0.5) {}, 0.75f32.sqrt())
+        store_real(a.re + p1, mut x, k)
+        store_real(fused(mean, m1, sine) {}, mut x, k + n)
+        store_real(fused(mean, m1, -sine) {}, mut x, k + 2 * n)
+        return
+    }
+    if r == 4 {
+        let (s, t) = (a.re + c.re, a.re - c.re)
+        store_real(s + p1, mut x, k)
+        store_real(t + m1, mut x, k + n)
+        store_real(s - p1, mut x, k + 2 * n)
+        store_real(t - m1, mut x, k + 3 * n)
+        return
+    }
+    let (p2, m2) = (c.re + c.re, c.im + c.im)
+    if r == 5 {
+        let root = 5.0f32.sqrt()
+        let ratio = (root - 1.0) * 0.5
+        let sine = ((5.0 + root) * 0.125).sqrt()
+        let sum = p1 + p2
+        let mean = fused(a.re, sum, -0.25) {}
+        let (s, t) = (fused(mean, p1 - p2, 0.25 * root) {}, fused(mean, p1 - p2, -0.25 * root) {})
+        let (u, v) = (fused(m1, m2, ratio) {}, fused(-m2, m1, ratio) {})
+        store_real(a.re + sum, mut x, k)
+        store_real(fused(s, u, sine) {}, mut x, k + n)
+        store_real(fused(t, v, sine) {}, mut x, k + 2 * n)
+        store_real(fused(t, v, -sine) {}, mut x, k + 3 * n)
+        store_real(fused(s, u, -sine) {}, mut x, k + 4 * n)
+        return
+    }
+    if r == 6 {
+        let sine = 0.75f32.sqrt()
+        let (even, odd) = (fused(a.re, p2, -0.5) {}, fused(d.re, p1, -0.5) {})
+        let (s, t) = (a.re + p2, d.re + p1)
+        let (v, w) = (fused(even, m2, sine) {}, fused(even, m2, -sine) {})
+        let (y, z) = (fused(odd, m1, -sine) {}, fused(odd, m1, sine) {})
+        store_real(s + t, mut x, k)
+        store_real(v - y, mut x, k + n)
+        store_real(w + z, mut x, k + 2 * n)
+        store_real(s - t, mut x, k + 3 * n)
+        store_real(v + y, mut x, k + 4 * n)
+        store_real(w - z, mut x, k + 5 * n)
+        return
+    }
+    // The constants of `seven`.
+    let (c1, c2, c3) = (0.6234898018587335f32, -0.2225209339563144f32, -0.9009688679024191f32)
+    let (s1, s2, s3) = (0.7818314824680298f32, 0.9749279121818236f32, 0.4338837391175581f32)
+    let (p3, m3) = (d.re + d.re, d.im + d.im)
+    let t1 = fused(fused(fused(a.re, p1, c1) {}, p2, c2) {}, p3, c3) {}
+    let t2 = fused(fused(fused(a.re, p1, c2) {}, p2, c3) {}, p3, c1) {}
+    let t3 = fused(fused(fused(a.re, p1, c3) {}, p2, c1) {}, p3, c2) {}
+    let u1 = fused(fused(m1, m2, s2 / s1) {}, m3, s3 / s1) {}
+    let u2 = fused(fused(m1, m2, -s3 / s2) {}, m3, -s1 / s2) {}
+    let u3 = fused(fused(m1, m2, -s1 / s3) {}, m3, s2 / s3) {}
+    store_real(a.re + p1 + p2 + p3, mut x, k)
+    store_real(fused(t1, u1, s1) {}, mut x, k + n)
+    store_real(fused(t2, u2, s2) {}, mut x, k + 2 * n)
+    store_real(fused(t3, u3, s3) {}, mut x, k + 3 * n)
+    store_real(fused(t3, u3, -s3) {}, mut x, k + 4 * n)
+    store_real(fused(t2, u2, -s2) {}, mut x, k + 5 * n)
+    store_real(fused(t1, u1, -s1) {}, mut x, k + 6 * n)
 }
 
 @inline(always)
 fn sum_four(a: Quad, b: Quad, c: Quad, d: Quad) -> Quad {
-    if fft.split_products() { return a.plus(b).plus(c).plus(d) }
-    halves(both(a) + both(b) + both(c) + both(d))
+    match std.os.target() {
+        .MacOs | .Wasm => a.plus(b).plus(c).plus(d)
+        _ => halves(both(a) + both(b) + both(c) + both(d))
+    }
+}
+
+/// LLVM can break the f32 loads on x86 into integer shifts. Negate two whole
+/// vectors and negate the result back.
+@inline
+priv fn negated_load(z: [Complex], k: u64, here: () -> ()) -> Quad {
+    here()
+    assert k + 3 < z.len()
+    let u = -pick(z[k].re, z[k].im, z[k + 1].re, z[k + 1].im)
+    let v = -pick(z[k + 2].re, z[k + 2].im, z[k + 3].re, z[k + 3].im)
+    Quad {
+        re: -pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+        im: -pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3))
+    }
+}
+
+/// Move four bins at once. Without link-time optimization, std.slice.copy_from
+/// can stay a call, and then every packet pays for one.
+@inline
+priv fn copy_bins(mut to: [Complex], from: [Complex], here: () -> ()) {
+    here()
+    assert to.len() == 4 && from.len() == 4
+    to[0] = from[0]
+    to[1] = from[1]
+    to[2] = from[2]
+    to[3] = from[3]
+}
+
+/// Store four bins, as `scatter` does.
+@inline
+fn Quad.store_pairs(q: Quad, mut z: [Complex], k: u64, here: () -> ()) {
+    here()
+    assert k + 3 < z.len()
+    q.scatter(mut z, k)
 }

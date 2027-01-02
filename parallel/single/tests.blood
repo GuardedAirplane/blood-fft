@@ -1,5 +1,12 @@
 namespace fft.parallel.single
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn row_roundtrip(mut p: fft.real.single.Plan, x: [f32], mut z: [fft.real.single.Complex], mut y: [f32])
+    needs { fft.real.single.Dispatch } fails { fft.real.single.Error } {
+    p.forward_parallel(x, mut z)?
+    p.inverse_parallel(z, mut y)?
+}
+
 test "f32 parallel grids agree with serial execution through a prime axis" {
     provide { fft.parallel.Pool } {
         let dims: Vec<u64> = [3, 257, 11]
@@ -25,8 +32,7 @@ test "f32 large parallel transforms and independent odd batches normalize once" 
         x[31] = 1.0
         let z = Vec.filled(p.bins(), fft.real.single.Complex { re: 0.0, im: 0.0 })
         let y = Vec.filled(p.len(), 0.0f32)
-        p.forward_parallel(x, mut z)?
-        p.inverse_parallel(z, mut y)?
+        row_roundtrip(mut p, x, mut z, mut y)?
         for j in 0..x.len() { assert (x[j] - y[j]).abs() < 0.00002 }
         let batch = fft.real.single.ParallelPlan.batch(17, 3, 2)?
         batch.forward(x[..51], mut z[..27])?
@@ -97,6 +103,10 @@ test "f32 paired batch kernels match serial across Stockham, wide, prime, and sm
                     check_batch_exact(n, rows, workers)?
                 }
             }
+        }
+        // Large rows change kernels where the opening radix is eight.
+        for n in [32768u64, 65536, 131072, 262144] {
+            for workers in [1u64, 3] { check_batch_exact(n, 3, workers)? }
         }
         // Grid rows also run through the paired row kernels.
         for shape in [[16u64, 256], [19, 512], [8, 997]] {

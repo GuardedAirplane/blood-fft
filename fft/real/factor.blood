@@ -82,7 +82,7 @@ priv fn make_cycle(first: u64, groups: u64, folded: bool = false) -> ColumnCycle
     let source = Vec.filled(if folded { first } else { m }, m)
     let slot = Vec.filled(first, m)
     for j in 0..m {
-        response.push(quad_splat(root_of_unity(k, first)).scaled(std.simd.f64x4.splat(scale)))
+        response.push(quad_splat(root_of_unity(k, first)) {}.scaled(std.simd.f64x4.splat(scale)))
         // Ordinary columns gather the input. A folded row scatters
         // straight from its opening butterfly, so invert the map.
         if folded { source[k] = (m - j) % m }
@@ -136,6 +136,7 @@ priv fn paired_roots(r: u64) -> Vec<Complex> {
 
 /// Opposite frequencies share the same sums and differences, whether
 /// the inputs are independent columns or twiddled packets within a row.
+@inline(always)
 priv fn paired_sums(a: Quad, dc: Quad, sums: [Quad], diffs: [Quad], roots: [Complex], mut y: [Quad])
     requires sums.len() <= 15 && sums.len() == diffs.len() && roots.len() == sums.len() * sums.len()
     requires y.len() >= 2 * sums.len() + 1 {
@@ -292,8 +293,8 @@ priv fn odd_transform(plan: Composite, mut x: [Complex], mut work: [Quad])
     packet_passes(p.stages, mut work[..total])
     for j in 0..n {
         let start = j * p.first
-        for i in 0..packets - 1 { work[j * packets + i].scatter(mut x, start + 4 * i) }
+        for i in 0..packets - 1 { work[j * packets + i].store_pairs(mut x, start + 4 * i) {} }
         let last = work[j * packets + packets - 1]
-        last.scatter(mut x, start + p.first - 4)
+        last.store_pairs(mut x, start + p.first - 4) {}
     }
 }

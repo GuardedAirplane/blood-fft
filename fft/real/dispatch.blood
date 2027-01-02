@@ -24,8 +24,26 @@ pub service Dispatch {
     /// Pass the dimension unchanged to Worker.lines. On the first inverse
     /// axis it lends workers a separate input spectrum and disables in-place planes.
     fn lines(d: Dimension, mut data: [Complex], mut pool: [Worker], inverse: bool, lines: u64, chunk: u64, block: u64)
+    /// Opt in to the three calls below, which save a round that copies
+    /// results into place. Say true only if tasks may hold the same mutable
+    /// slice while they write different elements of it. Others inherit `false`.
+    fn shared_output() -> bool { false }
+    /// Call the Round method of the same name once for each of s.tiles().
+    fn finish_bins(s: Round, mut out: [Complex]) {
+        for index in 0..s.tiles() { s.finish_bins(index, mut out) }
+    }
+    fn finish_samples(s: Round, mut out: [f64]) {
+        for index in 0..s.tiles() { s.finish_samples(index, mut out) }
+    }
+    /// Call Worker.columns once for each pool slot, with its index as `band`.
+    fn columns(d: Dimension, mut data: [Complex], mut pool: [Worker], inverse: bool) {
+        for band in 0..pool.len() { pool[band].columns(d, mut data, band, pool.len(), inverse) }
+    }
     fn forward(row: Plan, mut pool: [Worker], input: [f64], mut out: [Complex])
     fn inverse(row: Plan, mut pool: [Worker], bins: [Complex], mut out: [f64])
+    /// Check a whole batch before any row is written. Workers that own the
+    /// rows can answer without moving them to the caller's cache.
+    fn real_endpoints(row: Plan, bins: [Complex], _limit: u64) -> bool { row.real_endpoints(bins) }
     /// Opt in to fused grid rounds below. Providers written before they
     /// existed inherit `false` and keep calling forward, lines and inverse.
     fn fused_grid() -> bool { false }

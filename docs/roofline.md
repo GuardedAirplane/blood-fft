@@ -8,7 +8,7 @@ The [planner](real-plans.md) chooses a schedule once. At short power-of-two leng
 
 - On AArch64 a four-lane f32 packet fits a NEON register. Stockham covers binary rows of at least 128 points and at most 32 KiB of input. The two row buffers and rotations together occupy at most 96 KiB of element storage.
 - Wide x86 profiles switch back to the packed path above 512 f32 or 1,024 f64 samples. It processes eight floats or four doubles per vector. An eight-float packet can do twice the work of the four-float implementation for a similar instruction count.
-- These are empirical crossovers on two machines. A different Arm core can have a smaller cache. [Override the schedule](portability.md#automatic-scheduling) when needed. A profile does not enable new instructions. Split products, WebAssembly and the portable profile skip Stockham. The compact power-of-two constructor retains its original kernel.
+- These are empirical crossovers on two machines. A different Arm core can have a smaller cache. [Override the schedule](portability.md#automatic-scheduling) when needed. A profile does not enable new instructions. Split products, WebAssembly and the portable profile skip Stockham. The compact power-of-two constructor stays on the packed path.
 
 ## Paired whole transforms
 

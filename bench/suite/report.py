@@ -31,8 +31,7 @@ def read(folder, draw=None):
                         raise ValueError(f"duplicate or mismatched observation in {path}")
                     runs[row["process"]] = (row, result)
     backends = {p[:-5] for p in meta["probes"] if p.endswith("32.so")} | {"blood", "rust"}
-    if "baseline.so" in meta["probes"]:
-        backends.add("baseline")
+    backends |= {name for name in ("baseline", "team") if name + ".so" in meta["probes"]}
     if meta["suite"] == "planner":
         backends.update(SEARCH)
     if "fftw" in backends and meta["suite"] in ("focus", "smoke"):
@@ -63,7 +62,7 @@ def family(shape, batch):
     return "other"
 
 
-def summarize(meta, groups):
+def summarize(meta, groups, against="blood"):
     for ((shape, batch, bits), name), runs in sorted(groups.items()):
         if all("skip" in result for _, result in runs.values()):
             continue
@@ -85,7 +84,7 @@ def summarize(meta, groups):
             if "peak_bytes" in case:
                 values["peak_bytes"].append(case["peak_bytes"])
             else:
-                blood, baseline = groups[(shape, batch, bits), "blood"][p]
+                blood, baseline = groups[(shape, batch, bits), against][p]
                 values["ratio"].append((baseline["ns"][5] / blood["count"]) / values["pair"][-1])
         item = dict(bits=bits, shape="x".join(map(str, shape)), batch=batch, workers=meta["workers"],
                     family=family(shape, batch), backend=name, processes=len(runs))
@@ -140,16 +139,20 @@ def chart(meta, rows):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("folder", type=Path)
+    cli.add_argument("--against", choices=("blood", "team"), default="blood",
+                     help="Blood backend in the numerator of every ratio")
     cli.add_argument("--validate", type=Path, help="print only paired aggregates for this draw")
     args = cli.parse_args()
     meta, groups = read(args.folder, args.validate)
+    if args.against == "team" and "team.so" not in meta["probes"]:
+        cli.error("this run has no team results")
     failures = defaultdict(int)
     for (_, name), runs in groups.items():
         if any(result.get("rejected") for _, result in runs.values()):
             failures[name] += 1
     for name, count in failures.items():
         print(name, count, "cases excluded after accuracy failures")
-    rows = list(summarize(meta, groups))
+    rows = list(summarize(meta, groups, args.against))
     if args.validate:
         for bits in (32, 64):
             peers = [r["ratio"] for r in rows if r["backend"] == "baseline" and r["bits"] == bits]
@@ -168,6 +171,16 @@ def main():
         writer = csv.DictWriter(out, fieldnames=rows[0].keys())
         writer.writeheader()
         writer.writerows(rows)
+    if meta["suite"] != "memory":
+        # Peer time over Blood time, one vote per shape.
+        times = defaultdict(list)
+        for r in rows:
+            if r["backend"] != args.against:
+                times[r["backend"], r["bits"]].append(1 / r["ratio"])
+        for (name, bits), peer in sorted(times.items()):
+            print(f"{name} f{bits} takes {median(peer):.3f}x the time of {args.against}. "
+                  f"{args.against} is over 3% faster in {sum(t > 1.03 for t in peer)} "
+                  f"and over 3% slower in {sum(t < .97 for t in peer)} of {len(peer)}.")
     if meta["suite"] == "broad":
         (args.folder / "pairs.svg").write_text(chart(meta, rows))
 

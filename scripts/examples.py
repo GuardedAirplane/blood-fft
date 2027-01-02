@@ -19,7 +19,7 @@ def snapshot(repo, env):
 
     repo.mkdir()
     shutil.copy(ROOT / "workspace.blood", repo)
-    for member in ("fft", "parallel", "tune", "cache", "precision", "wide", "dsp", "gpu", "special", "bridge"):
+    for member in ("fft", "parallel", "team", "tune", "cache", "precision", "wide", "dsp", "gpu", "special", "bridge"):
         shutil.copytree(ROOT / member, repo / member, ignore=shutil.ignore_patterns(".blood", "deps"))
     git("init", "-q", "-b", "main")
     git("add", ".")
@@ -44,7 +44,7 @@ def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
               "docs/streaming.md", "docs/special.md", "docs/bindings.md", "docs/gpu.md"]
     readme = "\n".join((ROOT / path).read_text() for path in guides)
     blocks = re.findall(r"```blood( development)?\n(.*?)\n```", readme, re.S)
-    grants = {"parallel": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None,
+    grants = {"parallel": "Scheduler", "team": "Scheduler", "tune": "Clock", "cache": "Fs", "precision": None, "wide": None,
               "dsp": None, "special": None, "bridge": None, "gpu": None}
     groups = {}
     for development, block in blocks:
@@ -58,8 +58,10 @@ def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
         app = folder / ("-".join(extras) or "serial")
         app.mkdir()
         caps = ", ".join("." + grants[name] for name in extras if grants[name])
+        # Only the application may provide an extern service such as Gang.
+        ffi = ", ffi: Ffi { symbols: [] }" if "team" in extras else ""
         (app / "package.blood").write_text(
-            f'Package {{ name: "probe", version: "0.1.0", caps: [{caps}] }}\n'
+            f'Package {{ name: "probe", version: "0.1.0", caps: [{caps}]{ffi} }}\n'
         )
         if "gpu" in extras and device is not None:
             tests.append((ROOT / "scripts/device.blood.in").read_text().replace("DEVICE", str(device)))
@@ -69,7 +71,7 @@ def run(folder, remote=False, rev=None, wide=False, gpu=False, device=None):
             flags = ["--path", name, "--name", f"fft.{name}"]
             if grants[name]:
                 flags += ["--caps", grants[name]]
-            if name in ("wide", "gpu", "bridge"):
+            if name in ("wide", "gpu", "bridge", "team"):
                 flags.append("--allow-ffi")
             if name == "bridge":
                 for export in ("abi", "czt", "irfft", "nufft", "rfft", "rows", "version"):

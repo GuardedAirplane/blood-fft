@@ -133,9 +133,10 @@ pub fn Plan.len(p: Plan) -> u64 { p.n }
 pub fn Plan.bins(p: Plan) -> u64 { p.n / 2 + 1 }
 
 /// Negative-exponent transform. DC and the even-length Nyquist bin are real.
+@inline(always)
 pub fn Plan.forward(mut p: Plan, input: [f64], mut bins: [Complex]) fails { Error } {
     if input.len() != p.n || bins.len() != p.bins() { fail .WrongBufferLength }
-    engine_forward(p.engine, mut p.work, input, mut bins)
+    direct_forward(p.engine, mut p.work, input, mut bins)
 }
 
 priv fn validate_inverse(n: u64, bins: [Complex], length: u64) fails { Error } {
@@ -147,7 +148,7 @@ priv fn validate_inverse(n: u64, bins: [Complex], length: u64) fails { Error } {
 /// Validate endpoints before modifying the output. Odd lengths have no Nyquist bin.
 pub fn Plan.inverse(mut p: Plan, bins: [Complex], mut output: [f64]) fails { Error } {
     validate_inverse(p.n, bins, output.len())?
-    engine_inverse(p.engine, mut p.work, bins, mut output)
+    direct_inverse(p.engine, mut p.work, bins, mut output)
 }
 
 /// A packet row needs only one scratch slice. Both the plan and the task
@@ -157,7 +158,7 @@ priv fn PacketRow.forward(e: PacketRow, mut work: [Quad], input: [f64], mut bins
         .Binary(p) => packed_forward(p, mut work, input, mut bins)
         .Smooth(p) => {
             smooth_transform(p, input, mut work)
-            separate(work, p.turns, mut bins)
+            separate(work, p.turns, mut bins) {}
         }
         .Short(w) => short_forward(w, input, mut bins)
         .Folded(p) => folded_forward(p, mut work, input, mut bins)
@@ -180,6 +181,7 @@ priv fn PacketRow.inverse(e: PacketRow, mut work: [Quad], bins: [Complex], mut o
     }
 }
 
+@inline(never)
 priv fn engine_forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Complex]) {
     match e {
         .Stockham(p) => stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
@@ -189,6 +191,7 @@ priv fn engine_forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Com
     }
 }
 
+@inline(never)
 priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f64]) {
     match e {
         .Stockham(p) => stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
@@ -197,6 +200,93 @@ priv fn engine_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output:
         .General(p) => general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
     }
 }
+
+/// A plan's own calls take this path. Every kernel has a frame of its own, so
+/// a short row does not save the registers of a longer one. The shortest rows
+/// notice each test and come first. Grids and the transforms built on rows use
+/// the engine above.
+@inline(always)
+priv fn direct_forward(e: Engine, mut w: Workspace, input: [f64], mut bins: [Complex]) {
+    if e is .Packet(.Short(table)) { return short_forward(table, input, mut bins) }
+    match e {
+        .Stockham(p) => framed_stockham_forward(p, mut w, input, mut bins)
+        .Packet(row) => match row {
+            .Binary(p) => packed_forward(p, mut w.quads, input, mut bins)
+            .Smooth(p) => framed_smooth_forward(p, mut w.quads, input, mut bins)
+            .Short(table) => short_forward(table, input, mut bins)
+            .Folded(p) => folded_forward(p, mut w.quads, input, mut bins)
+            .Cyclic(p) => cyclic_forward(p, mut w.quads, input, mut bins)
+            .Paired(p) => pairs_forward(p.opening, p.roots, mut w.quads, input, mut bins)
+        }
+        .Prime(p) => framed_prime_forward(p, mut w, input, mut bins)
+        .General(p) => framed_general_forward(p, mut w, input, mut bins)
+    }
+}
+
+@inline(always)
+priv fn direct_inverse(e: Engine, mut w: Workspace, bins: [Complex], mut output: [f64]) {
+    if e is .Packet(.Short(table)) { return short_inverse(table, bins, mut output) }
+    match e {
+        .Stockham(p) => framed_stockham_inverse(p, mut w, bins, mut output)
+        .Packet(row) => match row {
+            .Binary(p) => {
+                if p.size >= 64 && reverse_in_cache(w.quads.len()) { framed_reverse_fft(p, mut w.quads, bins, mut output) }
+                else { packed_inverse(p, mut w.quads, bins, mut output) }
+            }
+            .Smooth(p) => framed_smooth_inverse(p, mut w.quads, bins, mut output)
+            .Short(table) => short_inverse(table, bins, mut output)
+            .Folded(p) => folded_inverse(p, mut w.quads, bins, mut output)
+            .Cyclic(p) => cyclic_inverse(p, mut w.quads, bins, mut output)
+            .Paired(p) => pairs_inverse(p.opening, p.roots, mut w.quads, bins, mut output)
+        }
+        .Prime(p) => framed_prime_inverse(p, mut w, bins, mut output)
+        .General(p) => framed_general_inverse(p, mut w, bins, mut output)
+    }
+}
+
+@inline(never)
+priv fn framed_stockham_forward(p: Stockham, mut w: Workspace, input: [f64], mut bins: [Complex]) {
+    stockham_forward(p, mut w.quads, mut w.scratch.packets, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_smooth_forward(p: SmoothPlan, mut work: [Quad], input: [f64], mut bins: [Complex]) {
+    smooth_transform(p, input, mut work)
+    separate(work, p.turns, mut bins) {}
+}
+
+@inline(never)
+priv fn framed_prime_forward(p: RealRader, mut w: Workspace, input: [f64], mut bins: [Complex]) {
+    prime_forward(p, mut w.real, mut w.quads, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_general_forward(p: RealAxis, mut w: Workspace, input: [f64], mut bins: [Complex]) {
+    general_forward(p, mut w.line, mut w.scratch, input, mut bins)
+}
+
+@inline(never)
+priv fn framed_stockham_inverse(p: Stockham, mut w: Workspace, bins: [Complex], mut output: [f64]) {
+    stockham_inverse(p, mut w.quads, mut w.scratch.packets, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_smooth_inverse(p: SmoothPlan, mut work: [Quad], bins: [Complex], mut output: [f64]) {
+    smooth_inverse(p, mut work, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_prime_inverse(p: RealRader, mut w: Workspace, bins: [Complex], mut output: [f64]) {
+    prime_inverse(p, mut w.real, mut w.quads, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_general_inverse(p: RealAxis, mut w: Workspace, bins: [Complex], mut output: [f64]) {
+    general_inverse(p, mut w.line, mut w.scratch, bins, mut output)
+}
+
+@inline(never)
+priv fn framed_reverse_fft(p: Packed, mut work: [Quad], bins: [Complex], mut output: [f64]) { reverse_fft(p, mut work, bins, mut output) }
 
 /// The adapter can lend a task its destination directly if the row
 /// scratch fits in a bounded local array. Wider rows use Worker storage.
@@ -262,7 +352,7 @@ priv fn packet_forward_tile(p: PacketRow, n: u64, mut tmp: [Quad], input: [f64],
         .Smooth(s) => {
             for j in 0..rows {
                 smooth_transform(s, input[j * n..(j + 1) * n], mut tmp)
-                separate(tmp, s.turns, mut out[j * m..(j + 1) * m])
+                separate(tmp, s.turns, mut out[j * m..(j + 1) * m]) {}
             }
         }
         _ => {
@@ -498,7 +588,7 @@ pub fn Plan.forward_parallel(mut p: Plan, input: [f64], mut bins: [Complex]) nee
         if columns > 0 && Dispatch.steps() { return stepped_forward(table, columns, mut p.work.quads, input, mut bins) }
         return parallel_forward(table, mut p.work.quads, input, mut bins)
     }
-    engine_forward(p.engine, mut p.work, input, mut bins)
+    direct_forward(p.engine, mut p.work, input, mut bins)
 }
 
 pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f64]) needs { Dispatch } fails { Error } {
@@ -508,7 +598,7 @@ pub fn Plan.inverse_parallel(mut p: Plan, bins: [Complex], mut output: [f64]) ne
         if columns > 0 && Dispatch.steps() { return stepped_inverse(table, columns, mut p.work.quads, bins, mut output) }
         return parallel_inverse(table, mut p.work.quads, bins, mut output)
     }
-    engine_inverse(p.engine, mut p.work, bins, mut output)
+    direct_inverse(p.engine, mut p.work, bins, mut output)
 }
 
 /// Per-worker mutable state is separate from the immutable plan tables.

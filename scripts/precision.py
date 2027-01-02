@@ -415,7 +415,7 @@ def single_stockham(source: str) -> str:
         "            lane_load(bins, 3 * q + other).reversed().scaled(by),\n            lane_load(bins, q + other).reversed().scaled(by), w[i])":
         "            scaled_load(bins, 3 * q + other, scale, true), scaled_load(bins, q + other, scale, true), w[i])",
     }
-    for direction, opening, args in (("forward", "lane_open", "input, mut bins"), ("inverse", "lane_start", "bins, mut output")):
+    for direction, opening, args in (("forward", r"if a\.len\(\)", "input, mut bins"), ("inverse", "lane_start", "bins, mut output")):
         signatures = re.findall(rf"priv fn stockham_{direction}\([^{{]*\{{\n    (?={opening})", source)
         if len(signatures) != 1:
             raise ValueError(f"Update the single-precision hook for stockham_{direction}")

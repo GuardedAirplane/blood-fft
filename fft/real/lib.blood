@@ -114,6 +114,29 @@ fn Quad.load(x: [f64], at: u64) -> Quad requires at + 7 < x.len() {
     }
 }
 
+/// On x86 an f64 register holds its lanes in two halves, and moving one across
+/// costs more. Short rows load points 0, 2, 1 and 3 there, which keeps every
+/// lane in its half. The transpose that follows then returns rows 1 and 2
+/// exchanged.
+@inline(always)
+priv fn lanes_by_half() -> bool { std.mem.size_of<f64>() == 8 && !fft.plain_loads() }
+
+@inline(always)
+priv fn load_points(x: [f64], at: u64) -> Quad requires at + 7 < x.len() {
+    let u = std.simd.f64x4.load_slice(x, at)
+    let v = std.simd.f64x4.load_slice(x, at + 4)
+    if lanes_by_half() {
+        return Quad {
+            re: pick(u.lane(0), v.lane(0), u.lane(2), v.lane(2))
+            im: pick(u.lane(1), v.lane(1), u.lane(3), v.lane(3))
+        }
+    }
+    Quad {
+        re: pick(u.lane(0), u.lane(2), v.lane(0), v.lane(2))
+        im: pick(u.lane(1), u.lane(3), v.lane(1), v.lane(3))
+    }
+}
+
 /// Write four points with the parts exchanged. Exchanging them before and
 /// after a forward transform gives the inverse.
 @inline(always)
@@ -556,11 +579,12 @@ priv fn mix(a: Quad, mirror: Quad, phase: Quad, here: () -> ()) -> (Quad, Quad) 
 /// Eight packets of four complex samples hold the 32-point packed transform.
 @inline(always)
 priv fn transform_thirty_two(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Quad, g: Quad, h: Quad,
-                             w: [Factors]) -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad)
+                             w: [Factors], by_half: bool) -> (Quad, Quad, Quad, Quad, Quad, Quad, Quad, Quad)
     requires w.len() == 2 {
     let (p, q, r, s, t, u, v, z) = eight(a, b, c, d, e, f, g, h) {}
-    let (a0, a1, a2, a3) = rows(p, q, r, s)
-    let (b0, b1, b2, b3) = rows(t, u, v, z)
+    let (a0, l, m, a3) = rows(p, q, r, s)
+    let (b0, j, k, b3) = rows(t, u, v, z)
+    let (a1, a2, b1, b2) = if by_half { (m, l, k, j) } else { (l, m, j, k) }
     let (x0, x2, x4, x6) = four(a0, a1.times(w[0].b), a2.times(w[0].c), a3.times(w[0].d))
     let (x1, x3, x5, x7) = four(b0, b1.times(w[1].b), b2.times(w[1].c), b3.times(w[1].d))
     (x0, x1, x2, x3, x4, x5, x6, x7)
@@ -570,8 +594,8 @@ priv fn transform_thirty_two(a: Quad, b: Quad, c: Quad, d: Quad, e: Quad, f: Qua
 priv fn forward_sixty_four(x: [f64], mut z: [Complex], turns: [Quad], twiddles: () -> [Factors]) {
     assert x.len() == 64 && z.len() == 33 && turns.len() == 4
     let (a, b, c, d, e, f, g, h) = transform_thirty_two(
-        Quad.load(x, 0), Quad.load(x, 8), Quad.load(x, 16), Quad.load(x, 24),
-        Quad.load(x, 32), Quad.load(x, 40), Quad.load(x, 48), Quad.load(x, 56), twiddles())
+        load_points(x, 0), load_points(x, 8), load_points(x, 16), load_points(x, 24),
+        load_points(x, 32), load_points(x, 40), load_points(x, 48), load_points(x, 56), twiddles(), lanes_by_half())
     forward_group(a, h.mirrored(a) {}, turns[0], mut z, 0)
     forward_group(b, g.mirrored(h) {}, turns[1], mut z, 4)
     forward_group(c, f.mirrored(g) {}, turns[2], mut z, 8)
@@ -590,7 +614,7 @@ priv fn inverse_sixty_four(z: [Complex], mut x: [f64], turns: [Quad], w: [Factor
     let mid = reflected(z[16], 0.03125)
     let (p, q, r, s, t, u, v, y) = transform_thirty_two(
         swap(a), swap(b), swap(c), swap(d), swap(e.mirrored(mid) {}),
-        swap(f.mirrored(e) {}), swap(g.mirrored(f) {}), swap(h.mirrored(g) {}), w)
+        swap(f.mirrored(e) {}), swap(g.mirrored(f) {}), swap(h.mirrored(g) {}), w, false)
     p.store_exchanged(mut x, 0)
     q.store_exchanged(mut x, 8)
     r.store_exchanged(mut x, 16)
@@ -1128,9 +1152,10 @@ priv fn inverse_sixteen(z: [Complex], mut x: [f64]) requires x.len() == 16 && z.
 
 /// The 32-point real transform keeps all sixteen packed complex points in registers.
 @inline(always)
-priv fn transform_sixteen(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors) -> (Quad, Quad, Quad, Quad) {
+priv fn transform_sixteen(a: Quad, b: Quad, c: Quad, d: Quad, w: Factors, by_half: bool) -> (Quad, Quad, Quad, Quad) {
     let (p, q, r, s) = four(a, b, c, d)
-    let (x0, x1, x2, x3) = rows(p, q, r, s)
+    let (x0, l, m, x3) = rows(p, q, r, s)
+    let (x1, x2) = if by_half { (m, l) } else { (l, m) }
     four(x0, x1.times(w.b), x2.times(w.c), x3.times(w.d))
 }
 
@@ -1175,7 +1200,8 @@ priv fn reflected(center: Complex, scale: f64) -> Quad {
 @inline
 priv fn forward_registers(x: [f64], mut bins: [Complex], turns: [Quad], twiddles: () -> [Factors]) {
     assert x.len() == 32 && turns.len() == 2 && bins.len() == 17
-    let (u, v, s, t) = transform_sixteen(Quad.load(x, 0), Quad.load(x, 8), Quad.load(x, 16), Quad.load(x, 24), twiddles()[0])
+    let (u, v, s, t) = transform_sixteen(
+        load_points(x, 0), load_points(x, 8), load_points(x, 16), load_points(x, 24), twiddles()[0], lanes_by_half())
     forward_group(u, t.mirrored(u) {}, turns[0], mut bins, 0)
     forward_group(v, s.mirrored(t) {}, turns[1], mut bins, 4)
     store_center(mut bins, 8, low_bin(s))
@@ -1187,7 +1213,7 @@ priv fn inverse_registers(bins: [Complex], mut x: [f64], turns: [Quad], twiddles
     let (a, b) = inverse_group(bins, 0, turns[0], 0.03125)
     let (c, d) = inverse_group(bins, 4, turns[1], 0.03125)
     let e = reflected(bins[8], 0.0625)
-    let (u, v, s, t) = transform_sixteen(swap(a), swap(c), swap(d.mirrored(e) {}), swap(b.mirrored(d) {}), twiddles()[0])
+    let (u, v, s, t) = transform_sixteen(swap(a), swap(c), swap(d.mirrored(e) {}), swap(b.mirrored(d) {}), twiddles()[0], false)
     u.store_exchanged(mut x, 0)
     v.store_exchanged(mut x, 8)
     s.store_exchanged(mut x, 16)

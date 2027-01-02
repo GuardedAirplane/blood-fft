@@ -319,9 +319,21 @@ priv fn lane_start(bins: [Complex], w: [Factors], mut dst: [Quad])
     }
 }
 
+/// Known lengths leave the two shortest rows no loops to set up.
 priv fn stockham_forward(p: Stockham, mut a: [Quad], mut b: [Quad], input: [f32], mut bins: [Complex])
     requires a.len() == b.len() && input.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     if fft.eight_lanes() && p.wide { return wide_stockham_forward(p, mut a, mut b, input, mut bins) }
+    if a.len() == 16 && p.factors.len() == 4 {
+        lane_open(input[..128], mut a[..16], 8)
+        lane_merge(a[..16], mut b[..16], p.factors[..4], 4, 4)
+        return lane_finish(b, p.final_pass, mut bins)
+    }
+    if a.len() == 32 && p.factors.len() == 10 {
+        lane_open(input[..256], mut a[..32], 4)
+        for i in 0..4 { lane_merge(a[2 * i..2 * i + 26], mut b[8 * i..8 * i + 8], p.factors[..2], 8, 2) }
+        lane_merge(b[..32], mut a[..32], p.factors[2..10], 8, 8)
+        return lane_finish(a, p.final_pass, mut bins)
+    }
     lane_open(input, mut a, p.first)
     assert p.first == 4 || p.first == 8
     let q = p.first / 2
@@ -341,6 +353,15 @@ priv fn stockham_inverse(p: Stockham, mut a: [Quad], mut b: [Quad], bins: [Compl
     requires a.len() == b.len() && output.len() == 8 * a.len() && bins.len() == 4 * a.len() + 1 {
     if fft.eight_lanes() && p.wide { return wide_stockham_inverse(p, mut a, mut b, bins, mut output) }
     lane_start(bins, p.final_pass, mut a)
+    if a.len() == 16 && p.factors.len() == 4 {
+        lane_split(a[..16], mut b[..16], p.factors[..4], 4, 4)
+        return lane_close(b[..16], mut output[..128], 8)
+    }
+    if a.len() == 32 && p.factors.len() == 10 {
+        lane_split(a[..32], mut b[..32], p.factors[2..10], 8, 8)
+        for i in 0..4 { lane_split(b[8 * i..8 * i + 8], mut a[2 * i..2 * i + 26], p.factors[..2], 8, 2) }
+        return lane_close(a[..32], mut output[..256], 4)
+    }
     let q = a.len() / 4
     let offset = p.factors.len()
     let in_a = true

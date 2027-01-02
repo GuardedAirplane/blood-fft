@@ -190,7 +190,7 @@ impl ColumnBlock for Quad {
         q
     }
     @inline(always)
-    fn rotate(v: Quad, w: Quad) -> Quad { v.times(w) }
+    fn rotate(v: Quad, w: Quad) -> Quad { quad_product(v, w) {} }
     @inline(always)
     fn radix2(a: Quad, b: Quad) -> (Quad, Quad) { (a.plus(b), a.minus(b)) }
     @inline(always)

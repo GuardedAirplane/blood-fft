@@ -254,6 +254,16 @@ def single_lib(source: str) -> str:
         "    let (a, b, c, d) = (z[k], z[k + width], z[k + 2 * width], z[k + 3 * width])\n":
             "    if width == 1 { return Quad.gather(z, k) }\n"
             "    let (a, b, c, d) = (z[k], z[k + width], z[k + 2 * width], z[k + 3 * width])\n",
+        "    if apply { x.times(w) } else { x }\n": """    if !apply { return x }
+    if fft.SPLIT_PRODUCTS { return x.times(w) }
+    // The bits of `times`. Negating the factor instead of the point stops LLVM
+    // from merging both halves into one wide product, which is slower on
+    // efficiency cores.
+    Quad {
+        re: std.simd.f32x4.fma(x.im, -w.im, x.re * w.re)
+        im: std.simd.f32x4.fma(x.re, w.im, x.im * w.re)
+    }
+""",
         "fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {\n":
             "fn Quad.gather(z: [Complex], k: u64) -> Quad requires k + 3 < z.len() {\n"
             "    match std.os.target() {\n"
@@ -347,7 +357,7 @@ def single_stockham(source: str) -> str:
 # an empty block in the source. These take one only in f32, where whole-register
 # kernels nest deeply. In the hand-written f32 files it is part of the source.
 EXPANDED = ("rows", "three", "four", "Quad.plus_scaled", "Quad.scaled_minus",
-            "transform_thirty_two", "transform_sixteen", "real_close", "butterflies", "scaled_load",
+            "real_close", "butterflies", "scaled_load",
             "lane_load", "lane_store", "mirror_store", "mirror_scatter", "negated_load", "pair_load",
             "whole_rows", "col_two", "col_three", "col_five", "col_seven", "join_strip", "combine_strip")
 

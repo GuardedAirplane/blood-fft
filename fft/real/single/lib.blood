@@ -1645,7 +1645,15 @@ priv fn make_smooth(m: u64, real: bool = true) -> SmoothPlan {
 /// DIT rotates inputs, DIF rotates outputs. Inlined stages can drop the unused arm.
 @inline(always)
 priv fn rotated(x: Quad, w: Quad, apply: bool) -> Quad {
-    if apply { x.times(w) } else { x }
+    if !apply { return x }
+    if fft.SPLIT_PRODUCTS { return x.times(w) }
+    // The bits of `times`. Negating the factor instead of the point stops LLVM
+    // from merging both halves into one wide product, which is slower on
+    // efficiency cores.
+    Quad {
+        re: std.simd.f32x4.fma(x.im, -w.im, x.re * w.re)
+        im: std.simd.f32x4.fma(x.re, w.im, x.im * w.re)
+    }
 }
 
 @inline(always)
